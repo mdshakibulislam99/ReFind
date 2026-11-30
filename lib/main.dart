@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'models/refind_models.dart';
 import 'screens/campus_map_view.dart';
 import 'screens/discover_view.dart';
@@ -11,6 +12,9 @@ import 'widgets/report_modal.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
+  );
   runApp(const ReFindApp());
 }
 
@@ -36,367 +40,307 @@ class _ReFindAppState extends State<ReFindApp> {
       listenable: _store,
       builder: (context, _) {
         return MaterialApp(
-          title: 'ReFind — Smart Campus Lost & Found Recovery',
+          title: 'ReFind',
           debugShowCheckedModeBanner: false,
+          themeMode: _store.darkMode ? ThemeMode.dark : ThemeMode.light,
           theme: buildReFindTheme(Brightness.light),
           darkTheme: buildReFindTheme(Brightness.dark),
-          themeMode: _store.darkMode ? ThemeMode.dark : ThemeMode.light,
-          home: ReFindShell(store: _store),
+          home: _ReFindShell(store: _store),
         );
       },
     );
   }
 }
 
-class ReFindShell extends StatefulWidget {
+class _ReFindShell extends StatelessWidget {
   final ReFindStore store;
-  const ReFindShell({super.key, required this.store});
+  const _ReFindShell({required this.store});
 
-  @override
-  State<ReFindShell> createState() => _ReFindShellState();
-}
-
-class _ReFindShellState extends State<ReFindShell> {
-  ReFindStore get store => widget.store;
-
-  void _showToast(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
+  Future<void> _openReport(BuildContext context, ReportType type) async {
+    final created = await showReportModal(
+      context,
+      store: store,
+      initialType: type,
+    );
+    if (created != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(message),
           behavior: SnackBarBehavior.floating,
-          width: 380,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text('${created.caseCode} posted to campus feed.'),
+          action: SnackBarAction(
+            label: 'Match',
+            onPressed: () => store.jumpToMatch(created),
+          ),
         ),
       );
-  }
-
-  Future<void> _openReportModal(ReportType initialType) async {
-    final result = await showDialog<ReportModalResult>(
-      context: context,
-      builder: (_) => ReportModal(initialType: initialType, user: store.user),
-    );
-    if (result == null || !mounted) return;
-
-    final created = store.addReport(
-      type: result.type,
-      title: result.title,
-      category: result.category,
-      color: result.color,
-      brand: result.brand,
-      description: result.description,
-      photos: result.photos,
-      buildingId: result.buildingId,
-      locationNote: result.locationNote,
-      occurredAt: result.occurredAt,
-      verificationQuestion: result.verificationQuestion,
-      routeZoneIds: result.routeZoneIds,
-    );
-
-    _showToast('Case ${created.caseCode} published to campus registry.');
-    if (result.openMatchImmediately) {
-      store.jumpToMatch(created);
     }
   }
 
-  Future<void> _openCaseDetail(ItemReport report) async {
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Close case details',
-      barrierColor: Colors.black.withValues(alpha: 0.45),
-      transitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (dialogContext, _, _) {
-        return ListenableBuilder(
-          listenable: store,
-          builder: (_, _) {
-            final latest = store.findById(report.id) ?? report;
-            return CaseDetailDialog(
-              report: latest,
-              user: store.user,
-              onMatchReport: store.jumpToMatch,
-              onSendMessage: ({
-                required String text,
-                bool isVerificationAnswer = false,
-                String? suggestedMeetup,
-              }) {
-                store.sendMessage(
-                  reportId: latest.id,
-                  text: text,
-                  isVerificationAnswer: isVerificationAnswer,
-                  suggestedMeetup: suggestedMeetup,
-                );
-                _showToast(
-                  isVerificationAnswer
-                      ? 'Verification sent. Handover thread unlocked.'
-                      : 'Handover message sent.',
-                );
-              },
-              onResolve: (note) {
-                store.resolveReport(latest.id, resolutionNote: note);
-                _showToast('Case ${latest.caseCode} marked as reunited.');
-              },
-            );
-          },
-        );
-      },
-      transitionBuilder: (_, anim, _, child) {
-        final slide = Tween<Offset>(
-          begin: const Offset(0.12, 0),
-          end: Offset.zero,
-        ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic));
-        return FadeTransition(
-          opacity: anim,
-          child: SlideTransition(position: slide, child: child),
-        );
-      },
-    );
+  void _openDetail(BuildContext context, ItemReport report) {
+    showCaseDetailSheet(context, store: store, reportId: report.id);
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final width = MediaQuery.of(context).size.width;
-    final isDesktop = width >= 840;
+    final isDesktop = width >= 860;
 
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) {
-        final tab = store.activeTab;
+    Widget activeView;
+    switch (store.activeTab) {
+      case NavTab.discover:
+        activeView = DiscoverView(
+          key: const ValueKey(NavTab.discover),
+          store: store,
+          onOpenReportModal: (t) => _openReport(context, t),
+          onOpenDetail: (r) => _openDetail(context, r),
+        );
+      case NavTab.match:
+        activeView = VisualMatchView(
+          key: const ValueKey(NavTab.match),
+          store: store,
+          onOpenDetail: (r) => _openDetail(context, r),
+        );
+      case NavTab.map:
+        activeView = CampusMapView(
+          key: const ValueKey(NavTab.map),
+          store: store,
+          onOpenDetail: (r) => _openDetail(context, r),
+        );
+      case NavTab.cases:
+        activeView = MyCasesView(
+          key: const ValueKey(NavTab.cases),
+          store: store,
+          onOpenDetail: (r) => _openDetail(context, r),
+          onOpenReportModal: (t) => _openReport(context, t),
+        );
+    }
 
-        return Scaffold(
-          backgroundColor: p.canvas,
-          body: Column(
-            children: [
-              // Strict 3-Zone Top Navigation Bar Contract
-              Container(
-                height: 64,
-                decoration: BoxDecoration(
-                  color: p.canvas.withValues(alpha: 0.94),
-                  border: Border(bottom: BorderSide(color: p.border)),
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1240),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          // Zone 1: Single-element Brand Wordmark
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
+    return Scaffold(
+      backgroundColor: p.canvas,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // Compact Native Mobile App Bar (or Clean 3-Zone Desktop Header)
+            Container(
+              height: 56,
+              decoration: BoxDecoration(
+                color: p.canvas,
+                border: Border(bottom: BorderSide(color: p.border)),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1120),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isDesktop ? 24 : 16,
+                    ),
+                    child: Row(
+                      children: [
+                        // Brand
+                        InkWell(
+                          onTap: () => store.setActiveTab(NavTab.discover),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const ReFindMark(size: 22),
+                                const SizedBox(width: 9),
+                                Text(
+                                  'ReFind',
+                                  style: ReFindTypography.display(
+                                    context,
+                                    size: 20,
+                                    weight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                        const Spacer(),
+
+                        if (isDesktop) ...[
+                          _DesktopNavTab(
+                            label: 'Home',
+                            active: store.activeTab == NavTab.discover,
                             onTap: () => store.setActiveTab(NavTab.discover),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-                              child: Text(
-                                'ReFind',
-                                style: ReFindTypography.display(
-                                  context,
-                                  size: 22,
-                                  weight: FontWeight.w700,
+                          ),
+                          _DesktopNavTab(
+                            label: 'Visual Match',
+                            active: store.activeTab == NavTab.match,
+                            onTap: () => store.setActiveTab(NavTab.match),
+                          ),
+                          _DesktopNavTab(
+                            label: 'Campus Map',
+                            active: store.activeTab == NavTab.map,
+                            onTap: () => store.setActiveTab(NavTab.map),
+                          ),
+                          _DesktopNavTab(
+                            label: 'My Cases',
+                            active: store.activeTab == NavTab.cases,
+                            onTap: () => store.setActiveTab(NavTab.cases),
+                          ),
+                          const Spacer(),
+                          SizedBox(
+                            height: 38,
+                            child: FilledButton.icon(
+                              onPressed: () =>
+                                  _openReport(context, ReportType.lost),
+                              icon: const Icon(Icons.add_rounded, size: 17),
+                              label: const Text('Report'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.primaryButtonBg,
+                                foregroundColor: p.primaryButtonFg,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 14),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
                                 ),
                               ),
                             ),
                           ),
-
-                          // Zone 2: 4 Single-Line Text Navigation Links (Desktop)
-                          if (isDesktop)
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                for (final item in const [
-                                  (NavTab.discover, 'Discover'),
-                                  (NavTab.match, 'Visual Match'),
-                                  (NavTab.map, 'Campus Map'),
-                                  (NavTab.cases, 'My Cases'),
-                                ])
-                                  _TopNavLink(
-                                    label: item.$2,
-                                    active: tab == item.$1,
-                                    onTap: () => store.setActiveTab(item.$1),
-                                  ),
-                              ],
-                            ),
-
-                          // Zone 3: Single Primary CTA Button
-                          FilledButton(
-                            onPressed: () => _openReportModal(ReportType.lost),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: p.primaryButtonBg,
-                              foregroundColor: p.primaryButtonFg,
-                              minimumSize: const Size(0, 40),
-                              padding: const EdgeInsets.symmetric(horizontal: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                            ),
-                            child: const Text(
-                              'Report Item',
-                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ] else ...[
+                          // Clean minimal mobile top-right theme toggle
+                          IconButton(
+                            tooltip: 'Toggle theme',
+                            onPressed: store.toggleDarkMode,
+                            icon: Icon(
+                              store.darkMode
+                                  ? Icons.light_mode_outlined
+                                  : Icons.dark_mode_outlined,
+                              size: 21,
+                              color: p.ink,
                             ),
                           ),
                         ],
-                      ),
+                      ],
                     ),
                   ),
                 ),
               ),
+            ),
 
-              // Main Scrollable Workspace Viewport
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: [
-                      Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1240),
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              20,
-                              28,
-                              20,
-                              isDesktop ? 56 : 32,
-                            ),
-                            child: switch (tab) {
-                              NavTab.discover => DiscoverView(
-                                  reports: store.reports,
-                                  onOpenReportModal: _openReportModal,
-                                  onSelectReport: _openCaseDetail,
-                                  onMatchReport: store.jumpToMatch,
-                                ),
-                              NavTab.match => VisualMatchView(
-                                  reports: store.reports,
-                                  initialReportId: store.matchTargetReportId,
-                                  onSelectReport: _openCaseDetail,
-                                ),
-                              NavTab.map => CampusMapView(
-                                  reports: store.reports,
-                                  onSelectReport: _openCaseDetail,
-                                  onMatchReport: store.jumpToMatch,
-                                ),
-                              NavTab.cases => MyCasesView(
-                                  user: store.user,
-                                  reports: store.reports,
-                                  darkMode: store.darkMode,
-                                  onToggleDarkMode: store.toggleDarkMode,
-                                  onUpdateUser: store.updateUser,
-                                  onOpenReportModal: _openReportModal,
-                                  onSelectReport: _openCaseDetail,
-                                  onMatchReport: store.jumpToMatch,
-                                  onResolveReport: (id, note) {
-                                    store.resolveReport(id, resolutionNote: note);
-                                    _showToast('Case marked as reunited.');
-                                  },
-                                ),
-                            },
-                          ),
-                        ),
+            // Main Scrollable Content
+            Expanded(
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1120),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        isDesktop ? 24 : 16,
+                        isDesktop ? 22 : 14,
+                        isDesktop ? 24 : 16,
+                        isDesktop ? 40 : 28,
                       ),
-                      if (isDesktop)
-                        Container(
-                          width: double.infinity,
-                          decoration: BoxDecoration(
-                            border: Border(top: BorderSide(color: p.border)),
-                          ),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 1240),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 20,
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      'ReFind · Smart Campus Lost & Found Recovery System',
-                                      style: ReFindTypography.body(
-                                        context,
-                                        size: 12,
-                                        color: p.muted,
-                                      ),
-                                    ),
-                                    Text(
-                                      'Approximate building zones · Private detail verification required before handover',
-                                      style: ReFindTypography.body(
-                                        context,
-                                        size: 12,
-                                        color: p.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                      child: activeView,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+
+      // Native Android Bottom Navigation Bar with Center Thumb "+" Report Button
+      bottomNavigationBar: isDesktop
+          ? null
+          : Container(
+              decoration: BoxDecoration(
+                color: p.surface,
+                border: Border(top: BorderSide(color: p.border)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: 64,
+                  child: Row(
+                    children: [
+                      _BottomNavSlot(
+                        icon: store.activeTab == NavTab.discover
+                            ? Icons.home_rounded
+                            : Icons.home_outlined,
+                        label: 'Home',
+                        active: store.activeTab == NavTab.discover,
+                        onTap: () => store.setActiveTab(NavTab.discover),
+                      ),
+                      _BottomNavSlot(
+                        icon: store.activeTab == NavTab.match
+                            ? Icons.center_focus_strong_rounded
+                            : Icons.center_focus_strong_outlined,
+                        label: 'Match',
+                        active: store.activeTab == NavTab.match,
+                        onTap: () => store.setActiveTab(NavTab.match),
+                      ),
+                      // Center Elevated Report Action in Thumb Zone
+                      Expanded(
+                        child: Center(
+                          child: InkWell(
+                            onTap: () => _openReport(context, ReportType.lost),
+                            borderRadius: BorderRadius.circular(16),
+                            child: Container(
+                              width: 48,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: p.primaryButtonBg,
+                                borderRadius: BorderRadius.circular(15),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: p.brand.withValues(alpha: 0.28),
+                                    blurRadius: 12,
+                                    offset: const Offset(0, 4),
+                                  ),
+                                ],
+                              ),
+                              child: Icon(
+                                Icons.add_rounded,
+                                size: 24,
+                                color: p.primaryButtonFg,
                               ),
                             ),
                           ),
                         ),
+                      ),
+                      _BottomNavSlot(
+                        icon: store.activeTab == NavTab.map
+                            ? Icons.map_rounded
+                            : Icons.map_outlined,
+                        label: 'Map',
+                        active: store.activeTab == NavTab.map,
+                        onTap: () => store.setActiveTab(NavTab.map),
+                      ),
+                      _BottomNavSlot(
+                        icon: store.activeTab == NavTab.cases
+                            ? Icons.person_rounded
+                            : Icons.person_outline_rounded,
+                        label: 'Cases',
+                        active: store.activeTab == NavTab.cases,
+                        onTap: () => store.setActiveTab(NavTab.cases),
+                      ),
                     ],
                   ),
                 ),
               ),
-            ],
-          ),
-
-          // Mobile Thumb-Zone Bottom Tab Bar (< 840px)
-          bottomNavigationBar: isDesktop
-              ? null
-              : Container(
-                  height: 62,
-                  decoration: BoxDecoration(
-                    color: p.surface,
-                    border: Border(top: BorderSide(color: p.border)),
-                  ),
-                  child: Row(
-                    children: [
-                      for (final item in const [
-                        (NavTab.discover, 'Discover', Icons.explore_outlined),
-                        (NavTab.match, 'Match', Icons.auto_awesome_outlined),
-                        (NavTab.map, 'Map', Icons.map_outlined),
-                        (NavTab.cases, 'Cases', Icons.folder_outlined),
-                      ])
-                        Expanded(
-                          child: InkWell(
-                            onTap: () => store.setActiveTab(item.$1),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  item.$3,
-                                  size: 21,
-                                  color: tab == item.$1 ? p.cobalt : p.muted,
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  item.$2,
-                                  style: ReFindTypography.body(
-                                    context,
-                                    size: 11,
-                                    weight: tab == item.$1 ? FontWeight.w700 : FontWeight.w500,
-                                    color: tab == item.$1 ? p.cobalt : p.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-        );
-      },
+            ),
     );
   }
 }
 
-class _TopNavLink extends StatelessWidget {
+class _DesktopNavTab extends StatelessWidget {
   final String label;
   final bool active;
   final VoidCallback onTap;
 
-  const _TopNavLink({
+  const _DesktopNavTab({
     required this.label,
     required this.active,
     required this.onTap,
@@ -407,27 +351,60 @@ class _TopNavLink extends StatelessWidget {
     final p = context.palette;
     return InkWell(
       onTap: onTap,
-      child: Container(
-        height: 64,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              width: 2,
-              color: active ? p.cobalt : Colors.transparent,
-            ),
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Text(
+          label,
+          style: ReFindTypography.body(
+            context,
+            size: 13.5,
+            weight: active ? FontWeight.w600 : FontWeight.w500,
+            color: active ? p.brand : p.muted,
           ),
         ),
-        child: Center(
-          child: Text(
-            label,
-            style: ReFindTypography.body(
-              context,
-              size: 13.5,
-              weight: active ? FontWeight.w600 : FontWeight.w500,
-              color: active ? p.ink : p.muted,
+      ),
+    );
+  }
+}
+
+class _BottomNavSlot extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _BottomNavSlot({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final color = active ? p.brand : p.muted;
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: color),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: ReFindTypography.body(
+                context,
+                size: 11,
+                weight: active ? FontWeight.w600 : FontWeight.w500,
+                color: color,
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

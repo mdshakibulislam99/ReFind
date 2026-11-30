@@ -21,6 +21,9 @@ NamedColor findNamedColor(String name) {
   );
 }
 
+const double kCampusCenterLat = 30.3042;
+const double kCampusCenterLng = 120.0865;
+
 const List<CampusZone> kCampusZones = [
   CampusZone(
     id: 'central-library',
@@ -28,6 +31,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Library',
     x: 175,
     y: 120,
+    lat: 30.3061,
+    lng: 120.0842,
     safeHandoverDesk: 'Central Library Ground Info Desk',
     description: 'Main study atrium, quiet reading floors, and ground-floor desk.',
   ),
@@ -37,6 +42,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Science',
     x: 425,
     y: 105,
+    lat: 30.3064,
+    lng: 120.0894,
     safeHandoverDesk: 'Science Hall Security & Reception Desk',
     description: 'Lecture theaters 101–208, chemistry labs, and east courtyard bench.',
   ),
@@ -46,6 +53,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Union Cafe',
     x: 295,
     y: 225,
+    lat: 30.3037,
+    lng: 120.0867,
     safeHandoverDesk: 'Student Union Help & Lost-Item Counter',
     description: 'Main dining hall, coffee kiosk, and student lounge.',
   ),
@@ -55,6 +64,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Engineering',
     x: 485,
     y: 245,
+    lat: 30.3034,
+    lng: 120.0905,
     safeHandoverDesk: 'Engineering Lobby Concierge',
     description: 'CS labs, robotics studio, and south stairwell.',
   ),
@@ -64,6 +75,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Main Quad',
     x: 295,
     y: 145,
+    lat: 30.3054,
+    lng: 120.0868,
     description: 'Central pedestrian greenway connecting Library, Union, and Science.',
   ),
   CampusZone(
@@ -72,6 +85,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Arts Hall',
     x: 115,
     y: 255,
+    lat: 30.3032,
+    lng: 120.0828,
     safeHandoverDesk: 'Arts Hall Front Gallery Desk',
     description: 'Design studios, auditorium, and west patio.',
   ),
@@ -81,6 +96,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'North Dorms',
     x: 160,
     y: 345,
+    lat: 30.3014,
+    lng: 120.0839,
     safeHandoverDesk: 'North Residence Warden Desk',
     description: 'Student residences, bike racks, and north courtyard.',
   ),
@@ -90,6 +107,8 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Sports',
     x: 445,
     y: 350,
+    lat: 30.3013,
+    lng: 120.0897,
     safeHandoverDesk: 'Sports Complex Front Check-In',
     description: 'Gymnasium, locker corridor, and outdoor track bleachers.',
   ),
@@ -115,6 +134,50 @@ CampusZone getCampusZone(String id) {
     (z) => z.id == id,
     orElse: () => kCampusZones.first,
   );
+}
+
+CampusZone nearestCampusZone(double lat, double lng) {
+  CampusZone best = kCampusZones.first;
+  int bestDist = geoDistanceMeters(lat, lng, best.lat, best.lng);
+  for (final z in kCampusZones.skip(1)) {
+    final d = geoDistanceMeters(lat, lng, z.lat, z.lng);
+    if (d < bestDist) {
+      best = z;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+int geoDistanceMeters(double lat1, double lng1, double lat2, double lng2) {
+  const earthRadius = 6371000.0;
+  final dLat = (lat2 - lat1) * math.pi / 180.0;
+  final dLng = (lng2 - lng1) * math.pi / 180.0;
+  final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+      math.cos(lat1 * math.pi / 180.0) *
+          math.cos(lat2 * math.pi / 180.0) *
+          math.sin(dLng / 2) *
+          math.sin(dLng / 2);
+  final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  return (earthRadius * c).round();
+}
+
+int pointToSegmentGeoMeters(
+  double pLat,
+  double pLng,
+  double aLat,
+  double aLng,
+  double bLat,
+  double bLng,
+) {
+  final l2 = math.pow(bLat - aLat, 2) + math.pow(bLng - aLng, 2);
+  if (l2 == 0) return geoDistanceMeters(pLat, pLng, aLat, aLng);
+  final t = (((pLat - aLat) * (bLat - aLat) + (pLng - aLng) * (bLng - aLng)) /
+          l2)
+      .clamp(0.0, 1.0);
+  final projLat = aLat + t * (bLat - aLat);
+  final projLng = aLng + t * (bLng - aLng);
+  return geoDistanceMeters(pLat, pLng, projLat, projLng);
 }
 
 int distanceMeters(double ax, double ay, double bx, double by) {
@@ -186,6 +249,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: '2nd Floor Quiet Reading Tables, east window',
       x: 184,
       y: 128,
+      lat: 30.3060,
+      lng: 120.0844,
       occurredAt: ago(6),
       createdAt: ago(5.5),
       routeZoneIds: const ['central-library', 'main-quad', 'student-union'],
@@ -219,6 +284,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Held at Central Library Ground Info Desk',
       x: 168,
       y: 114,
+      lat: 30.3062,
+      lng: 120.0840,
       occurredAt: ago(4.5),
       createdAt: ago(4.2),
       reporterName: 'Nadia Rahman',
@@ -249,6 +316,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Student Union Cafeteria, south wooden bench row',
       x: 304,
       y: 232,
+      lat: 30.3036,
+      lng: 120.0869,
       occurredAt: ago(3),
       createdAt: ago(2.8),
       reporterName: 'Sonali Akter',
@@ -278,6 +347,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Science Hall Lecture Room 204, middle row',
       x: 418,
       y: 112,
+      lat: 30.3063,
+      lng: 120.0892,
       occurredAt: ago(9),
       createdAt: ago(8.4),
       routeZoneIds: const ['science-hall', 'main-quad', 'engineering-lab'],
@@ -308,6 +379,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Stone bench outside Science Hall East Doors',
       x: 438,
       y: 96,
+      lat: 30.3066,
+      lng: 120.0897,
       occurredAt: ago(5),
       createdAt: ago(4.8),
       reporterName: 'Tariq Hasan',
@@ -337,6 +410,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Concrete ledge along Main Quad path toward North Dorms',
       x: 276,
       y: 162,
+      lat: 30.3050,
+      lng: 120.0862,
       occurredAt: ago(2),
       createdAt: ago(1.7),
       reporterName: 'Farhana Chowdhury',
@@ -367,6 +442,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Student Union dining tables near coffee counter',
       x: 288,
       y: 218,
+      lat: 30.3039,
+      lng: 120.0865,
       occurredAt: ago(4),
       createdAt: ago(3.5),
       routeZoneIds: const ['arts-center', 'student-union', 'north-dorms'],
@@ -397,6 +474,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Science Hall Security Desk (found in Room 204)',
       x: 429,
       y: 118,
+      lat: 30.3061,
+      lng: 120.0895,
       occurredAt: ago(7.5),
       createdAt: ago(7.1),
       reporterName: 'Imran Hossain',
@@ -427,6 +506,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Sports Complex Track Bleachers',
       x: 448,
       y: 356,
+      lat: 30.3011,
+      lng: 120.0898,
       occurredAt: ago(11),
       createdAt: ago(10.5),
       reporterName: 'Arif Mahmud',
@@ -451,6 +532,8 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Engineering Block 3rd floor corridor',
       x: 478,
       y: 238,
+      lat: 30.3035,
+      lng: 120.0903,
       occurredAt: ago(28),
       createdAt: ago(27),
       reporterName: 'MD Golam Mahbub Shihab',

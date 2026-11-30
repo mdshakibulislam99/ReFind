@@ -28,8 +28,10 @@ class CampusZone {
   final String id;
   final String name;
   final String shortName;
-  final double x; // 0..600 meter grid
-  final double y; // 0..420 meter grid
+  final double x; // 0..600 local grid
+  final double y; // 0..420 local grid
+  final double lat; // Real AMap GCJ-02 latitude
+  final double lng; // Real AMap GCJ-02 longitude
   final String? safeHandoverDesk;
   final String description;
 
@@ -39,6 +41,8 @@ class CampusZone {
     required this.shortName,
     required this.x,
     required this.y,
+    required this.lat,
+    required this.lng,
     this.safeHandoverDesk,
     required this.description,
   });
@@ -90,6 +94,8 @@ class ItemReport {
   final String locationNote;
   final double x;
   final double y;
+  final double lat;
+  final double lng;
   final DateTime occurredAt;
   final DateTime createdAt;
   final List<String> routeZoneIds;
@@ -119,6 +125,8 @@ class ItemReport {
     required this.locationNote,
     required this.x,
     required this.y,
+    required this.lat,
+    required this.lng,
     required this.occurredAt,
     required this.createdAt,
     this.routeZoneIds = const [],
@@ -156,6 +164,8 @@ class ItemReport {
       locationNote: locationNote,
       x: x,
       y: y,
+      lat: lat,
+      lng: lng,
       occurredAt: occurredAt,
       createdAt: createdAt,
       routeZoneIds: routeZoneIds,

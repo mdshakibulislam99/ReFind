@@ -1,20 +1,20 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import '../widgets/item_media.dart';
 
 class VisualMatchView extends StatefulWidget {
-  final List<ItemReport> reports;
-  final String? initialReportId;
-  final void Function(ItemReport report) onSelectReport;
+  final ReFindStore store;
+  final void Function(ItemReport report) onOpenDetail;
 
   const VisualMatchView({
     super.key,
-    required this.reports,
-    required this.initialReportId,
-    required this.onSelectReport,
+    required this.store,
+    required this.onOpenDetail,
   });
 
   @override
@@ -22,784 +22,894 @@ class VisualMatchView extends StatefulWidget {
 }
 
 class _VisualMatchViewState extends State<VisualMatchView> {
-  final _picker = ImagePicker();
+  final ImagePicker _picker = ImagePicker();
+  String? _selectedReportId;
+  String? _focusedCandidateId;
   bool _combinedMode = true;
-  bool _useCustomPhoto = false;
-  bool _showBenchmarkTable = false;
+  bool _showBenchmark = false;
 
-  late String _selectedReportId;
-  ItemPhoto? _customPhoto;
-  ReportType _customType = ReportType.lost;
+  Uint8List? _customPhotoBytes;
   ItemCategory _customCategory = ItemCategory.drinkware;
-  String _customColor = 'Navy';
+  String _customColorName = 'Navy';
   String _customBuildingId = 'central-library';
-  final _customCuesController = TextEditingController();
+  ReportType _customQueryType = ReportType.lost;
 
   @override
   void initState() {
     super.initState();
-    final open = widget.reports.where((r) => r.status == ReportStatus.open).toList();
-    _selectedReportId = widget.initialReportId ?? (open.isNotEmpty ? open.first.id : '');
+    _syncSelected();
   }
 
   @override
   void didUpdateWidget(covariant VisualMatchView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialReportId != null &&
-        widget.initialReportId != oldWidget.initialReportId) {
+    if (widget.store.matchTargetReportId != null &&
+        widget.store.matchTargetReportId != _selectedReportId &&
+        _customPhotoBytes == null) {
+      _selectedReportId = widget.store.matchTargetReportId;
+      _focusedCandidateId = null;
+    }
+  }
+
+  void _syncSelected() {
+    final open = widget.store.reports
+        .where((r) => r.status == ReportStatus.open)
+        .toList();
+    if (widget.store.matchTargetReportId != null &&
+        open.any((r) => r.id == widget.store.matchTargetReportId)) {
+      _selectedReportId = widget.store.matchTargetReportId;
+    } else if (open.isNotEmpty) {
+      _selectedReportId = open.first.id;
+    }
+  }
+
+  Future<void> _pickPhoto(ImageSource source) async {
+    try {
+      final file = await _picker.pickImage(source: source, maxWidth: 1200);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
       setState(() {
-        _useCustomPhoto = false;
-        _selectedReportId = widget.initialReportId!;
+        _customPhotoBytes = bytes;
+        _focusedCandidateId = null;
+      });
+    } catch (_) {
+      // Camera or gallery cancelled
+    }
+  }
+
+  Future<void> _openCasePickerSheet(List<ItemReport> openReports) async {
+    final p = context.palette;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: p.borderStrong,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Choose item to match',
+                style: ReFindTypography.display(context, size: 19),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: openReports.length,
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, color: p.border),
+                  itemBuilder: (context, idx) {
+                    final r = openReports[idx];
+                    final active = r.id == _selectedReportId;
+                    return InkWell(
+                      onTap: () => Navigator.of(context).pop(r.id),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 44,
+                              child: ItemMedia(
+                                photo: r.photos.isNotEmpty
+                                    ? r.photos.first
+                                    : null,
+                                category: r.category,
+                                colorValue: r.colorValue,
+                                colorName: r.colorName,
+                                aspectRatio: 1,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    r.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 14,
+                                      weight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${r.type == ReportType.lost ? 'Lost' : 'Found'} · ${getCampusZone(r.buildingId).shortName} · ${r.caseCode}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 12,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (active)
+                              Icon(
+                                Icons.check_rounded,
+                                size: 20,
+                                color: p.brand,
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _customPhotoBytes = null;
+        _selectedReportId = picked;
+        _focusedCandidateId = null;
       });
     }
   }
 
   @override
-  void dispose() {
-    _customCuesController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _pickCustomPhoto() async {
-    final file = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 84);
-    if (file == null || !mounted) return;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
-    setState(() {
-      _customPhoto = ItemPhoto.memory(bytes, label: file.name);
-      _useCustomPhoto = true;
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final openReports = widget.reports.where((r) => r.status == ReportStatus.open).toList();
-    final selectedReport = openReports.isEmpty
-        ? null
-        : openReports.firstWhere(
-            (r) => r.id == _selectedReportId,
-            orElse: () => openReports.first,
-          );
+    final openReports = widget.store.reports
+        .where((r) => r.status == ReportStatus.open)
+        .toList();
 
-    final querySpec = (!_useCustomPhoto && selectedReport != null)
-        ? MatchQuerySpec.fromReport(selectedReport)
-        : MatchQuerySpec(
-            queryType: _customType,
-            title: _customCuesController.text.isEmpty
-                ? '$_customColor ${_customCategory.label}'
-                : _customCuesController.text,
+    ItemReport? activeReport;
+    if (_selectedReportId != null) {
+      for (final r in openReports) {
+        if (r.id == _selectedReportId) {
+          activeReport = r;
+          break;
+        }
+      }
+    }
+    activeReport ??= openReports.isNotEmpty ? openReports.first : null;
+
+    final isCustom = _customPhotoBytes != null;
+    final zone = isCustom
+        ? getCampusZone(_customBuildingId)
+        : (activeReport != null
+            ? getCampusZone(activeReport.buildingId)
+            : kCampusZones.first);
+
+    final querySpec = isCustom
+        ? MatchQuerySpec(
+            queryType: _customQueryType,
+            title: '$_customColorName ${_customCategory.label} photo',
             category: _customCategory,
-            colorName: _customColor,
-            description: _customCuesController.text,
-            buildingId: _customBuildingId,
-            x: getCampusZone(_customBuildingId).x,
-            y: getCampusZone(_customBuildingId).y,
-            occurredAt: DateTime.now(),
-            queryPhoto: _customPhoto,
+            colorName: _customColorName,
+            buildingId: zone.id,
+            x: zone.x,
+            y: zone.y,
+            occurredAt: DateTime.now().subtract(const Duration(hours: 2)),
+            queryPhoto: ItemPhoto.memory(_customPhotoBytes),
+          )
+        : (activeReport != null
+            ? MatchQuerySpec.fromReport(activeReport)
+            : null);
+
+    final candidates = querySpec == null
+        ? const <MatchCandidate>[]
+        : MatchEngine.rankCandidates(
+            query: querySpec,
+            allReports: widget.store.reports,
+            combinedMode: _combinedMode,
           );
 
-    final candidates = MatchEngine.rankCandidates(
-      query: querySpec,
-      allReports: widget.reports,
-      combinedMode: _combinedMode,
-    );
-
-    final oppositeLabel = querySpec.queryType == ReportType.lost ? 'Found' : 'Lost';
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 920;
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Header + Mode Switcher
-            Container(
-              padding: const EdgeInsets.only(bottom: 24),
-              decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: p.border)),
-              ),
-              child: Wrap(
-                spacing: 20,
-                runSpacing: 16,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.end,
-                children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 620),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Combined Image-and-Context Retrieval',
-                          style: ReFindTypography.body(
-                            context,
-                            size: 12.5,
-                            weight: FontWeight.w600,
-                            color: p.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Visual Match Studio',
-                          style: ReFindTypography.display(context, size: 30),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Compare a photograph and contextual clues against active opposite-type campus reports. Toggle Combined Visual+Context vs. Details-Only Baseline to inspect rank shifts.',
-                          style: ReFindTypography.body(context, size: 14, color: p.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: p.subtle,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _ModeToggleChip(
-                          label: 'Combined Visual + Context',
-                          active: _combinedMode,
-                          onTap: () => setState(() => _combinedMode = true),
-                        ),
-                        _ModeToggleChip(
-                          label: 'Baseline (Details Only)',
-                          active: !_combinedMode,
-                          onTap: () => setState(() => _combinedMode = false),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 24),
-
-            // 2-Column Workspace (Query Panel + Ranked Candidates)
-            if (isWide)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    flex: 5,
-                    child: _buildSourcePanel(context, openReports, selectedReport),
-                  ),
-                  const SizedBox(width: 28),
-                  Expanded(
-                    flex: 7,
-                    child: _buildResultsColumn(context, candidates, oppositeLabel),
-                  ),
-                ],
-              )
-            else ...[
-              _buildSourcePanel(context, openReports, selectedReport),
-              const SizedBox(height: 24),
-              _buildResultsColumn(context, candidates, oppositeLabel),
-            ],
-
-            const SizedBox(height: 40),
-
-            // Evaluation & Benchmark Lab (PDF Section 5 & 6)
-            _buildEvaluationSection(context, isWide),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildSourcePanel(
-    BuildContext context,
-    List<ItemReport> openReports,
-    ItemReport? selectedReport,
-  ) {
-    final p = context.palette;
-
-    return Container(
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: p.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Source Item', style: ReFindTypography.display(context, size: 17)),
-              Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: p.subtle,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _MiniSwitch(
-                      label: 'From Case',
-                      active: !_useCustomPhoto,
-                      onTap: () => setState(() => _useCustomPhoto = false),
-                    ),
-                    _MiniSwitch(
-                      label: 'Upload Photo',
-                      active: _useCustomPhoto,
-                      onTap: () => setState(() => _useCustomPhoto = true),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Divider(height: 1, color: p.border),
-          const SizedBox(height: 18),
-
-          if (!_useCustomPhoto) ...[
-            Text(
-              'Select an open campus report',
-              style: ReFindTypography.body(context, size: 12, weight: FontWeight.w600, color: p.muted),
-            ),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String>(
-              value: selectedReport?.id,
-              isExpanded: true,
-              dropdownColor: p.surface,
-              items: [
-                for (final r in openReports)
-                  DropdownMenuItem(
-                    value: r.id,
-                    child: Text(
-                      '[${r.type == ReportType.lost ? 'Lost' : 'Found'}] ${r.caseCode} — ${r.title}',
-                      overflow: TextOverflow.ellipsis,
-                      style: ReFindTypography.body(context, size: 13),
-                    ),
-                  ),
-              ],
-              onChanged: (v) {
-                if (v != null) setState(() => _selectedReportId = v);
-              },
-            ),
-            if (selectedReport != null) ...[
-              const SizedBox(height: 16),
-              ItemMedia(
-                photo: selectedReport.photos.isNotEmpty ? selectedReport.photos.first : null,
-                category: selectedReport.category,
-                colorValue: selectedReport.colorValue,
-                colorName: selectedReport.colorName,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              const SizedBox(height: 14),
-              RichText(
-                text: TextSpan(
-                  style: ReFindTypography.body(context, size: 12, color: p.muted),
-                  children: [
-                    TextSpan(
-                      text: selectedReport.type == ReportType.lost ? 'Lost' : 'Found',
-                      style: TextStyle(
-                        color: selectedReport.type == ReportType.lost ? p.lost : p.found,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    TextSpan(
-                      text:
-                          ' · ${selectedReport.category.label} · ${selectedReport.colorName} · ${getCampusZone(selectedReport.buildingId).name}',
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                selectedReport.title,
-                style: ReFindTypography.display(context, size: 17),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                selectedReport.description,
-                style: ReFindTypography.body(context, size: 13, color: p.muted),
-              ),
-            ],
-          ] else ...[
-            // Upload Photo Box
-            if (_customPhoto != null)
-              Stack(
-                children: [
-                  ItemMedia(
-                    photo: _customPhoto,
-                    category: _customCategory,
-                    colorValue: findNamedColor(_customColor).color,
-                    colorName: _customColor,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  Positioned(
-                    top: 10,
-                    right: 10,
-                    child: IconButton(
-                      onPressed: () => setState(() => _customPhoto = null),
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black.withValues(alpha: 0.72),
-                        foregroundColor: Colors.white,
-                      ),
-                      icon: const Icon(Icons.close, size: 18),
-                    ),
-                  ),
-                ],
-              )
-            else
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: _pickCustomPhoto,
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 30),
-                  decoration: BoxDecoration(
-                    color: p.canvas,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(Icons.add_photo_alternate_outlined, size: 28, color: p.muted),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Upload an item photograph',
-                        style: ReFindTypography.body(context, size: 13.5, weight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'JPG or PNG — compared with opposite-type campus reports',
-                        textAlign: TextAlign.center,
-                        style: ReFindTypography.body(context, size: 12, color: p.muted),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            const SizedBox(height: 12),
-            // Sample photo presets
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Try sample photo:',
-                  style: ReFindTypography.body(context, size: 12, color: p.muted),
-                ),
-                for (final sample in const [
-                  (
-                    'Navy Bottle',
-                    'assets/images/item_bottle_lost.jpg',
-                    ItemCategory.drinkware,
-                    'Navy',
-                    ReportType.lost,
-                    'central-library',
-                    'matte stainless steel water bottle with white mountain sticker'
-                  ),
-                  (
-                    'Backpack',
-                    'assets/images/item_backpack_found.jpg',
-                    ItemCategory.bags,
-                    'Charcoal',
-                    ReportType.found,
-                    'student-union',
-                    'charcoal canvas backpack with tan leather straps and brass carabiner'
-                  ),
-                  (
-                    'Headphones',
-                    'assets/images/item_headphones_lost.jpg',
-                    ItemCategory.electronics,
-                    'Black',
-                    ReportType.lost,
-                    'science-hall',
-                    'matte black over-ear wireless headphones with silver hinges'
-                  ),
-                ])
-                  OutlinedButton(
-                    onPressed: () {
-                      setState(() {
-                        _customPhoto = ItemPhoto.asset(sample.$2, label: sample.$1);
-                        _customCategory = sample.$3;
-                        _customColor = sample.$4;
-                        _customType = sample.$5;
-                        _customBuildingId = sample.$6;
-                        _customCuesController.text = sample.$7;
-                      });
-                    },
-                    style: OutlinedButton.styleFrom(
-                      side: BorderSide(color: p.border),
-                      foregroundColor: p.ink,
-                      minimumSize: const Size(0, 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    child: Text(sample.$1, style: const TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<ReportType>(
-                    value: _customType,
-                    decoration: const InputDecoration(labelText: 'My item was'),
-                    items: const [
-                      DropdownMenuItem(value: ReportType.lost, child: Text('Lost')),
-                      DropdownMenuItem(value: ReportType.found, child: Text('Found')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _customType = v);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<ItemCategory>(
-                    value: _customCategory,
-                    decoration: const InputDecoration(labelText: 'Category'),
-                    items: [
-                      for (final c in ItemCategory.values)
-                        DropdownMenuItem(value: c, child: Text(c.label)),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _customCategory = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _customColor,
-                    decoration: const InputDecoration(labelText: 'Primary color'),
-                    items: [
-                      for (final c in kItemColors)
-                        DropdownMenuItem(value: c.name, child: Text(c.name)),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _customColor = v);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _customBuildingId,
-                    decoration: const InputDecoration(labelText: 'Campus zone'),
-                    items: [
-                      for (final z in kCampusZones)
-                        DropdownMenuItem(value: z.id, child: Text(z.shortName)),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _customBuildingId = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _customCuesController,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: 'Distinctive visual cues',
-                hintText: 'e.g. white mountain sticker, silver hinge, brass carabiner',
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 18),
-          Divider(height: 1, color: p.border),
-          const SizedBox(height: 14),
-          Text(
-            'Ranked results are suggestions, not automatic proof of ownership. Always verify a private detail before arranging handover.',
-            style: ReFindTypography.body(context, size: 11.5, color: p.muted),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildResultsColumn(
-    BuildContext context,
-    List<MatchCandidate> candidates,
-    String oppositeLabel,
-  ) {
-    final p = context.palette;
+    MatchCandidate? focused;
+    if (candidates.isNotEmpty) {
+      focused = candidates.firstWhere(
+        (c) => c.report.id == _focusedCandidateId,
+        orElse: () => candidates.first,
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Ranked $oppositeLabel Candidates',
-                    style: ReFindTypography.display(context, size: 19),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    _combinedMode
-                        ? 'Weighted by visual feature similarity (55%) + campus context (45%).'
-                        : 'Baseline scoring using category, color, campus distance, and time window only.',
-                    style: ReFindTypography.body(context, size: 12.5, color: p.muted),
-                  ),
-                ],
-              ),
-            ),
-            Text(
-              '${candidates.length} checked',
-              style: ReFindTypography.mono(context, size: 12, color: p.muted),
-            ),
-          ],
+        // Clean Screen Header
+        Text(
+          'Visual Match',
+          style: ReFindTypography.display(context, size: 24),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Compare item photos, campus distance, and timing.',
+          style: ReFindTypography.body(context, size: 13.5, color: p.muted),
         ),
         const SizedBox(height: 16),
 
-        if (candidates.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(32),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: p.border),
-            ),
-            child: Text(
-              'No open ${oppositeLabel.toLowerCase()} reports available to compare yet.',
-              textAlign: TextAlign.center,
-              style: ReFindTypography.body(context, size: 13.5, color: p.muted),
-            ),
-          )
-        else
-          for (final cand in candidates) ...[
-            _CandidateCard(
-              candidate: cand,
-              combinedMode: _combinedMode,
-              onInspect: () => widget.onSelectReport(cand.report),
-            ),
-            const SizedBox(height: 14),
-          ],
-      ],
-    );
-  }
-
-  Widget _buildEvaluationSection(BuildContext context, bool isWide) {
-    final p = context.palette;
-    const eval = kBenchmarkEvaluation;
-
-    return Container(
-      padding: const EdgeInsets.only(top: 28),
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: p.border)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 16,
-            runSpacing: 12,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Staged Campus Dataset Evaluation (${eval.totalPairs} Labeled Pairs)',
-                    style: ReFindTypography.body(
-                      context,
-                      size: 12,
-                      weight: FontWeight.w600,
-                      color: p.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Combined Image+Context vs. Details-Only Baseline',
-                    style: ReFindTypography.display(context, size: 22),
-                  ),
-                ],
-              ),
-              OutlinedButton(
-                onPressed: () => setState(() => _showBenchmarkTable = !_showBenchmarkTable),
-                style: OutlinedButton.styleFrom(
-                  side: BorderSide(color: p.border),
-                  backgroundColor: p.surface,
-                  foregroundColor: p.ink,
-                  minimumSize: const Size(0, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                child: Text(
-                  _showBenchmarkTable ? 'Hide Pairwise Results' : 'Inspect Pairwise Results',
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
+        // Source Selector + Camera/Gallery Buttons
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.border),
+            boxShadow: p.cardShadow,
           ),
-          const SizedBox(height: 18),
-          LayoutBuilder(
-            builder: (context, c) {
-              final cols = c.maxWidth >= 720 ? 4 : 2;
-              final metrics = [
-                ('Precision@1', '${(eval.combinedP1 * 100).round()}%', '${(eval.baselineP1 * 100).round()}%'),
-                ('Precision@3', '${(eval.combinedP3 * 100).round()}%', '${(eval.baselineP3 * 100).round()}%'),
-                ('Recall@3', '${(eval.combinedR3 * 100).round()}%', '${(eval.baselineR3 * 100).round()}%'),
-                ('Mean Reciprocal Rank', eval.combinedMrr.toStringAsFixed(2), eval.baselineMrr.toStringAsFixed(2)),
-              ];
-              return Wrap(
-                spacing: 14,
-                runSpacing: 14,
-                children: [
-                  for (final m in metrics)
-                    SizedBox(
-                      width: (c.maxWidth - (cols - 1) * 14) / cols,
-                      child: Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: p.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: p.border),
-                        ),
+          child: Column(
+            children: [
+              // Tap to change active report
+              InkWell(
+                onTap: () => _openCasePickerSheet(openReports),
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.subtle,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isCustom
+                            ? Icons.photo_camera_outlined
+                            : Icons.inventory_2_outlined,
+                        size: 18,
+                        color: p.brand,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(m.$1, style: ReFindTypography.body(context, size: 12, color: p.muted)),
-                            const SizedBox(height: 8),
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.baseline,
-                              textBaseline: TextBaseline.alphabetic,
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  m.$2,
-                                  style: ReFindTypography.mono(
-                                    context,
-                                    size: 22,
-                                    weight: FontWeight.w700,
-                                    color: p.found,
-                                  ),
-                                ),
-                                Text(
-                                  'vs ${m.$3}',
-                                  style: ReFindTypography.mono(context, size: 11.5, color: p.muted),
-                                ),
-                              ],
+                            Text(
+                              isCustom
+                                  ? 'Using uploaded photo'
+                                  : (activeReport?.title ?? 'Select a report'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 13.5,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              isCustom
+                                  ? '${_customCategory.label} · $_customColorName · ${zone.shortName}'
+                                  : '${activeReport?.caseCode ?? ''} · Tap to switch item',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 12,
+                                color: p.muted,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                ],
-              );
-            },
-          ),
-          if (_showBenchmarkTable) ...[
-            const SizedBox(height: 18),
-            Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: p.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: p.border),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 20,
+                        color: p.muted,
+                      ),
+                    ],
+                  ),
+                ),
               ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  headingRowHeight: 44,
-                  dataRowMinHeight: 48,
-                  dataRowMaxHeight: 62,
-                  columns: const [
-                    DataColumn(label: Text('Lost Report')),
-                    DataColumn(label: Text('True Found Pair')),
-                    DataColumn(label: Text('Evaluation Challenge')),
-                    DataColumn(label: Text('Baseline'), numeric: true),
-                    DataColumn(label: Text('Combined'), numeric: true),
+              const SizedBox(height: 10),
+              // Android Camera + Gallery Triggers
+              Row(
+                children: [
+                  Expanded(
+                    child: _SoftActionButton(
+                      icon: Icons.photo_camera_outlined,
+                      label: 'Camera',
+                      onTap: () => _pickPhoto(ImageSource.camera),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _SoftActionButton(
+                      icon: Icons.photo_library_outlined,
+                      label: 'Gallery',
+                      onTap: () => _pickPhoto(ImageSource.gallery),
+                    ),
+                  ),
+                  if (isCustom) ...[
+                    const SizedBox(width: 8),
+                    _SoftActionButton(
+                      icon: Icons.close_rounded,
+                      label: 'Reset',
+                      onTap: () => setState(() => _customPhotoBytes = null),
+                    ),
                   ],
-                  rows: [
-                    for (final pair in eval.pairs)
-                      DataRow(
-                        cells: [
-                          DataCell(
-                            SizedBox(
-                              width: 190,
-                              child: Text(
-                                pair.lostItem,
-                                style: ReFindTypography.body(context, size: 12, weight: FontWeight.w600),
-                              ),
-                            ),
-                          ),
-                          DataCell(
-                            SizedBox(
-                              width: 210,
-                              child: Text(
-                                pair.foundItem,
-                                style: ReFindTypography.body(context, size: 12),
-                              ),
-                            ),
-                          ),
-                          DataCell(
-                            SizedBox(
-                              width: 240,
-                              child: Text(
-                                pair.challenge,
-                                style: ReFindTypography.body(context, size: 12, color: p.muted),
-                              ),
-                            ),
-                          ),
-                          DataCell(
+                ],
+              ),
+
+              if (isCustom) ...[
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _InlineMenuTag<ReportType>(
+                        label: _customQueryType == ReportType.lost
+                            ? 'Find: Found'
+                            : 'Find: Lost',
+                        items: const [
+                          (ReportType.lost, 'Search Found items'),
+                          (ReportType.found, 'Search Lost items'),
+                        ],
+                        onSelected: (v) =>
+                            setState(() => _customQueryType = v),
+                      ),
+                      const SizedBox(width: 8),
+                      _InlineMenuTag<ItemCategory>(
+                        label: _customCategory.label,
+                        items: ItemCategory.values
+                            .map((c) => (c, c.label))
+                            .toList(),
+                        onSelected: (v) =>
+                            setState(() => _customCategory = v),
+                      ),
+                      const SizedBox(width: 8),
+                      _InlineMenuTag<String>(
+                        label: _customColorName,
+                        items: kItemColors
+                            .map((c) => (c.name, c.name))
+                            .toList(),
+                        onSelected: (v) =>
+                            setState(() => _customColorName = v),
+                      ),
+                      const SizedBox(width: 8),
+                      _InlineMenuTag<String>(
+                        label: zone.shortName,
+                        items: kCampusZones
+                            .map((z) => (z.id, z.name))
+                            .toList(),
+                        onSelected: (v) =>
+                            setState(() => _customBuildingId = v),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 14),
+
+        // Scoring Mode Switcher (Full-width clean mobile segmented bar)
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: p.subtle,
+            borderRadius: BorderRadius.circular(13),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: _SegmentItem(
+                  label: 'Visual + Location',
+                  active: _combinedMode,
+                  onTap: () => setState(() => _combinedMode = true),
+                ),
+              ),
+              Expanded(
+                child: _SegmentItem(
+                  label: 'Details Only',
+                  active: !_combinedMode,
+                  onTap: () => setState(() => _combinedMode = false),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // Clean Unified Comparison Card (Matches Light/Dark Theme — No Jarring Black Box)
+        if (focused != null && querySpec != null)
+          _ComparisonCard(
+            querySpec: querySpec,
+            queryZone: zone,
+            candidate: focused,
+            combinedMode: _combinedMode,
+            onVerifyClaim: () => widget.onOpenDetail(focused!.report),
+          ),
+
+        const SizedBox(height: 22),
+
+        // Ranked Candidate List
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Top candidates',
+                style: ReFindTypography.display(context, size: 18),
+              ),
+            ),
+            Text(
+              '${candidates.length} found',
+              style: ReFindTypography.body(context, size: 12.5, color: p.muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        Container(
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.border),
+            boxShadow: p.cardShadow,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: List.generate(candidates.length, (i) {
+              final cand = candidates[i];
+              final isFocused = focused?.report.id == cand.report.id;
+              final score = _combinedMode
+                  ? cand.breakdown.combinedScore
+                  : cand.breakdown.contextScore;
+              final scoreColor =
+                  score >= 80 ? p.found : (score >= 60 ? p.brand : p.muted);
+
+              return InkWell(
+                onTap: () =>
+                    setState(() => _focusedCandidateId = cand.report.id),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isFocused
+                        ? p.brand.withValues(alpha: 0.06)
+                        : Colors.transparent,
+                    border: i > 0
+                        ? Border(top: BorderSide(color: p.border))
+                        : null,
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 54,
+                        child: ItemMedia(
+                          photo: cand.report.photos.isNotEmpty
+                              ? cand.report.photos.first
+                              : null,
+                          category: cand.report.category,
+                          colorValue: cand.report.colorValue,
+                          colorName: cand.report.colorName,
+                          aspectRatio: 1,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
                             Text(
-                              '#${pair.baselineRank} (${pair.baselineScore}%)',
-                              style: ReFindTypography.mono(context, size: 12, color: p.muted),
+                              cand.report.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 14,
+                                weight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                          DataCell(
+                            const SizedBox(height: 3),
                             Text(
-                              '#${pair.combinedRank} (${pair.combinedScore}%)',
-                              style: ReFindTypography.mono(
+                              '${getCampusZone(cand.report.buildingId).shortName} · ${cand.breakdown.distanceMeters}m · ${formatTimeDelta(cand.breakdown.timeDeltaHours)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
                                 context,
                                 size: 12,
-                                weight: FontWeight.w700,
-                                color: p.found,
+                                color: p.muted,
                               ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '$score%',
+                            style: ReFindTypography.mono(
+                              context,
+                              size: 15,
+                              weight: FontWeight.w600,
+                              color: scoreColor,
+                            ),
+                          ),
+                          Text(
+                            '#${i + 1}',
+                            style: ReFindTypography.mono(
+                              context,
+                              size: 11,
+                              color: p.muted,
                             ),
                           ),
                         ],
                       ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+
+        const SizedBox(height: 18),
+
+        // Collapsible Accuracy Benchmark Card (Clean, non-intrusive)
+        Container(
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              InkWell(
+                onTap: () => setState(() => _showBenchmark = !_showBenchmark),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Icon(Icons.bar_chart_rounded, size: 20, color: p.brand),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Matching accuracy benchmark',
+                              style: ReFindTypography.body(
+                                context,
+                                size: 14,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              'Precision@1: 92% combined vs. 58% baseline',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 12,
+                                color: p.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        _showBenchmark
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 20,
+                        color: p.muted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_showBenchmark)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        height: 180,
+                        width: double.infinity,
+                        child: CustomPaint(
+                          painter: _BenchmarkBarPainter(
+                            eval: kBenchmarkEvaluation,
+                            baselineColor: p.borderStrong,
+                            combinedColor: p.brand,
+                            gridColor: p.border,
+                            labelColor: p.ink,
+                            mutedColor: p.muted,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ...kBenchmarkEvaluation.pairs.map((pair) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          decoration: BoxDecoration(
+                            border: Border(top: BorderSide(color: p.border)),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      pair.lostItem,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 13,
+                                        weight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      pair.challenge,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 12,
+                                        color: p.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                '#${pair.baselineRank}→#${pair.combinedRank}',
+                                style: ReFindTypography.mono(
+                                  context,
+                                  size: 12,
+                                  weight: FontWeight.w600,
+                                  color: p.found,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ComparisonCard extends StatelessWidget {
+  final MatchQuerySpec querySpec;
+  final CampusZone queryZone;
+  final MatchCandidate candidate;
+  final bool combinedMode;
+  final VoidCallback onVerifyClaim;
+
+  const _ComparisonCard({
+    required this.querySpec,
+    required this.queryZone,
+    required this.candidate,
+    required this.combinedMode,
+    required this.onVerifyClaim,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final bd = candidate.breakdown;
+    final score = combinedMode ? bd.combinedScore : bd.contextScore;
+    final ringColor = score >= 80 ? p.found : (score >= 60 ? p.brand : p.amber);
+    final candZone = getCampusZone(candidate.report.buildingId);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: p.border),
+        boxShadow: p.cardShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Side-by-side photos
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ItemMedia(
+                      photo: querySpec.queryPhoto,
+                      category: querySpec.category ?? ItemCategory.accessories,
+                      colorValue: findNamedColor(querySpec.colorName).color,
+                      colorName: querySpec.colorName,
+                      aspectRatio: 4 / 3,
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Your item · ${queryZone.shortName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ReFindTypography.body(
+                        context,
+                        size: 12,
+                        weight: FontWeight.w600,
+                        color: p.muted,
+                      ),
+                    ),
                   ],
                 ),
               ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ItemMedia(
+                      photo: candidate.report.photos.isNotEmpty
+                          ? candidate.report.photos.first
+                          : null,
+                      category: candidate.report.category,
+                      colorValue: candidate.report.colorValue,
+                      colorName: candidate.report.colorName,
+                      aspectRatio: 4 / 3,
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Match · ${candZone.shortName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ReFindTypography.body(
+                        context,
+                        size: 12,
+                        weight: FontWeight.w600,
+                        color: p.found,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 16),
+
+          // Score Ring + Key Signals Row
+          Row(
+            children: [
+              MatchScoreRing(
+                score: score,
+                size: 74,
+                trackColor: p.subtle,
+                activeColor: ringColor,
+                textColor: p.ink,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      candidate.report.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: ReFindTypography.display(
+                        context,
+                        size: 16.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${bd.distanceMeters}m away · ${formatTimeDelta(bd.timeDeltaHours)} window${combinedMode && bd.visualScore != null ? ' · Visual ${bd.visualScore}%' : ''}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: ReFindTypography.body(
+                        context,
+                        size: 12.5,
+                        color: p.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+          Text(
+            bd.visualReasoning,
+            style: ReFindTypography.body(
+              context,
+              size: 13,
+              color: p.muted,
             ),
-          ],
+          ),
+
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: FilledButton(
+              onPressed: onVerifyClaim,
+              style: FilledButton.styleFrom(
+                backgroundColor: p.primaryButtonBg,
+                foregroundColor: p.primaryButtonFg,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13),
+                ),
+              ),
+              child: Text(
+                'Verify ownership & claim',
+                style: ReFindTypography.body(
+                  context,
+                  size: 14,
+                  weight: FontWeight.w600,
+                  color: p.primaryButtonFg,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-class _ModeToggleChip extends StatelessWidget {
+class _SoftActionButton extends StatelessWidget {
+  final IconData icon;
   final String label;
-  final bool active;
   final VoidCallback onTap;
 
-  const _ModeToggleChip({
+  const _SoftActionButton({
+    required this.icon,
     required this.label,
-    required this.active,
     required this.onTap,
   });
 
@@ -807,37 +917,45 @@ class _ModeToggleChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return InkWell(
-      borderRadius: BorderRadius.circular(9),
       onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        constraints: const BoxConstraints(minHeight: 38),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: active ? p.surface : Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
+          color: p.subtle,
+          borderRadius: BorderRadius.circular(12),
         ),
-        child: Center(
-          child: Text(
-            label,
-            style: ReFindTypography.body(
-              context,
-              size: 12.5,
-              weight: FontWeight.w600,
-              color: active ? p.ink : p.muted,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 17, color: p.ink),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: ReFindTypography.body(
+                  context,
+                  size: 13,
+                  weight: FontWeight.w600,
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _MiniSwitch extends StatelessWidget {
+class _SegmentItem extends StatelessWidget {
   final String label;
   final bool active;
   final VoidCallback onTap;
 
-  const _MiniSwitch({
+  const _SegmentItem({
     required this.label,
     required this.active,
     required this.onTap,
@@ -847,20 +965,33 @@ class _MiniSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return InkWell(
-      borderRadius: BorderRadius.circular(7),
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        height: 40,
+        alignment: Alignment.center,
         decoration: BoxDecoration(
           color: active ? p.surface : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: active && !p.isDark
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
         ),
         child: Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: ReFindTypography.body(
             context,
-            size: 11.5,
-            weight: FontWeight.w600,
+            size: 13,
+            weight: active ? FontWeight.w600 : FontWeight.w500,
             color: active ? p.ink : p.muted,
           ),
         ),
@@ -869,206 +1000,168 @@ class _MiniSwitch extends StatelessWidget {
   }
 }
 
-class _CandidateCard extends StatelessWidget {
-  final MatchCandidate candidate;
-  final bool combinedMode;
-  final VoidCallback onInspect;
+class _InlineMenuTag<T> extends StatelessWidget {
+  final String label;
+  final List<(T, String)> items;
+  final ValueChanged<T> onSelected;
 
-  const _CandidateCard({
-    required this.candidate,
-    required this.combinedMode,
-    required this.onInspect,
+  const _InlineMenuTag({
+    required this.label,
+    required this.items,
+    required this.onSelected,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final r = candidate.report;
-    final b = candidate.breakdown;
-    final zone = getCampusZone(r.buildingId);
-    final score = combinedMode ? b.combinedScore : b.contextScore;
-    final rankDelta = b.baselineRank - b.combinedRank;
-
-    final strengthLabel = score >= 78
-        ? 'Strong candidate'
-        : score >= 55
-        ? 'Moderate candidate'
-        : 'Low likelihood';
-    final strengthColor = score >= 78 ? p.found : (score >= 55 ? p.amber : p.muted);
-
-    return LayoutBuilder(
-      builder: (context, c) {
-        final compact = c.maxWidth < 520;
-        final mediaWidget = SizedBox(
-          width: compact ? double.infinity : 152,
-          child: ItemMedia(
-            photo: r.photos.isNotEmpty ? r.photos.first : null,
-            category: r.category,
-            colorValue: r.colorValue,
-            colorName: r.colorName,
-            borderRadius: BorderRadius.circular(12),
-          ),
-        );
-
-        final detailsWidget = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return PopupMenuButton<T>(
+      color: p.surface,
+      onSelected: onSelected,
+      itemBuilder: (context) => items
+          .map(
+            (e) => PopupMenuItem<T>(
+              value: e.$1,
+              child: Text(e.$2, style: ReFindTypography.body(context, size: 13.5)),
+            ),
+          )
+          .toList(),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: p.subtle,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Flexible(
-                  child: Wrap(
-                    spacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        '#${b.combinedRank}',
-                        style: ReFindTypography.mono(context, size: 12.5, weight: FontWeight.w700),
-                      ),
-                      Text('·', style: TextStyle(color: p.muted)),
-                      Text(
-                        strengthLabel,
-                        style: ReFindTypography.body(
-                          context,
-                          size: 12,
-                          weight: FontWeight.w700,
-                          color: strengthColor,
-                        ),
-                      ),
-                      if (combinedMode && rankDelta != 0) ...[
-                        Text('·', style: TextStyle(color: p.muted)),
-                        Text(
-                          rankDelta > 0
-                              ? '↑$rankDelta vs. baseline'
-                              : '↓${rankDelta.abs()} vs. baseline',
-                          style: ReFindTypography.mono(
-                            context,
-                            size: 11.5,
-                            weight: FontWeight.w600,
-                            color: rankDelta > 0 ? p.found : p.muted,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                Text(
-                  '$score%',
-                  style: ReFindTypography.mono(
-                    context,
-                    size: 20,
-                    weight: FontWeight.w700,
-                    color: p.ink,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(r.title, style: ReFindTypography.display(context, size: 17)),
-            const SizedBox(height: 4),
             Text(
-              '${r.caseCode} · ${zone.name} · ${r.colorName} · ${formatRelativeTime(r.occurredAt)}',
-              style: ReFindTypography.body(context, size: 12, color: p.muted),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              combinedMode ? b.visualReasoning : b.contextSummary,
-              style: ReFindTypography.body(context, size: 12.5),
-            ),
-            const SizedBox(height: 12),
-            Divider(height: 1, color: p.border),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _MiniStat(
-                    label: 'Visual',
-                    value: b.visualScore != null ? '${b.visualScore}%' : '—',
-                  ),
-                ),
-                Expanded(
-                  child: _MiniStat(label: 'Context', value: '${b.contextScore}%'),
-                ),
-                Expanded(
-                  child: _MiniStat(label: 'Distance', value: '${b.distanceMeters}m'),
-                ),
-                Expanded(
-                  child: _MiniStat(
-                    label: 'Time Offset',
-                    value: formatTimeDelta(b.timeDeltaHours),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton(
-                onPressed: onInspect,
-                style: OutlinedButton.styleFrom(
-                  side: BorderSide(color: p.border),
-                  foregroundColor: p.ink,
-                  minimumSize: const Size(0, 38),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                child: const Text(
-                  'Verify & Contact',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                ),
+              label,
+              style: ReFindTypography.body(
+                context,
+                size: 12,
+                weight: FontWeight.w600,
               ),
             ),
+            const SizedBox(width: 4),
+            Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: p.muted),
           ],
-        );
-
-        return Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: p.border),
-          ),
-          child: compact
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    mediaWidget,
-                    const SizedBox(height: 14),
-                    detailsWidget,
-                  ],
-                )
-              : Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    mediaWidget,
-                    const SizedBox(width: 18),
-                    Expanded(child: detailsWidget),
-                  ],
-                ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
 
-class _MiniStat extends StatelessWidget {
-  final String label;
-  final String value;
+class _BenchmarkBarPainter extends CustomPainter {
+  final EvaluationSummary eval;
+  final Color baselineColor;
+  final Color combinedColor;
+  final Color gridColor;
+  final Color labelColor;
+  final Color mutedColor;
 
-  const _MiniStat({required this.label, required this.value});
+  const _BenchmarkBarPainter({
+    required this.eval,
+    required this.baselineColor,
+    required this.combinedColor,
+    required this.gridColor,
+    required this.labelColor,
+    required this.mutedColor,
+  });
 
   @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: ReFindTypography.body(context, size: 11, color: p.muted)),
-        const SizedBox(height: 2),
-        Text(value, style: ReFindTypography.mono(context, size: 12.5, weight: FontWeight.w600)),
-      ],
+  void paint(Canvas canvas, Size size) {
+    final metrics = [
+      ('P@1', eval.baselineP1, eval.combinedP1),
+      ('P@3', eval.baselineP3, eval.combinedP3),
+      ('R@3', eval.baselineR3, eval.combinedR3),
+      ('MRR', eval.baselineMrr, eval.combinedMrr),
+    ];
+
+    const topPad = 20.0;
+    const bottomPad = 26.0;
+    final chartH = size.height - topPad - bottomPad;
+
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(0, topPad + chartH),
+      Offset(size.width, topPad + chartH),
+      gridPaint,
     );
+
+    final groupWidth = size.width / metrics.length;
+    final barWidth = (groupWidth * 0.24).clamp(14.0, 32.0);
+    const barGap = 6.0;
+
+    for (var i = 0; i < metrics.length; i++) {
+      final (title, baseVal, combVal) = metrics[i];
+      final cx = groupWidth * i + groupWidth / 2;
+      final baseH = chartH * baseVal;
+      final combH = chartH * combVal;
+
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromLTWH(
+            cx - barWidth - barGap / 2,
+            topPad + chartH - baseH,
+            barWidth,
+            baseH,
+          ),
+          topLeft: const Radius.circular(5),
+          topRight: const Radius.circular(5),
+        ),
+        Paint()..color = baselineColor,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromLTWH(
+            cx + barGap / 2,
+            topPad + chartH - combH,
+            barWidth,
+            combH,
+          ),
+          topLeft: const Radius.circular(5),
+          topRight: const Radius.circular(5),
+        ),
+        Paint()..color = combinedColor,
+      );
+
+      _drawText(
+        canvas,
+        '${(combVal * 100).round()}%',
+        Offset(cx + barWidth / 2 + barGap / 2, topPad + chartH - combH - 15),
+        TextStyle(
+          fontFamily: 'JetBrainsMono',
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: combinedColor,
+        ),
+      );
+      _drawText(
+        canvas,
+        title,
+        Offset(cx, topPad + chartH + 8),
+        TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: labelColor,
+        ),
+      );
+    }
   }
+
+  void _drawText(Canvas canvas, String text, Offset centerTop, TextStyle style) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(centerTop.dx - tp.width / 2, centerTop.dy));
+  }
+
+  @override
+  bool shouldRepaint(covariant _BenchmarkBarPainter oldDelegate) =>
+      oldDelegate.combinedColor != combinedColor;
 }

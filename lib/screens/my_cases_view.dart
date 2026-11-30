@@ -1,30 +1,20 @@
 import 'package:flutter/material.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
+import '../widgets/item_media.dart';
 
 class MyCasesView extends StatefulWidget {
-  final UserProfile user;
-  final List<ItemReport> reports;
-  final bool darkMode;
-  final VoidCallback onToggleDarkMode;
-  final void Function(UserProfile next) onUpdateUser;
+  final ReFindStore store;
+  final void Function(ItemReport report) onOpenDetail;
   final void Function(ReportType type) onOpenReportModal;
-  final void Function(ItemReport report) onSelectReport;
-  final void Function(ItemReport report) onMatchReport;
-  final void Function(String reportId, String note) onResolveReport;
 
   const MyCasesView({
     super.key,
-    required this.user,
-    required this.reports,
-    required this.darkMode,
-    required this.onToggleDarkMode,
-    required this.onUpdateUser,
+    required this.store,
+    required this.onOpenDetail,
     required this.onOpenReportModal,
-    required this.onSelectReport,
-    required this.onMatchReport,
-    required this.onResolveReport,
   });
 
   @override
@@ -32,17 +22,18 @@ class MyCasesView extends StatefulWidget {
 }
 
 class _MyCasesViewState extends State<MyCasesView> {
-  bool _editingAccount = false;
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _idCtrl;
-  late final TextEditingController _emailCtrl;
+  bool _editingProfile = false;
+  late TextEditingController _nameCtrl;
+  late TextEditingController _idCtrl;
+  late TextEditingController _emailCtrl;
 
   @override
   void initState() {
     super.initState();
-    _nameCtrl = TextEditingController(text: widget.user.name);
-    _idCtrl = TextEditingController(text: widget.user.studentId);
-    _emailCtrl = TextEditingController(text: widget.user.email);
+    final u = widget.store.user;
+    _nameCtrl = TextEditingController(text: u.name);
+    _idCtrl = TextEditingController(text: u.studentId);
+    _emailCtrl = TextEditingController(text: u.email);
   }
 
   @override
@@ -53,511 +44,493 @@ class _MyCasesViewState extends State<MyCasesView> {
     super.dispose();
   }
 
-  void _startEdit() {
-    _nameCtrl.text = widget.user.name;
-    _idCtrl.text = widget.user.studentId;
-    _emailCtrl.text = widget.user.email;
-    setState(() => _editingAccount = true);
-  }
-
   void _saveProfile() {
-    if (_nameCtrl.text.trim().isEmpty) return;
-    widget.onUpdateUser(
-      widget.user.copyWith(
-        name: _nameCtrl.text.trim(),
-        studentId: _idCtrl.text.trim().isEmpty ? 'CAMPUS' : _idCtrl.text.trim(),
-        email: _emailCtrl.text.trim().isEmpty ? 'student@campus.edu' : _emailCtrl.text.trim(),
+    final nextName = _nameCtrl.text.trim();
+    if (nextName.isEmpty) return;
+    widget.store.updateUser(
+      widget.store.user.copyWith(
+        name: nextName,
+        studentId: _idCtrl.text.trim().isEmpty ? 'GUEST' : _idCtrl.text.trim(),
+        email: _emailCtrl.text.trim(),
         isGuest: false,
       ),
     );
-    setState(() => _editingAccount = false);
+    setState(() => _editingProfile = false);
+  }
+
+  void _toggleGuest() {
+    final u = widget.store.user;
+    if (u.isGuest) {
+      const student = UserProfile(
+        name: 'MD Golam Mahbub Shihab',
+        studentId: 'F24040132',
+        email: 'shihab@campus.edu',
+        isGuest: false,
+        matchAlerts: true,
+      );
+      widget.store.updateUser(student);
+      _nameCtrl.text = student.name;
+      _idCtrl.text = student.studentId;
+      _emailCtrl.text = student.email;
+    } else {
+      const guest = UserProfile(
+        name: 'Campus Guest',
+        studentId: 'GUEST-01',
+        email: 'guest@campus.edu',
+        isGuest: true,
+        matchAlerts: false,
+      );
+      widget.store.updateUser(guest);
+      _nameCtrl.text = guest.name;
+      _idCtrl.text = guest.studentId;
+      _emailCtrl.text = guest.email;
+    }
+    setState(() => _editingProfile = false);
+  }
+
+  String _initials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty) return 'RF';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  int? _topMatchScoreFor(ItemReport r) {
+    if (r.status == ReportStatus.reunited) return null;
+    final ranked = MatchEngine.rankCandidates(
+      query: MatchQuerySpec.fromReport(r),
+      allReports: widget.store.reports,
+      combinedMode: true,
+    );
+    return ranked.isNotEmpty ? ranked.first.breakdown.combinedScore : null;
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final myReports = widget.reports
-        .where((r) => r.isMine || (!widget.user.isGuest && r.reporterId == widget.user.studentId))
+    final u = widget.store.user;
+    final myReports = widget.store.reports.where((r) => r.isMine).toList();
+    final threads = widget.store.reports
+        .where((r) => r.messages.isNotEmpty || r.verifiedByCurrentUser)
         .toList();
-    final activeThreads = widget.reports.where((r) => r.messages.isNotEmpty).toList();
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= 900;
 
-        return Column(
+        final profileSection = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Header
+            // Clean Unified Profile Card (Matches Light/Dark System)
             Container(
-              padding: const EdgeInsets.only(bottom: 24),
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: p.border)),
+                color: p.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: p.border),
+                boxShadow: p.cardShadow,
               ),
-              child: Wrap(
-                spacing: 16,
-                runSpacing: 12,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.end,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  Row(
                     children: [
-                      Text(
-                        'Personal Workspace & Safe Handovers',
-                        style: ReFindTypography.body(
-                          context,
-                          size: 12.5,
-                          weight: FontWeight.w600,
-                          color: p.muted,
+                      Container(
+                        width: 48,
+                        height: 48,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: p.brand.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          _initials(u.name),
+                          style: ReFindTypography.display(
+                            context,
+                            size: 18,
+                            color: p.brand,
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'My Cases & Account',
-                        style: ReFindTypography.display(context, size: 30),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              u.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.display(
+                                context,
+                                size: 17,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              '${u.studentId} · ${u.isGuest ? 'Guest' : 'Verified student'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 12.5,
+                                color: p.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => _editingProfile = !_editingProfile),
+                        child: Text(_editingProfile ? 'Close' : 'Edit'),
                       ),
                     ],
                   ),
-                  OutlinedButton.icon(
-                    onPressed: widget.onToggleDarkMode,
-                    style: OutlinedButton.styleFrom(
-                      side: BorderSide(color: p.border),
-                      backgroundColor: p.surface,
-                      foregroundColor: p.ink,
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                  if (_editingProfile) ...[
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _nameCtrl,
+                      decoration: const InputDecoration(labelText: 'Full name'),
                     ),
-                    icon: Icon(
-                      widget.darkMode ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                      size: 17,
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _idCtrl,
+                      decoration: const InputDecoration(labelText: 'Student ID'),
                     ),
-                    label: Text(
-                      widget.darkMode ? 'Light Theme' : 'Dark Theme',
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _emailCtrl,
+                      decoration:
+                          const InputDecoration(labelText: 'Campus email'),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SizedBox(
+                            height: 44,
+                            child: FilledButton(
+                              onPressed: _saveProfile,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.primaryButtonBg,
+                                foregroundColor: p.primaryButtonFg,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              child: const Text('Save profile'),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        TextButton(
+                          onPressed: _toggleGuest,
+                          child: Text(u.isGuest ? 'Use student' : 'Guest mode'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 14),
+
+            // Clean Android Settings List
+            Container(
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: p.border),
+              ),
+              child: Column(
+                children: [
+                  _SettingsTile(
+                    icon: widget.store.darkMode
+                        ? Icons.dark_mode_outlined
+                        : Icons.light_mode_outlined,
+                    title: 'Dark mode',
+                    subtitle: widget.store.darkMode ? 'On' : 'Off',
+                    trailing: Switch.adaptive(
+                      value: widget.store.darkMode,
+                      activeTrackColor: p.brand,
+                      onChanged: (_) => widget.store.toggleDarkMode(),
+                    ),
+                  ),
+                  Divider(height: 1, color: p.border),
+                  _SettingsTile(
+                    icon: Icons.notifications_none_rounded,
+                    title: 'Match alerts',
+                    subtitle: 'Notify on high-confidence matches',
+                    trailing: Switch.adaptive(
+                      value: u.matchAlerts,
+                      activeTrackColor: p.brand,
+                      onChanged: (v) =>
+                          widget.store.updateUser(u.copyWith(matchAlerts: v)),
                     ),
                   ),
                 ],
               ),
             ),
+          ],
+        );
 
-            const SizedBox(height: 24),
+        final casesSection = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'My reports (${myReports.length})',
+                    style: ReFindTypography.display(context, size: 18),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => widget.onOpenReportModal(ReportType.lost),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('New'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
 
+            if (myReports.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: p.border),
+                ),
+                child: Text(
+                  'No reports yet. Tap + to post a lost or found item.',
+                  style: ReFindTypography.body(context, color: p.muted),
+                ),
+              )
+            else
+              ...myReports.map(
+                (r) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _CaseStatusCard(
+                    report: r,
+                    topScore: _topMatchScoreFor(r),
+                    onInspect: () => widget.onOpenDetail(r),
+                    onMatch: () => widget.store.jumpToMatch(r),
+                    onResolve: () => widget.store.resolveReport(r.id),
+                  ),
+                ),
+              ),
+
+            const SizedBox(height: 16),
+
+            Text(
+              'Handover messages',
+              style: ReFindTypography.display(context, size: 18),
+            ),
+            const SizedBox(height: 10),
+
+            if (threads.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: p.border),
+                ),
+                child: Text(
+                  'Verify ownership on an item to start a private handover chat.',
+                  style: ReFindTypography.body(
+                    context,
+                    size: 13.5,
+                    color: p.muted,
+                  ),
+                ),
+              )
+            else
+              Container(
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: p.border),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: List.generate(threads.length, (i) {
+                    final r = threads[i];
+                    final lastMsg =
+                        r.messages.isNotEmpty ? r.messages.last : null;
+                    return InkWell(
+                      onTap: () => widget.onOpenDetail(r),
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          border: i > 0
+                              ? Border(top: BorderSide(color: p.border))
+                              : null,
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 48,
+                              child: ItemMedia(
+                                photo: r.photos.isNotEmpty
+                                    ? r.photos.first
+                                    : null,
+                                category: r.category,
+                                colorValue: r.colorValue,
+                                colorName: r.colorName,
+                                aspectRatio: 1,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    r.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 14,
+                                      weight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    lastMsg != null
+                                        ? '${lastMsg.senderName}: ${lastMsg.text}'
+                                        : 'Verified · Ready to schedule pickup',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 12.5,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: p.muted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+          ],
+        );
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'My Cases',
+              style: ReFindTypography.display(context, size: 24),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Track your reports, handovers, and account settings.',
+              style: ReFindTypography.body(context, size: 13.5, color: p.muted),
+            ),
+            const SizedBox(height: 16),
             if (isWide)
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(flex: 4, child: _buildLeftColumn(context)),
-                  const SizedBox(width: 28),
-                  Expanded(
-                    flex: 8,
-                    child: _buildRightColumn(context, myReports, activeThreads),
-                  ),
+                  Expanded(flex: 4, child: profileSection),
+                  const SizedBox(width: 22),
+                  Expanded(flex: 7, child: casesSection),
                 ],
               )
             else ...[
-              _buildLeftColumn(context),
+              profileSection,
               const SizedBox(height: 20),
-              _buildRightColumn(context, myReports, activeThreads),
+              casesSection,
             ],
           ],
         );
       },
     );
   }
+}
 
-  Widget _buildLeftColumn(BuildContext context) {
+class _SettingsTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Widget trailing;
+
+  const _SettingsTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
-    final u = widget.user;
-
-    return Column(
-      children: [
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: p.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          u.isGuest ? 'Guest Session' : 'Verified Campus Member',
-                          style: ReFindTypography.body(
-                            context,
-                            size: 12,
-                            weight: FontWeight.w600,
-                            color: p.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(u.name, style: ReFindTypography.display(context, size: 19)),
-                        const SizedBox(height: 4),
-                        Text(
-                          'ID ${u.studentId} · ${u.email}',
-                          style: ReFindTypography.mono(context, size: 11.5, color: p.muted),
-                        ),
-                      ],
-                    ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: p.muted),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: ReFindTypography.body(
+                    context,
+                    size: 14,
+                    weight: FontWeight.w600,
                   ),
-                  Icon(Icons.verified_user_outlined, size: 22, color: p.found),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Divider(height: 1, color: p.border),
-              const SizedBox(height: 14),
-
-              if (_editingAccount) ...[
-                TextField(
-                  controller: _nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Full name'),
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _idCtrl,
-                  decoration: const InputDecoration(labelText: 'Student / Staff ID'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _emailCtrl,
-                  decoration: const InputDecoration(labelText: 'Campus email'),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: _saveProfile,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: p.primaryButtonBg,
-                          foregroundColor: p.primaryButtonFg,
-                          minimumSize: const Size(0, 42),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                        child: const Text('Save Profile'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: () => setState(() => _editingAccount = false),
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: p.border),
-                        foregroundColor: p.muted,
-                        minimumSize: const Size(0, 42),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      child: const Text('Cancel'),
-                    ),
-                  ],
-                ),
-              ] else
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton(
-                      onPressed: _startEdit,
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: p.border),
-                        foregroundColor: p.ink,
-                        minimumSize: const Size(0, 38),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      child: Text(
-                        u.isGuest ? 'Sign in with Student ID' : 'Edit Profile',
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    if (!u.isGuest)
-                      TextButton(
-                        onPressed: () => widget.onUpdateUser(
-                          u.copyWith(
-                            name: 'Campus Guest',
-                            studentId: 'GUEST',
-                            email: 'guest@campus.edu',
-                            isGuest: true,
-                          ),
-                        ),
-                        child: Text(
-                          'Switch to Guest',
-                          style: ReFindTypography.body(context, size: 12.5, color: p.muted),
-                        ),
-                      )
-                    else
-                      TextButton(
-                        onPressed: () => widget.onUpdateUser(
-                          const UserProfile(
-                            name: 'MD Golam Mahbub Shihab',
-                            studentId: 'F24040132',
-                            email: 'shihab@campus.edu',
-                            isGuest: false,
-                            matchAlerts: true,
-                          ),
-                        ),
-                        child: Text(
-                          'Use Demo Student',
-                          style: ReFindTypography.body(
-                            context,
-                            size: 12.5,
-                            weight: FontWeight.w600,
-                            color: p.cobalt,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-
-              const SizedBox(height: 16),
-              Divider(height: 1, color: p.border),
-              const SizedBox(height: 10),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: u.matchAlerts,
-                activeThumbColor: p.cobalt,
-                onChanged: (v) => widget.onUpdateUser(u.copyWith(matchAlerts: v)),
-                title: Text(
-                  'Potential match alerts',
-                  style: ReFindTypography.body(context, size: 13, weight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  'Notify when a strong opposite-type report is posted',
-                  style: ReFindTypography.body(context, size: 11.5, color: p.muted),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: p.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.shield_outlined, size: 18, color: p.found),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Safe Campus Handover Rules',
-                    style: ReFindTypography.display(context, size: 15.5),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ReFindTypography.body(
+                    context,
+                    size: 12,
+                    color: p.muted,
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              for (final rule in const [
-                '1. Always verify one private detail not shown in the public photo or text.',
-                '2. Arrange handovers at staffed desks (Library Info, Union Help Counter, or Security).',
-                '3. Keep personal phone numbers, dorm room numbers, and ID photos out of public listings.',
-              ]) ...[
-                Text(rule, style: ReFindTypography.body(context, size: 12.5, color: p.muted)),
-                const SizedBox(height: 8),
+                ),
               ],
-            ],
+            ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRightColumn(
-    BuildContext context,
-    List<ItemReport> myReports,
-    List<ItemReport> activeThreads,
-  ) {
-    final p = context.palette;
-
-    return Column(
-      children: [
-        // My Published Reports
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: p.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('My Published Reports', style: ReFindTypography.display(context, size: 19)),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Manage active lost or found reports and confirm reunions.',
-                          style: ReFindTypography.body(context, size: 12.5, color: p.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton(
-                    onPressed: () => widget.onOpenReportModal(ReportType.lost),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: p.primaryButtonBg,
-                      foregroundColor: p.primaryButtonFg,
-                      minimumSize: const Size(0, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    child: const Text(
-                      'New Report',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Divider(height: 1, color: p.border),
-
-              if (myReports.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 32),
-                  child: Center(
-                    child: Text(
-                      'You have not published any reports yet.',
-                      style: ReFindTypography.body(context, size: 13.5, color: p.muted),
-                    ),
-                  ),
-                )
-              else
-                for (var i = 0; i < myReports.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: p.border),
-                  _MyReportRow(
-                    report: myReports[i],
-                    onSelect: () => widget.onSelectReport(myReports[i]),
-                    onMatch: () => widget.onMatchReport(myReports[i]),
-                    onResolve: () {
-                      final zone = getCampusZone(myReports[i].buildingId);
-                      widget.onResolveReport(
-                        myReports[i].id,
-                        'Verified and returned safely at ${zone.safeHandoverDesk ?? zone.name}.',
-                      );
-                    },
-                  ),
-                ],
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 20),
-
-        // Verification & Handover Inbox
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: p.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.forum_outlined, size: 18, color: p.muted),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Verification & Handover Threads',
-                    style: ReFindTypography.display(context, size: 18),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Divider(height: 1, color: p.border),
-              if (activeThreads.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
-                  child: Center(
-                    child: Text(
-                      'No handover conversations yet. Open any case and verify a private detail to coordinate a safe campus return.',
-                      textAlign: TextAlign.center,
-                      style: ReFindTypography.body(context, size: 12.5, color: p.muted),
-                    ),
-                  ),
-                )
-              else
-                for (var i = 0; i < activeThreads.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: p.border),
-                  InkWell(
-                    onTap: () => widget.onSelectReport(activeThreads[i]),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${activeThreads[i].caseCode} · ${activeThreads[i].title}',
-                                  style: ReFindTypography.body(context, size: 12, color: p.muted),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${activeThreads[i].messages.last.senderName}: ${activeThreads[i].messages.last.text}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: ReFindTypography.body(
-                                    context,
-                                    size: 13.5,
-                                    weight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            formatRelativeTime(activeThreads[i].messages.last.timestamp),
-                            style: ReFindTypography.mono(context, size: 11.5, color: p.muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-            ],
-          ),
-        ),
-      ],
+          trailing,
+        ],
+      ),
     );
   }
 }
 
-class _MyReportRow extends StatelessWidget {
+class _CaseStatusCard extends StatelessWidget {
   final ItemReport report;
-  final VoidCallback onSelect;
+  final int? topScore;
+  final VoidCallback onInspect;
   final VoidCallback onMatch;
   final VoidCallback onResolve;
 
-  const _MyReportRow({
+  const _CaseStatusCard({
     required this.report,
-    required this.onSelect,
+    required this.topScore,
+    required this.onInspect,
     required this.onMatch,
     required this.onResolve,
   });
@@ -567,103 +540,195 @@ class _MyReportRow extends StatelessWidget {
     final p = context.palette;
     final zone = getCampusZone(report.buildingId);
     final isReunited = report.status == ReportStatus.reunited;
-    final statusColor = isReunited
-        ? p.reunited
-        : (report.type == ReportType.lost ? p.lost : p.found);
-    final statusText = isReunited
-        ? 'Reunited'
-        : (report.type == ReportType.lost ? 'Lost' : 'Found');
+    final step =
+        isReunited ? 3 : (topScore != null && topScore! >= 75 ? 2 : 1);
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16),
-      child: Wrap(
-        spacing: 16,
-        runSpacing: 12,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: p.border),
+        boxShadow: p.cardShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          InkWell(
+            onTap: onInspect,
+            child: Row(
               children: [
-                RichText(
-                  text: TextSpan(
-                    style: ReFindTypography.body(context, size: 12, color: p.muted),
+                SizedBox(
+                  width: 60,
+                  child: ItemMedia(
+                    photo:
+                        report.photos.isNotEmpty ? report.photos.first : null,
+                    category: report.category,
+                    colorValue: report.colorValue,
+                    colorName: report.colorName,
+                    aspectRatio: 1,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      TextSpan(
-                        text: statusText,
-                        style: TextStyle(color: statusColor, fontWeight: FontWeight.w700),
+                      Text(
+                        '${isReunited ? 'Reunited' : (report.type == ReportType.lost ? 'Lost' : 'Found')} · ${report.caseCode}',
+                        style: ReFindTypography.body(
+                          context,
+                          size: 12,
+                          weight: FontWeight.w700,
+                          color: isReunited
+                              ? p.reunited
+                              : (report.type == ReportType.lost
+                                  ? p.lost
+                                  : p.found),
+                        ),
                       ),
-                      TextSpan(
-                        text:
-                            ' · ${report.caseCode} · ${zone.shortName} · ${formatRelativeTime(report.createdAt)}',
+                      const SizedBox(height: 2),
+                      Text(
+                        report.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ReFindTypography.display(
+                          context,
+                          size: 16,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        zone.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ReFindTypography.body(
+                          context,
+                          size: 12,
+                          color: p.muted,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 4),
-                InkWell(
-                  onTap: onSelect,
-                  child: Text(
-                    report.title,
-                    style: ReFindTypography.display(context, size: 16.5),
-                  ),
-                ),
-                if (report.resolutionNote != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    report.resolutionNote!,
-                    style: ReFindTypography.body(context, size: 12, color: p.reunited),
-                  ),
-                ],
               ],
             ),
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          const SizedBox(height: 12),
+
+          // Compact 3-segment progress bar
+          Row(
             children: [
-              if (!isReunited) ...[
-                OutlinedButton(
-                  onPressed: onMatch,
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(color: p.border),
-                    foregroundColor: p.ink,
-                    minimumSize: const Size(0, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: const Text('Matches', style: TextStyle(fontSize: 12.5)),
+              Expanded(
+                child: _StepSegment(
+                  label: 'Posted',
+                  active: step >= 1,
+                  color: p.brand,
                 ),
-                FilledButton(
-                  onPressed: onResolve,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.found,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: const Text('Mark Reunited', style: TextStyle(fontSize: 12.5)),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _StepSegment(
+                  label: topScore != null ? 'Match $topScore%' : 'Matching',
+                  active: step >= 2,
+                  color: p.brand,
                 ),
-              ],
-              TextButton(
-                onPressed: onSelect,
-                child: Text(
-                  'Details',
-                  style: ReFindTypography.body(
-                    context,
-                    size: 12.5,
-                    weight: FontWeight.w600,
-                    color: p.cobalt,
-                  ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _StepSegment(
+                  label: 'Reunited',
+                  active: step >= 3,
+                  color: p.reunited,
                 ),
               ),
             ],
           ),
+
+          if (!isReunited) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: FilledButton(
+                      onPressed: onMatch,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: p.primaryButtonBg,
+                        foregroundColor: p.primaryButtonFg,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      child: const Text('Matches'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: OutlinedButton(
+                      onPressed: onResolve,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: p.reunited,
+                        side: BorderSide(color: p.borderStrong),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      child: const Text('Mark reunited'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+class _StepSegment extends StatelessWidget {
+  final String label;
+  final bool active;
+  final Color color;
+
+  const _StepSegment({
+    required this.label,
+    required this.active,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          height: 4,
+          decoration: BoxDecoration(
+            color: active ? color : p.subtle,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: ReFindTypography.body(
+            context,
+            size: 11,
+            weight: active ? FontWeight.w600 : FontWeight.w400,
+            color: active ? p.ink : p.muted,
+          ),
+        ),
+      ],
     );
   }
 }

@@ -67,12 +67,16 @@ class ReFindStore extends ChangeNotifier {
     required String locationNote,
     required DateTime occurredAt,
     required String verificationQuestion,
+    double? lat,
+    double? lng,
     List<String> routeZoneIds = const [],
   }) {
     final zone = getCampusZone(buildingId);
     final rng = math.Random();
     final jitterX = (rng.nextDouble() - 0.5) * 24;
     final jitterY = (rng.nextDouble() - 0.5) * 24;
+    final resolvedLat = lat ?? (zone.lat + (rng.nextDouble() - 0.5) * 0.0005);
+    final resolvedLng = lng ?? (zone.lng + (rng.nextDouble() - 0.5) * 0.0006);
 
     final created = ItemReport(
       id: 'rep-${DateTime.now().millisecondsSinceEpoch}',
@@ -91,6 +95,8 @@ class ReFindStore extends ChangeNotifier {
       locationNote: locationNote.trim().isEmpty ? zone.name : locationNote.trim(),
       x: (zone.x + jitterX).clamp(35, 565),
       y: (zone.y + jitterY).clamp(35, 385),
+      lat: resolvedLat,
+      lng: resolvedLng,
       occurredAt: occurredAt,
       createdAt: DateTime.now(),
       routeZoneIds: routeZoneIds,

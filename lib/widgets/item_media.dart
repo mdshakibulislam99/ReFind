@@ -84,35 +84,55 @@ class _SchematicFallback extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return CustomPaint(
-      painter: _DotGridPainter(p.muted.withValues(alpha: 0.16)),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 72,
-              height: 72,
-              child: CustomPaint(
-                painter: _CategoryVectorPainter(
-                  category: category,
-                  strokeColor: p.isDark ? Color.lerp(colorValue, Colors.white, 0.35)! : colorValue,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minDim = constraints.biggest.shortestSide;
+        final showCaption =
+            constraints.maxHeight >= 115 && constraints.maxWidth >= 140;
+        final iconSize = showCaption
+            ? (minDim * 0.42).clamp(40.0, 68.0)
+            : (minDim * 0.62).clamp(20.0, 48.0);
+
+        return CustomPaint(
+          painter: _DotGridPainter(p.muted.withValues(alpha: 0.14)),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: iconSize,
+                  height: iconSize,
+                  child: CustomPaint(
+                    painter: _CategoryVectorPainter(
+                      category: category,
+                      strokeColor: p.isDark
+                          ? Color.lerp(colorValue, Colors.white, 0.35)!
+                          : colorValue,
+                    ),
+                  ),
                 ),
-              ),
+                if (showCaption) ...[
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      '$colorName ${category.label}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ReFindTypography.body(
+                        context,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                        color: p.muted,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              '$colorName ${category.label} · Text report',
-              style: ReFindTypography.body(
-                context,
-                size: 11.5,
-                weight: FontWeight.w500,
-                color: p.muted,
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
