@@ -1,35 +1,9 @@
 {
-    "name": "refind",
-    "short_name": "refind",
-    "start_url": ".",
-    "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
-    "prefer_related_applications": false,
-    "icons": [
-        {
-            "src": "icons/Icon-192.png",
-            "sizes": "192x192",
-            "type": "image/png"
-        },
-        {
-            "src": "icons/Icon-512.png",
-            "sizes": "512x512",
-            "type": "image/png"
-        },
-        {
-            "src": "icons/Icon-maskable-192.png",
-            "sizes": "192x192",
-            "type": "image/png",
-            "purpose": "maskable"
-        },
-        {
-            "src": "icons/Icon-maskable-512.png",
-            "sizes": "512x512",
-            "type": "image/png",
-            "purpose": "maskable"
-        }
-    ]
+  "name": "ReFind — Smart Campus Lost & Found Recovery",
+  "short_name": "ReFind",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#F8F8F6",
+  "theme_color": "#14181F",
+  "description": "Smart campus lost-and-found recovery platform combining visual photo analysis, campus map proximity, route retracing, and ownership verification."
 }

@@ -1,24 +1,21 @@
 name: refind
-description: ReFind lost and found mobile app.
+description: ReFind — Smart Campus Lost & Found Recovery System.
 publish_to: none
-version: 1.0.0+1
+version: 2.0.0+1
+
 environment:
   sdk: '>=3.10.0 <4.0.0'
+
 dependencies:
-  amap_map: ^1.0.15
-  cloud_firestore: ^7.1.0
-  firebase_auth: ^7.0.1
-  firebase_core: ^5.1.0
-  firebase_messaging: ^17.0.1
-  firebase_storage: ^14.0.1
   flutter:
     sdk: flutter
-  geolocator: ^14.1.2
-  google_maps_flutter: ^2.19.0
   image_picker: ^1.2.4
-  web: ^1.1.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
+
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/
