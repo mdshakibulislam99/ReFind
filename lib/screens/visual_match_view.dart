@@ -47,6 +47,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   ItemCategory? _customCategory; // null = Any category (pure visual search)
   String _customColorName = 'Navy';
   String _customBuildingId = 'central-library';
+  String _customRouteDayKey = '__today__'; // '__today__', '__none__', or YYYY-MM-DD
   _CustomSearchScope _customScope = _CustomSearchScope.all;
 
   final Map<String, VisualSignature> _reportSignatures = {};
@@ -61,7 +62,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   void initState() {
     super.initState();
     _syncSelected();
-    unawaited(_ensureReportSignatures());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_ensureReportSignatures());
+    });
   }
 
   @override
@@ -80,7 +83,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
       _selectedReportId = widget.store.matchTargetReportId;
       _focusedCandidateId = widget.store.matchFocusedCandidateId;
     }
-    unawaited(_ensureReportSignatures());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_ensureReportSignatures());
+    });
   }
 
   void _syncSelected() {
@@ -99,6 +104,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   }
 
   Future<void> _ensureReportSignatures() async {
+    if (_extracting) return;
     final openWithPhotos = widget.store.reports.where(
       (r) => r.status == ReportStatus.open && !r.flagged && r.photos.isNotEmpty,
     );
@@ -114,14 +120,17 @@ class _VisualMatchViewState extends State<VisualMatchView> {
     if (missing.isEmpty) return;
 
     if (mounted) setState(() => _extracting = true);
-    for (final r in missing) {
-      final sig = await VisualFeatureEngine.extractFromPhoto(r.photos.first);
-      if (sig != null) {
-        _reportSignatures[r.id] = sig;
+    try {
+      for (final r in missing) {
+        final sig = await VisualFeatureEngine.extractFromPhoto(r.photos.first);
+        if (sig != null) {
+          _reportSignatures[r.id] = sig;
+        }
       }
-    }
-    if (mounted) {
-      setState(() => _extracting = false);
+    } finally {
+      if (mounted) {
+        setState(() => _extracting = false);
+      }
     }
   }
 
@@ -393,6 +402,27 @@ class _VisualMatchViewState extends State<VisualMatchView> {
             : ReportType.lost)
         : (activeReport?.type ?? ReportType.lost);
 
+    final visitedDays = widget.store.visitedDays;
+    DateTime? selectedCustomDay;
+    if (_customRouteDayKey == '__today__') {
+      selectedCustomDay = visitedDays.isNotEmpty ? visitedDays.first : DateTime.now();
+    } else if (_customRouteDayKey != '__none__') {
+      for (final d in visitedDays) {
+        if (formatDayKey(d) == _customRouteDayKey) {
+          selectedCustomDay = d;
+          break;
+        }
+      }
+    }
+
+    final List<VisitedRouteStop> activeVisitedRoute = isCustom
+        ? (selectedCustomDay != null
+            ? widget.store.stopsForDay(selectedCustomDay)
+            : const [])
+        : (activeReport != null
+            ? widget.store.stopsForDay(activeReport.occurredAt)
+            : const []);
+
     final querySpec = isCustom
         ? MatchQuerySpec(
             queryType: effectiveQueryType,
@@ -406,11 +436,16 @@ class _VisualMatchViewState extends State<VisualMatchView> {
             y: zone.y,
             lat: zone.lat,
             lng: zone.lng,
-            occurredAt: DateTime.now().subtract(const Duration(hours: 2)),
+            occurredAt: selectedCustomDay ??
+                DateTime.now().subtract(const Duration(hours: 2)),
+            visitedRoute: activeVisitedRoute,
             queryPhoto: ItemPhoto.memory(_customPhotoBytes),
           )
         : (activeReport != null
-            ? MatchQuerySpec.fromReport(activeReport)
+            ? MatchQuerySpec.fromReport(
+                activeReport,
+                visitedRoute: activeVisitedRoute,
+              )
             : null);
 
     final VisualSignature? querySignature = isCustom
@@ -458,17 +493,17 @@ class _VisualMatchViewState extends State<VisualMatchView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Clean Screen Header
+        // Bold Editorial Screen Header
         Text(
           'Visual Match',
-          style: ReFindTypography.display(context, size: 24),
+          style: ReFindTypography.pageTitle(context),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         Text(
-          'Browse all open campus items or upload a photo to find matches instantly — no lost report required.',
-          style: ReFindTypography.body(context, size: 13.5, color: p.muted),
+          'Browse all open items or upload a photo to find matches instantly — combined with the places you visited.',
+          style: ReFindTypography.body(context, size: 14.5, color: p.muted),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
 
         // Instant Image Search + Optional Report Comparison Card
         Container(
@@ -549,23 +584,48 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
-              // Camera + Upload Photo + Clear/Show All Triggers
+              const SizedBox(height: 12),
+              // Prominent Upload Photo CTA + Secondary Camera & Reset Triggers
               Row(
                 children: [
                   Expanded(
-                    child: _SoftActionButton(
-                      icon: Icons.photo_camera_outlined,
-                      label: 'Camera',
-                      onTap: () => _pickPhoto(ImageSource.camera),
+                    flex: 6,
+                    child: SizedBox(
+                      height: 44,
+                      child: FilledButton(
+                        onPressed: () => _pickPhoto(ImageSource.gallery),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: p.primaryButtonBg,
+                          foregroundColor: p.primaryButtonFg,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.photo_library_outlined, size: 17),
+                            SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Upload photo',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
+                    flex: 5,
                     child: _SoftActionButton(
-                      icon: Icons.photo_library_outlined,
-                      label: 'Upload photo',
-                      onTap: () => _pickPhoto(ImageSource.gallery),
+                      icon: Icons.photo_camera_outlined,
+                      label: 'Camera',
+                      onTap: () => _pickPhoto(ImageSource.camera),
                     ),
                   ),
                   if (isComparing) ...[
@@ -573,6 +633,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                     _SoftActionButton(
                       icon: Icons.close_rounded,
                       label: 'All',
+                      compact: true,
                       onTap: () {
                         widget.store.clearMatchTarget();
                         setState(() {
@@ -621,6 +682,23 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                             .toList(),
                         onSelected: (v) =>
                             setState(() => _customColorName = v),
+                      ),
+                      const SizedBox(width: 8),
+                      _InlineMenuTag<String>(
+                        label: selectedCustomDay != null
+                            ? 'Route: ${formatDayLabel(selectedCustomDay)}'
+                            : 'Route: Any location',
+                        items: [
+                          ...visitedDays.map(
+                            (d) => (
+                              formatDayKey(d),
+                              '${formatDayLabel(d)} route (${widget.store.stopsForDay(d).length} stops)',
+                            ),
+                          ),
+                          ('__none__', 'Any location (ignore route)'),
+                        ],
+                        onSelected: (v) =>
+                            setState(() => _customRouteDayKey = v),
                       ),
                       const SizedBox(width: 8),
                       _InlineMenuTag<String>(
@@ -782,31 +860,37 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                   : null,
             ),
           ),
-          const SizedBox(height: 10),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _FilterChipTab(
-                  label: 'All (${openReports.length})',
-                  active: _browseTypeFilter == null,
-                  onTap: () => setState(() => _browseTypeFilter = null),
-                ),
-                const SizedBox(width: 8),
-                _FilterChipTab(
-                  label: 'Found ($foundCount)',
-                  active: _browseTypeFilter == ReportType.found,
-                  onTap: () =>
-                      setState(() => _browseTypeFilter = ReportType.found),
-                ),
-                const SizedBox(width: 8),
-                _FilterChipTab(
-                  label: 'Lost ($lostCount)',
-                  active: _browseTypeFilter == ReportType.lost,
-                  onTap: () =>
-                      setState(() => _browseTypeFilter = ReportType.lost),
-                ),
-              ],
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: p.border)),
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _FilterChipTab(
+                    label: 'All (${openReports.length})',
+                    active: _browseTypeFilter == null,
+                    onTap: () => setState(() => _browseTypeFilter = null),
+                  ),
+                  const SizedBox(width: 18),
+                  _FilterChipTab(
+                    label: 'Found ($foundCount)',
+                    active: _browseTypeFilter == ReportType.found,
+                    onTap: () =>
+                        setState(() => _browseTypeFilter = ReportType.found),
+                  ),
+                  const SizedBox(width: 18),
+                  _FilterChipTab(
+                    label: 'Lost ($lostCount)',
+                    active: _browseTypeFilter == ReportType.lost,
+                    onTap: () =>
+                        setState(() => _browseTypeFilter = ReportType.lost),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -1044,7 +1128,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                 border: Border.all(color: p.border),
               ),
               child: Text(
-                'No open reports available to compare yet. New campus listings will be matched automatically.',
+                'No open reports available to compare yet. New listings along your route will be matched automatically.',
                 style: ReFindTypography.body(
                   context,
                   size: 13.5,
@@ -1116,13 +1200,15 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                                 ),
                                 const SizedBox(height: 3),
                                 Text(
-                                  '${cand.breakdown.pixelMatched ? 'Pixel ${cand.breakdown.visualScore}%' : 'Text only'} · ${getCampusZone(cand.report.buildingId).shortName} · ${cand.breakdown.distanceMeters}m',
+                                  '${cand.breakdown.pixelMatched ? 'Pixel ${cand.breakdown.visualScore}%' : 'Text only'} · ${cand.breakdown.matchedAlongRoute ? '${cand.breakdown.routeDistanceMeters}m from route (${cand.breakdown.matchedRouteStopLabel})' : '${formatReportPlaceLabel(cand.report, short: true)} · ${cand.breakdown.distanceMeters}m'}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: ReFindTypography.body(
                                     context,
                                     size: 12,
-                                    color: p.muted,
+                                    color: cand.breakdown.matchedAlongRoute
+                                        ? p.brand
+                                        : p.muted,
                                   ),
                                 ),
                               ],
@@ -1447,7 +1533,7 @@ class _ComparisonCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${bd.distanceMeters}m away · ${formatTimeDelta(bd.timeDeltaHours)} window${combinedMode && bd.visualScore != null ? ' · Image ${bd.visualScore}%' : ''}',
+                      '${bd.matchedAlongRoute ? '${bd.routeDistanceMeters}m from your route' : '${bd.distanceMeters}m away'} · ${formatTimeDelta(bd.timeDeltaHours)} window${combinedMode && bd.visualScore != null ? ' · Image ${bd.visualScore}%' : ''}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: ReFindTypography.body(
@@ -1456,6 +1542,28 @@ class _ComparisonCard extends StatelessWidget {
                         color: p.muted,
                       ),
                     ),
+                    if (bd.matchedAlongRoute) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.route_rounded, size: 13.5, color: p.brand),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              'Matched along your visited route near ${bd.matchedRouteStopLabel ?? formatReportPlaceLabel(candidate.report, short: true)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 11.5,
+                                weight: FontWeight.w600,
+                                color: p.brand,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1482,13 +1590,17 @@ class _ComparisonCard extends StatelessWidget {
                         color: p.brand,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        'Pixel-level image analysis',
-                        style: ReFindTypography.body(
-                          context,
-                          size: 12,
-                          weight: FontWeight.w700,
-                          color: p.ink,
+                      Expanded(
+                        child: Text(
+                          'Pixel-level image analysis',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: ReFindTypography.body(
+                            context,
+                            size: 12,
+                            weight: FontWeight.w700,
+                            color: p.ink,
+                          ),
                         ),
                       ),
                     ],
@@ -1556,29 +1668,40 @@ class _ComparisonCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               height: 44,
-              child: OutlinedButton.icon(
+              child: OutlinedButton(
                 onPressed: isVerifyingAi ? null : onDeepVerify,
-                icon: Icon(
-                  Icons.auto_awesome_outlined,
-                  size: 17,
-                  color: isVerifyingAi ? p.muted : p.brand,
-                ),
-                label: Text(
-                  isVerifyingAi
-                      ? 'Verifying with GLM-4V-Flash...'
-                      : 'Deep AI Verify (GLM-4V-Flash)',
-                  style: ReFindTypography.body(
-                    context,
-                    size: 13.5,
-                    weight: FontWeight.w600,
-                    color: isVerifyingAi ? p.muted : p.ink,
-                  ),
-                ),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: p.borderStrong),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(13),
                   ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 17,
+                      color: isVerifyingAi ? p.muted : p.brand,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        isVerifyingAi
+                            ? 'Verifying with GLM-4V-Flash...'
+                            : 'Deep AI Verify (GLM-4V-Flash)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ReFindTypography.body(
+                          context,
+                          size: 13.5,
+                          weight: FontWeight.w600,
+                          color: isVerifyingAi ? p.muted : p.ink,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1788,44 +1911,46 @@ class _MetricBar extends StatelessWidget {
 class _SoftActionButton extends StatelessWidget {
   final IconData icon;
   final String label;
+  final bool compact;
   final VoidCallback onTap;
 
   const _SoftActionButton({
     required this.icon,
     required this.label,
+    this.compact = false,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final labelText = Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: ReFindTypography.body(
+        context,
+        size: 13,
+        weight: FontWeight.w600,
+      ),
+    );
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
         height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
         decoration: BoxDecoration(
           color: p.subtle,
           borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
+          mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(icon, size: 17, color: p.ink),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: ReFindTypography.body(
-                  context,
-                  size: 13,
-                  weight: FontWeight.w600,
-                ),
-              ),
-            ),
+            SizedBox(width: compact ? 4 : 6),
+            if (compact) labelText else Flexible(child: labelText),
           ],
         ),
       ),
@@ -2068,23 +2193,24 @@ class _FilterChipTab extends StatelessWidget {
     final p = context.palette;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(11),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(2, 6, 2, 9),
         decoration: BoxDecoration(
-          color: active ? p.primaryButtonBg : p.surface,
-          borderRadius: BorderRadius.circular(11),
-          border: Border.all(
-            color: active ? p.primaryButtonBg : p.border,
+          border: Border(
+            bottom: BorderSide(
+              color: active ? p.ink : Colors.transparent,
+              width: 2,
+            ),
           ),
         ),
         child: Text(
           label,
           style: ReFindTypography.body(
             context,
-            size: 12.5,
-            weight: FontWeight.w600,
-            color: active ? p.primaryButtonFg : p.ink,
+            size: 13.5,
+            weight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? p.ink : p.muted,
           ),
         ),
       ),

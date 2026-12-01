@@ -109,14 +109,19 @@ class _CampusDesksBody extends StatelessWidget {
                   children: [
                     Text(
                       'Campus Safe Desks',
-                      style: ReFindTypography.display(context, size: 21),
+                      style: ReFindTypography.display(
+                        context,
+                        size: 24,
+                        weight: FontWeight.w700,
+                        letterSpacing: -0.6,
+                      ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       'Official staffed Lost & Found offices for safe drop-off and pickup.',
                       style: ReFindTypography.body(
                         context,
-                        size: 12.5,
+                        size: 13.5,
                         color: p.muted,
                       ),
                     ),

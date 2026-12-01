@@ -113,6 +113,50 @@ const List<CampusZone> kCampusZones = [
     safeHandoverDesk: 'Sports Complex Front Check-In',
     description: 'Gymnasium, locker corridor, and outdoor track bleachers.',
   ),
+  CampusZone(
+    id: 'west-lake-metro',
+    name: 'West Lake Metro Station',
+    shortName: 'Metro Stn',
+    x: 90,
+    y: 390,
+    lat: 30.2996,
+    lng: 120.0812,
+    safeHandoverDesk: 'Metro Exit B Customer Service Desk',
+    description: 'Subway concourse, ticket gates, and city bus transfer bay.',
+  ),
+  CampusZone(
+    id: 'hubin-plaza',
+    name: 'Hubin Shopping Plaza',
+    shortName: 'Hubin Plaza',
+    x: 260,
+    y: 45,
+    lat: 30.3086,
+    lng: 120.0856,
+    safeHandoverDesk: 'Hubin Plaza 1F Concierge Desk',
+    description: 'City shopping atrium, food court, and south pedestrian plaza.',
+  ),
+  CampusZone(
+    id: 'wenyi-cafe',
+    name: 'Wenyi Rd Coffee & Co-work',
+    shortName: 'Wenyi Cafe',
+    x: 65,
+    y: 195,
+    lat: 30.3046,
+    lng: 120.0794,
+    safeHandoverDesk: 'Wenyi Coffee Front Counter',
+    description: 'Street-side coffee roastery, terrace seating, and co-working loft.',
+  ),
+  CampusZone(
+    id: 'tech-park',
+    name: 'Zijingang Tech Park',
+    shortName: 'Tech Park',
+    x: 545,
+    y: 85,
+    lat: 30.3078,
+    lng: 120.0938,
+    safeHandoverDesk: 'Tech Park Tower A Reception',
+    description: 'Office lobbies, shared courtyard, and bike-share drop zone.',
+  ),
 ];
 
 const List<(String, String)> kCampusPaths = [
@@ -218,6 +262,199 @@ String formatTimeDelta(double hours) {
   if (abs < 1) return '$sign${(abs * 60).round()}m';
   if (abs < 24) return '$sign${abs.toStringAsFixed(1)}h';
   return '$sign${(abs / 24).toStringAsFixed(1)}d';
+}
+
+String formatDayKey(DateTime dt) {
+  final local = dt.toLocal();
+  final m = local.month.toString().padLeft(2, '0');
+  final d = local.day.toString().padLeft(2, '0');
+  return '${local.year}-$m-$d';
+}
+
+String formatDayLabel(DateTime dt) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final target = DateTime(dt.year, dt.month, dt.day);
+  final diffDays = today.difference(target).inDays;
+  if (diffDays == 0) return 'Today';
+  if (diffDays == 1) return 'Yesterday';
+  if (diffDays > 1 && diffDays <= 6) return '${diffDays}d ago';
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${months[target.month - 1]} ${target.day}';
+}
+
+String formatClockTime(DateTime dt) {
+  final local = dt.toLocal();
+  final h = local.hour.toString().padLeft(2, '0');
+  final m = local.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
+String formatReportPlaceLabel(ItemReport r, {bool short = false}) {
+  final zone = getCampusZone(r.buildingId);
+  final dist = geoDistanceMeters(r.lat, r.lng, zone.lat, zone.lng);
+  if (dist > 320 && r.locationNote.trim().isNotEmpty) {
+    return r.locationNote.trim();
+  }
+  return short ? zone.shortName : zone.name;
+}
+
+({int distanceMeters, String nearestStopLabel, DateTime? nearestStopTime})?
+    computeRouteProximity(
+  double lat,
+  double lng,
+  List<VisitedRouteStop> stops,
+) {
+  if (stops.isEmpty) return null;
+
+  int bestDist = 1 << 30;
+  String bestLabel = stops.first.label;
+  DateTime? bestTime = stops.first.visitedAt;
+
+  // Check distance to every individual stop first
+  for (final stop in stops) {
+    final d = geoDistanceMeters(lat, lng, stop.lat, stop.lng);
+    if (d < bestDist) {
+      bestDist = d;
+      bestLabel = stop.label;
+      bestTime = stop.visitedAt;
+    }
+  }
+
+  // Also check distance to every consecutive route segment between stops
+  for (var i = 0; i < stops.length - 1; i++) {
+    final a = stops[i];
+    final b = stops[i + 1];
+    final segDist = pointToSegmentGeoMeters(lat, lng, a.lat, a.lng, b.lat, b.lng);
+    if (segDist < bestDist) {
+      bestDist = segDist;
+      final dA = geoDistanceMeters(lat, lng, a.lat, a.lng);
+      final dB = geoDistanceMeters(lat, lng, b.lat, b.lng);
+      if (dA <= dB) {
+        bestLabel = a.label;
+        bestTime = a.visitedAt;
+      } else {
+        bestLabel = b.label;
+        bestTime = b.visitedAt;
+      }
+    }
+  }
+
+  return (
+    distanceMeters: bestDist,
+    nearestStopLabel: bestLabel,
+    nearestStopTime: bestTime,
+  );
+}
+
+List<VisitedRouteStop> buildInitialVisitedRoutes() {
+  final now = DateTime.now();
+  DateTime onDay(int daysAgo, int hour, int minute) {
+    final base = DateTime(now.year, now.month, now.day)
+        .subtract(Duration(days: daysAgo));
+    return DateTime(base.year, base.month, base.day, hour, minute);
+  }
+
+  return [
+    // Today's visited route across metro, library, cafe, and shopping plaza
+    VisitedRouteStop(
+      id: 'stop-today-1',
+      label: 'West Lake Metro Station',
+      area: 'Exit B · Commute start',
+      lat: 30.2996,
+      lng: 120.0812,
+      visitedAt: onDay(0, 8, 40),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-today-2',
+      label: 'Central Library',
+      area: '2F Reading Atrium',
+      lat: 30.3061,
+      lng: 120.0842,
+      visitedAt: onDay(0, 10, 15),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-today-3',
+      label: 'Student Union Cafeteria',
+      area: 'Lunch & coffee stop',
+      lat: 30.3037,
+      lng: 120.0867,
+      visitedAt: onDay(0, 12, 45),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-today-4',
+      label: 'Hubin Shopping Plaza',
+      area: 'South entrance & plaza',
+      lat: 30.3086,
+      lng: 120.0856,
+      visitedAt: onDay(0, 15, 10),
+      source: 'gps',
+    ),
+
+    // Yesterday's visited route across coffee shop, Science Hall, and Tech Park
+    VisitedRouteStop(
+      id: 'stop-yest-1',
+      label: 'Wenyi Rd Coffee & Co-work',
+      area: 'Morning coffee',
+      lat: 30.3046,
+      lng: 120.0794,
+      visitedAt: onDay(1, 9, 30),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-yest-2',
+      label: 'Science Hall',
+      area: 'East walkway & hall',
+      lat: 30.3064,
+      lng: 120.0894,
+      visitedAt: onDay(1, 13, 20),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-yest-3',
+      label: 'Zijingang Tech Park',
+      area: 'Tower A courtyard',
+      lat: 30.3078,
+      lng: 120.0938,
+      visitedAt: onDay(1, 17, 40),
+      source: 'gps',
+    ),
+
+    // 2 days ago visited route
+    VisitedRouteStop(
+      id: 'stop-2d-1',
+      label: 'Arts & Design Hall',
+      area: 'West gallery patio',
+      lat: 30.3032,
+      lng: 120.0828,
+      visitedAt: onDay(2, 10, 0),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-2d-2',
+      label: 'Main Quad Walkway',
+      area: 'Central greenway',
+      lat: 30.3054,
+      lng: 120.0868,
+      visitedAt: onDay(2, 14, 15),
+      source: 'gps',
+    ),
+    VisitedRouteStop(
+      id: 'stop-2d-3',
+      label: 'North Residence Hall',
+      area: 'Bike racks & courtyard',
+      lat: 30.3014,
+      lng: 120.0839,
+      visitedAt: onDay(2, 18, 30),
+      source: 'gps',
+    ),
+  ];
 }
 
 List<ItemReport> buildInitialReports() {
@@ -643,6 +880,7 @@ class MatchQuerySpec {
   final double? lng;
   final DateTime occurredAt;
   final List<String> visualTags;
+  final List<VisitedRouteStop> visitedRoute;
   final ItemPhoto? queryPhoto;
   final String? excludeReportId;
 
@@ -660,11 +898,15 @@ class MatchQuerySpec {
     this.lng,
     required this.occurredAt,
     this.visualTags = const [],
+    this.visitedRoute = const [],
     this.queryPhoto,
     this.excludeReportId,
   });
 
-  factory MatchQuerySpec.fromReport(ItemReport r) {
+  factory MatchQuerySpec.fromReport(
+    ItemReport r, {
+    List<VisitedRouteStop> visitedRoute = const [],
+  }) {
     return MatchQuerySpec(
       queryType: r.type,
       title: r.title,
@@ -679,6 +921,7 @@ class MatchQuerySpec {
       lng: r.lng,
       occurredAt: r.occurredAt,
       visualTags: r.visualTags,
+      visitedRoute: visitedRoute,
       queryPhoto: r.photos.isNotEmpty ? r.photos.first : null,
       excludeReportId: r.id,
     );
@@ -828,15 +1071,31 @@ class MatchEngine {
           (colSim * 12 + brandBonus + kwSim * 8).round().clamp(0, 25);
 
       final dist = geoDistanceMeters(queryLat, queryLng, cand.lat, cand.lng);
-      int proxPts = 4;
-      if (query.buildingId.isNotEmpty && query.buildingId == cand.buildingId) {
+      final routeMatch = computeRouteProximity(
+        cand.lat,
+        cand.lng,
+        query.visitedRoute,
+      );
+      final effectiveDist = routeMatch != null
+          ? math.min(dist, routeMatch.distanceMeters)
+          : dist;
+      final matchedAlongRoute =
+          routeMatch != null && routeMatch.distanceMeters <= 450;
+
+      int proxPts = 3;
+      if ((query.buildingId.isNotEmpty &&
+              query.buildingId == cand.buildingId &&
+              dist <= 300) ||
+          effectiveDist <= 120) {
         proxPts = 25;
-      } else if (dist <= 120) {
+      } else if (effectiveDist <= 280) {
         proxPts = 22;
-      } else if (dist <= 260) {
-        proxPts = 16;
-      } else if (dist <= 450) {
-        proxPts = 10;
+      } else if (effectiveDist <= 600) {
+        proxPts = 17;
+      } else if (effectiveDist <= 1500) {
+        proxPts = 12;
+      } else if (effectiveDist <= 4000) {
+        proxPts = 7;
       }
 
       // Causality-aware time delta: positive means Found happened after Lost
@@ -858,16 +1117,22 @@ class MatchEngine {
         timePts = 3;
       }
 
+      final routeCorridorBonus =
+          (matchedAlongRoute && routeMatch.distanceMeters < dist) ? 3 : 0;
       final contextScore =
-          (catPts + colorAttrPts + proxPts + timePts).clamp(0, 100);
-      final zone = getCampusZone(cand.buildingId);
+          (catPts + colorAttrPts + proxPts + timePts + routeCorridorBonus)
+              .clamp(0, 100);
+      final placeLabel = formatReportPlaceLabel(cand, short: true);
       final contextChips = <String>[
         if (query.category == cand.category)
           'Same category (${cand.category.label})',
-        if (colSim >= 0.8) 'Matching color family (${cand.colorName})',
-        query.buildingId == cand.buildingId
-            ? 'Same building (${zone.shortName})'
-            : '${dist}m away (${zone.shortName})',
+        if (colSim >= 0.8) 'Matching color (${cand.colorName})',
+        if (matchedAlongRoute)
+          'Along your route (${routeMatch.distanceMeters}m near ${routeMatch.nearestStopLabel})'
+        else if (query.buildingId == cand.buildingId && dist <= 300)
+          'Same area ($placeLabel)'
+        else
+          '${dist}m away ($placeLabel)',
       ];
 
       // 2. Real Pixel-Level Visual Matching (HSV Histogram + Sobel HOG + dHash/aHash + Spatial Grid)
@@ -879,8 +1144,9 @@ class MatchEngine {
       int? structureSimScore;
       List<Color> queryPalette = const [];
       List<Color> candidatePalette = const [];
-      String visualReasoning =
-          'Ranked using item metadata, campus building distance, and time window only.';
+      String visualReasoning = matchedAlongRoute
+          ? 'Ranked using visited route proximity (${routeMatch.distanceMeters}m near ${routeMatch.nearestStopLabel}), item details, and time window.'
+          : 'Ranked using item metadata, location distance, and time window.';
 
       if (combinedMode) {
         final candPhoto = cand.photos.isNotEmpty ? cand.photos.first : null;
@@ -968,6 +1234,8 @@ class MatchEngine {
           proximityPoints: proxPts,
           timePoints: timePts,
           distanceMeters: dist,
+          routeDistanceMeters: routeMatch?.distanceMeters,
+          matchedRouteStopLabel: routeMatch?.nearestStopLabel,
           timeDeltaHours: double.parse(deltaHours.toStringAsFixed(1)),
           visualReasoning: visualReasoning,
           contextSummary: contextChips.join(' · '),

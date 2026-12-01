@@ -686,4 +686,455 @@ void main() {
       expect(find.text('Show on AMap'), findsWidgets);
     });
   });
+
+  group('Visual Match Rendering & Comparison Mode (Desktop & Mobile)', () {
+    testWidgets(
+      'Visual Match renders cleanly in browse and comparison modes at desktop 1440x900',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final store = ReFindStore(storage: LocalStorageService.memory());
+        await tester.pumpWidget(ReFindApp(store: store));
+        await tester.pumpAndSettle();
+
+        // Click Visual Match tab in desktop header
+        await tester.tap(find.text('Visual Match').first);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Upload photo'), findsOneWidget);
+        expect(find.text('All open items'), findsOneWidget);
+
+        // Enter comparison mode (triggers isComparing == true & compact All button)
+        await tester.tap(find.byTooltip('Find visual matches').first);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Top matches'), findsOneWidget);
+        expect(find.text('Verify ownership & claim'), findsOneWidget);
+        expect(find.text('All'), findsOneWidget);
+
+        // Tap All reset button back to browse all mode
+        await tester.tap(find.text('All'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('All open items'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Jumping directly into Visual Match comparison from Home renders cleanly on mobile 360x780',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final store = ReFindStore(storage: LocalStorageService.memory());
+        await tester.pumpWidget(ReFindApp(store: store));
+        await tester.pumpAndSettle();
+
+        // Jump straight to match comparison for an open lost item
+        final lost = store.reports.firstWhere(
+          (r) => r.type == ReportType.lost && r.status == ReportStatus.open,
+        );
+        store.jumpToMatch(lost);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Visual Match'), findsOneWidget);
+        expect(find.text('Top matches'), findsOneWidget);
+        expect(find.text('All'), findsOneWidget);
+      },
+    );
+  });
+
+  group('Account Creation, Sign In & Sign Out', () {
+    test('registers salted account, persists across reload, excludes credentials from backup, and verifies login', () {
+      final storage = LocalStorageService.memory();
+      final store = ReFindStore(storage: storage);
+
+      // Validation checks
+      expect(
+        store
+            .registerAccount(
+              name: 'A',
+              email: 'alex@campus.edu',
+              password: 'password123',
+            )
+            .ok,
+        isFalse,
+      );
+      expect(
+        store
+            .registerAccount(
+              name: 'Alex Chen',
+              email: 'not-an-email',
+              password: 'password123',
+            )
+            .ok,
+        isFalse,
+      );
+      expect(
+        store
+            .registerAccount(
+              name: 'Alex Chen',
+              email: 'alex@campus.edu',
+              password: '123',
+            )
+            .ok,
+        isFalse,
+      );
+
+      // Register valid account
+      final reg = store.registerAccount(
+        name: 'Alex Chen',
+        email: 'Alex@Campus.edu',
+        password: 'MySecret99!',
+      );
+      expect(reg.ok, isTrue);
+      expect(store.user.name, 'Alex Chen');
+      expect(store.user.email, 'alex@campus.edu');
+      expect(store.isSignedIn, isTrue);
+
+      // Duplicate email rejected
+      final dup = store.registerAccount(
+        name: 'Another Alex',
+        email: 'alex@campus.edu',
+        password: 'OtherPassword1',
+      );
+      expect(dup.ok, isFalse);
+
+      // Password never stored in plaintext or exported in JSON backup
+      final backup = store.exportStateJson();
+      expect(backup.contains('MySecret99!'), isFalse);
+      expect(backup.contains('passwordHashBase64'), isFalse);
+      expect(backup.contains('saltBase64'), isFalse);
+
+      // Sign out & reload store from persistence
+      store.signOut();
+      expect(store.isSignedIn, isFalse);
+      expect(store.user.isGuest, isTrue);
+
+      final reloaded = ReFindStore(storage: storage);
+      expect(reloaded.isSignedIn, isFalse);
+
+      // Wrong password rejected with generic error
+      final badLogin = reloaded.signInWithEmail(
+        email: 'alex@campus.edu',
+        password: 'WrongPassword',
+      );
+      expect(badLogin.ok, isFalse);
+      expect(badLogin.error, 'Incorrect email or password.');
+
+      // Correct password signs back in
+      final goodLogin = reloaded.signInWithEmail(
+        email: 'ALEX@campus.edu',
+        password: 'MySecret99!',
+      );
+      expect(goodLogin.ok, isTrue);
+      expect(reloaded.isSignedIn, isTrue);
+      expect(reloaded.user.name, 'Alex Chen');
+    });
+
+    testWidgets(
+      'creates account via Auth sheet UI, updates profile, signs out, and signs back in',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final store = ReFindStore(storage: LocalStorageService.memory());
+        await tester.pumpWidget(ReFindApp(store: store));
+        await tester.pumpAndSettle();
+
+        // Open Auth sheet from top bar
+        await tester.tap(find.byTooltip('Account & sign in'));
+        await tester.pumpAndSettle();
+        expect(find.text('Full name'), findsOneWidget);
+
+        // Fill Name, Email, Password and submit
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Full name'),
+          'Lina Wang',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Email'),
+          'lina@campus.edu',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Password'),
+          'Campus2026',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
+        await tester.pumpAndSettle();
+
+        expect(store.user.name, 'Lina Wang');
+        expect(store.user.email, 'lina@campus.edu');
+
+        // Navigate to Cases tab and verify name + Sign out
+        await tester.tap(find.text('Cases'));
+        await tester.pumpAndSettle();
+        expect(find.text('Lina Wang'), findsOneWidget);
+
+        await tester.tap(find.text('Sign out'));
+        await tester.pumpAndSettle();
+        expect(store.isSignedIn, isFalse);
+        expect(find.text('Sign in'), findsOneWidget);
+
+        // Sign back in via My Cases button
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Email'),
+          'lina@campus.edu',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Password'),
+          'Campus2026',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+        await tester.pumpAndSettle();
+
+        expect(store.isSignedIn, isTrue);
+        expect(store.user.name, 'Lina Wang');
+      },
+    );
+  });
+
+  group('Daily Visited Routes, Citywide Recovery & Route-Aware Matching', () {
+    test('persists multi-day visited stops and suggests nearby found items along that day route', () {
+      final storage = LocalStorageService.memory();
+      final storeA = ReFindStore(storage: storage);
+
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final yesterday = today.subtract(const Duration(days: 1));
+
+      // Seeded multi-day routes exist beyond campus (e.g. West Lake Metro, Hubin Plaza)
+      final todayStops = storeA.stopsForDay(today);
+      expect(todayStops.length, greaterThanOrEqualTo(3));
+      expect(
+        todayStops.any((s) => s.label.contains('West Lake Metro')),
+        isTrue,
+      );
+      expect(storeA.stopsForDay(yesterday), isNotEmpty);
+
+      // Found suggestions for Today immediately surface found items along Today's path
+      final todaySuggestions = storeA.foundSuggestionsForDay(today);
+      expect(todaySuggestions, isNotEmpty);
+      expect(
+        todaySuggestions.any((s) => s.report.id == 'rep-102'),
+        isTrue,
+      );
+
+      // Add a custom city stop and verify reload persistence
+      final added = storeA.addVisitedStop(
+        label: 'West Lake Lakeside Park',
+        area: 'Evening walk',
+        lat: 30.2580,
+        lng: 120.1500,
+        visitedAt: DateTime(today.year, today.month, today.day, 19, 10),
+        source: 'search',
+      );
+      expect(storeA.stopsForDay(today).any((s) => s.id == added.id), isTrue);
+
+      final storeB = ReFindStore(storage: storage);
+      expect(
+        storeB.stopsForDay(today).any((s) => s.label == 'West Lake Lakeside Park'),
+        isTrue,
+      );
+
+      storeB.removeVisitedStop(added.id);
+      expect(storeB.stopsForDay(today).any((s) => s.id == added.id), isFalse);
+    });
+
+    test('MatchEngine boosts found items along user visited route even when far from initial lost pin', () {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+
+      // User visited West Lake Metro -> Hubin Shopping Plaza today
+      final route = [
+        VisitedRouteStop(
+          id: 'r1',
+          label: 'West Lake Metro Station',
+          lat: 30.2996,
+          lng: 120.0812,
+          visitedAt: DateTime(today.year, today.month, today.day, 9, 0),
+        ),
+        VisitedRouteStop(
+          id: 'r2',
+          label: 'Hubin Shopping Plaza',
+          lat: 30.3086,
+          lng: 120.0856,
+          visitedAt: DateTime(today.year, today.month, today.day, 12, 0),
+        ),
+      ];
+
+      // Found item #1 is right by Hubin Shopping Plaza (on the visited route!)
+      final foundOnRoute = ItemReport(
+        id: 'found-route',
+        caseCode: 'RF-9001',
+        type: ReportType.found,
+        status: ReportStatus.open,
+        title: 'Black wireless earbuds case',
+        category: ItemCategory.electronics,
+        colorName: 'Black',
+        colorValue: const Color(0xFF18181B),
+        brand: 'Sony',
+        description: 'Found near Hubin Plaza south entrance.',
+        photos: const [],
+        visualTags: const [],
+        buildingId: 'hubin-plaza',
+        locationNote: 'Hubin Shopping Plaza 1F',
+        x: 260,
+        y: 45,
+        lat: 30.3085,
+        lng: 120.0855,
+        occurredAt: now.subtract(const Duration(hours: 1)),
+        createdAt: now.subtract(const Duration(hours: 1)),
+        reporterName: 'Finder A',
+        reporterId: 'F-1',
+        verificationQuestion: 'What color is the case interior?',
+      );
+
+      // Found item #2 is 6km away, off the user's visited route
+      final foundFarOffRoute = ItemReport(
+        id: 'found-far',
+        caseCode: 'RF-9002',
+        type: ReportType.found,
+        status: ReportStatus.open,
+        title: 'Black wireless earbuds case',
+        category: ItemCategory.electronics,
+        colorName: 'Black',
+        colorValue: const Color(0xFF18181B),
+        brand: 'Sony',
+        description: 'Found far across town.',
+        photos: const [],
+        visualTags: const [],
+        buildingId: 'tech-park',
+        locationNote: 'Far East District',
+        x: 545,
+        y: 85,
+        lat: 30.2500,
+        lng: 120.1600,
+        occurredAt: now.subtract(const Duration(hours: 1)),
+        createdAt: now.subtract(const Duration(hours: 1)),
+        reporterName: 'Finder B',
+        reporterId: 'F-2',
+        verificationQuestion: 'What color is the case interior?',
+      );
+
+      // User guesses they lost it at West Lake Metro (1 km away from Hubin Plaza),
+      // but attaches Today's visited route passing through Hubin Shopping Plaza.
+      final ranked = MatchEngine.rankCandidates(
+        query: MatchQuerySpec(
+          queryType: ReportType.lost,
+          title: 'Black Sony earbuds case',
+          category: ItemCategory.electronics,
+          colorName: 'Black',
+          brand: 'Sony',
+          buildingId: 'west-lake-metro',
+          x: 90,
+          y: 390,
+          lat: 30.2996,
+          lng: 120.0812,
+          occurredAt: now.subtract(const Duration(hours: 2)),
+          visitedRoute: route,
+        ),
+        allReports: [foundFarOffRoute, foundOnRoute],
+        combinedMode: true,
+      );
+
+      expect(ranked.first.report.id, equals('found-route'));
+      expect(ranked.first.breakdown.matchedAlongRoute, isTrue);
+      expect(ranked.first.breakdown.routeDistanceMeters, lessThan(50));
+      expect(
+        ranked.first.breakdown.matchedRouteStopLabel,
+        equals('Hubin Shopping Plaza'),
+      );
+      expect(
+        ranked.first.breakdown.combinedScore,
+        greaterThan(ranked.last.breakdown.combinedScore),
+      );
+    });
+
+    test('auto-matches a newly posted Found item along user visited route on the lost day', () {
+      final store = ReFindStore(storage: LocalStorageService.memory());
+      final now = DateTime.now();
+
+      // User posts Lost item pinned at West Lake Metro (start of Today's route)
+      final lostItem = store.addReport(
+        type: ReportType.lost,
+        title: 'Silver titanium sunglasses',
+        category: ItemCategory.accessories,
+        color: findNamedColor('Silver'),
+        brand: 'Gentle Monster',
+        description: 'Thin silver frame sunglasses in black pouch.',
+        photos: const [],
+        buildingId: 'west-lake-metro',
+        locationNote: 'West Lake Metro Exit B',
+        occurredAt: now.subtract(const Duration(hours: 3)),
+        verificationQuestion: 'What color is the cleaning cloth inside?',
+        lat: 30.2996,
+        lng: 120.0812,
+      );
+
+      // Someone finds those sunglasses 1 km away at Hubin Shopping Plaza
+      // (which IS a stop on Today's visited route!)
+      final foundItem = store.addReport(
+        type: ReportType.found,
+        title: 'Silver frame sunglasses in pouch',
+        category: ItemCategory.accessories,
+        color: findNamedColor('Silver'),
+        brand: 'Gentle Monster',
+        description: 'Found at Hubin Plaza 1F seating.',
+        photos: const [],
+        buildingId: 'hubin-plaza',
+        locationNote: 'Hubin Shopping Plaza 1F',
+        occurredAt: now.subtract(const Duration(minutes: 30)),
+        verificationQuestion: 'What color is the cloth inside?',
+        lat: 30.3086,
+        lng: 120.0856,
+      );
+
+      final alerts = store.alertsForReport(lostItem.id);
+      expect(alerts, isNotEmpty);
+      expect(alerts.first.foundReportId, equals(foundItem.id));
+      expect(alerts.first.reason, contains('Along your route'));
+    });
+
+    testWidgets('Map & Routes screen renders day selector, visited timeline, and route suggestions cleanly on mobile', (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final store = ReFindStore(storage: LocalStorageService.memory());
+      await tester.pumpWidget(ReFindApp(store: store));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Map'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Map & Routes'), findsOneWidget);
+      expect(find.text('Today'), findsOneWidget);
+      expect(find.text('Yesterday'), findsOneWidget);
+      expect(find.text('Found along your route'), findsOneWidget);
+      expect(find.textContaining('Visited places · Today'), findsOneWidget);
+      expect(find.text('West Lake Metro Station'), findsWidgets);
+
+      // Switch to Yesterday's route and verify timeline updates cleanly
+      await tester.tap(find.text('Yesterday'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Visited places · Yesterday'), findsOneWidget);
+      expect(find.text('Wenyi Rd Coffee & Co-work'), findsWidgets);
+    });
+  });
 }
+
+

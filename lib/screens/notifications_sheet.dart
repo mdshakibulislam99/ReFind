@@ -77,14 +77,19 @@ class _NotificationsBody extends StatelessWidget {
                       children: [
                         Text(
                           'Activity & Alerts',
-                          style: ReFindTypography.display(context, size: 21),
+                          style: ReFindTypography.display(
+                            context,
+                            size: 24,
+                            weight: FontWeight.w700,
+                            letterSpacing: -0.6,
+                          ),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 3),
                         Text(
                           'Auto-matches for your lost items and active handover claims.',
                           style: ReFindTypography.body(
                             context,
-                            size: 12.5,
+                            size: 13.5,
                             color: p.muted,
                           ),
                         ),

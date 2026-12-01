@@ -4,6 +4,7 @@ import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
+import '../widgets/auth_sheet.dart';
 import '../widgets/handover_pass_sheet.dart';
 import '../widgets/item_media.dart';
 import '../widgets/report_modal.dart';
@@ -40,6 +41,47 @@ class _MyCasesViewState extends State<MyCasesView> {
     _nameCtrl = TextEditingController(text: u.name);
     _idCtrl = TextEditingController(text: u.studentId);
     _emailCtrl = TextEditingController(text: u.email);
+  }
+
+  @override
+  void didUpdateWidget(covariant MyCasesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_editingProfile) {
+      _syncControllersFromUser();
+    }
+  }
+
+  void _syncControllersFromUser() {
+    final u = widget.store.user;
+    if (_nameCtrl.text != u.name) _nameCtrl.text = u.name;
+    if (_idCtrl.text != u.studentId) _idCtrl.text = u.studentId;
+    if (_emailCtrl.text != u.email) _emailCtrl.text = u.email;
+  }
+
+  Future<void> _openAuthSheet({required bool initialSignUp}) async {
+    final user = await showAuthSheet(
+      context,
+      store: widget.store,
+      initialSignUp: initialSignUp,
+    );
+    if (user != null && mounted) {
+      _syncControllersFromUser();
+      setState(() {
+        _profileError = null;
+        _editingProfile = false;
+      });
+      _showToast('Signed in as ${user.name}.');
+    }
+  }
+
+  void _signOut() {
+    widget.store.signOut();
+    _syncControllersFromUser();
+    setState(() {
+      _profileError = null;
+      _editingProfile = false;
+    });
+    _showToast('Signed out.');
   }
 
   @override
@@ -259,19 +301,26 @@ class _MyCasesViewState extends State<MyCasesView> {
                   Row(
                     children: [
                       Container(
-                        width: 48,
-                        height: 48,
+                        width: 50,
+                        height: 50,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: p.brand.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(14),
+                          gradient: p.brandGradient,
+                          borderRadius: BorderRadius.circular(15),
+                          boxShadow: [
+                            BoxShadow(
+                              color: p.brand.withValues(alpha: 0.25),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
                         child: Text(
                           _initials(u.name),
                           style: ReFindTypography.display(
                             context,
-                            size: 18,
-                            color: p.brand,
+                            size: 19,
+                            color: Colors.white,
                           ),
                         ),
                       ),
@@ -291,7 +340,9 @@ class _MyCasesViewState extends State<MyCasesView> {
                               ),
                             ),
                             Text(
-                              '${u.studentId} · ${u.isGuest ? 'Guest' : 'Verified student'}',
+                              u.isGuest
+                                  ? 'Guest · Not signed in'
+                                  : '${u.email} · ${u.studentId}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: ReFindTypography.body(
@@ -309,6 +360,59 @@ class _MyCasesViewState extends State<MyCasesView> {
                           _editingProfile = !_editingProfile;
                         }),
                         child: Text(_editingProfile ? 'Close' : 'Edit'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: FilledButton(
+                            onPressed: () =>
+                                _openAuthSheet(initialSignUp: true),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: p.primaryButtonBg,
+                              foregroundColor: p.primaryButtonFg,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            child: const Text(
+                              'Create account',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: OutlinedButton(
+                            onPressed: widget.store.isSignedIn
+                                ? _signOut
+                                : () => _openAuthSheet(initialSignUp: false),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.ink,
+                              side: BorderSide(color: p.borderStrong),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            child: Text(
+                              widget.store.isSignedIn ? 'Sign out' : 'Sign in',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -460,7 +564,7 @@ class _MyCasesViewState extends State<MyCasesView> {
                   Expanded(
                     child: Text(
                       'Auto-match alerts (${autoAlerts.length})',
-                      style: ReFindTypography.display(context, size: 18),
+                      style: ReFindTypography.sectionTitle(context),
                     ),
                   ),
                   Text(
@@ -572,7 +676,7 @@ class _MyCasesViewState extends State<MyCasesView> {
             if (savedReports.isNotEmpty) ...[
               Text(
                 'Saved watchlist (${savedReports.length})',
-                style: ReFindTypography.display(context, size: 18),
+                style: ReFindTypography.sectionTitle(context),
               ),
               const SizedBox(height: 8),
               Container(
@@ -664,7 +768,7 @@ class _MyCasesViewState extends State<MyCasesView> {
                 Expanded(
                   child: Text(
                     'My reports (${myReports.length})',
-                    style: ReFindTypography.display(context, size: 18),
+                    style: ReFindTypography.sectionTitle(context),
                   ),
                 ),
                 TextButton.icon(
@@ -714,7 +818,7 @@ class _MyCasesViewState extends State<MyCasesView> {
 
             Text(
               'Handover messages',
-              style: ReFindTypography.display(context, size: 18),
+              style: ReFindTypography.sectionTitle(context),
             ),
             const SizedBox(height: 10),
 
@@ -838,14 +942,14 @@ class _MyCasesViewState extends State<MyCasesView> {
           children: [
             Text(
               'My Cases',
-              style: ReFindTypography.display(context, size: 24),
+              style: ReFindTypography.pageTitle(context),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               'Track your reports, handovers, and account settings.',
-              style: ReFindTypography.body(context, size: 13.5, color: p.muted),
+              style: ReFindTypography.body(context, size: 14.5, color: p.muted),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 18),
             if (isWide)
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1005,10 +1109,9 @@ class _CaseStatusCard extends StatelessWidget {
                               report.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: ReFindTypography.display(
+                              style: ReFindTypography.cardTitle(
                                 context,
-                                size: 16,
-                                weight: FontWeight.w600,
+                                size: 17.5,
                               ),
                             ),
                             Text(

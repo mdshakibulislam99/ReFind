@@ -80,15 +80,20 @@ class _HandoverPassContent extends StatelessWidget {
                         children: [
                           Text(
                             'Handover Pass',
-                            style: ReFindTypography.display(context, size: 22),
+                            style: ReFindTypography.display(
+                              context,
+                              size: 25,
+                              weight: FontWeight.w700,
+                              letterSpacing: -0.65,
+                            ),
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
                             '$statusLabel · ${report.caseCode}',
                             style: ReFindTypography.body(
                               context,
-                              size: 12.5,
-                              weight: FontWeight.w600,
+                              size: 13.5,
+                              weight: FontWeight.w700,
                               color: statusColor,
                             ),
                           ),

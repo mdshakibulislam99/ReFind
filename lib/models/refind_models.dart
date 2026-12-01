@@ -407,6 +407,85 @@ class ItemReport {
   }
 }
 
+class VisitedRouteStop {
+  final String id;
+  final String label;
+  final String area;
+  final double lat;
+  final double lng;
+  final DateTime visitedAt;
+  final String source; // 'gps' | 'search' | 'map' | 'report'
+
+  const VisitedRouteStop({
+    required this.id,
+    required this.label,
+    this.area = '',
+    required this.lat,
+    required this.lng,
+    required this.visitedAt,
+    this.source = 'map',
+  });
+
+  VisitedRouteStop copyWith({
+    String? label,
+    String? area,
+    double? lat,
+    double? lng,
+    DateTime? visitedAt,
+    String? source,
+  }) {
+    return VisitedRouteStop(
+      id: id,
+      label: label ?? this.label,
+      area: area ?? this.area,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
+      visitedAt: visitedAt ?? this.visitedAt,
+      source: source ?? this.source,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'label': label,
+        'area': area,
+        'lat': lat,
+        'lng': lng,
+        'visitedAt': visitedAt.toIso8601String(),
+        'source': source,
+      };
+
+  factory VisitedRouteStop.fromJson(Map<String, dynamic> json) {
+    return VisitedRouteStop(
+      id: (json['id'] as String?) ??
+          'stop-${DateTime.now().microsecondsSinceEpoch}',
+      label: (json['label'] as String?) ?? 'Visited place',
+      area: (json['area'] as String?) ?? '',
+      lat: (json['lat'] as num?)?.toDouble() ?? 30.3042,
+      lng: (json['lng'] as num?)?.toDouble() ?? 120.0865,
+      visitedAt: DateTime.tryParse((json['visitedAt'] as String?) ?? '') ??
+          DateTime.now(),
+      source: (json['source'] as String?) ?? 'map',
+    );
+  }
+}
+
+class RouteFoundSuggestion {
+  final ItemReport report;
+  final int distanceMeters;
+  final String nearestStopLabel;
+  final DateTime? nearestStopTime;
+  final int matchConfidence;
+
+  const RouteFoundSuggestion({
+    required this.report,
+    required this.distanceMeters,
+    required this.nearestStopLabel,
+    this.nearestStopTime,
+    required this.matchConfidence,
+  });
+}
+
 class MatchScoreBreakdown {
   final int? visualScore;
   final int contextScore;
@@ -416,6 +495,8 @@ class MatchScoreBreakdown {
   final int proximityPoints;
   final int timePoints;
   final int distanceMeters;
+  final int? routeDistanceMeters;
+  final String? matchedRouteStopLabel;
   final double timeDeltaHours;
   final String visualReasoning;
   final String contextSummary;
@@ -438,6 +519,8 @@ class MatchScoreBreakdown {
     required this.proximityPoints,
     required this.timePoints,
     required this.distanceMeters,
+    this.routeDistanceMeters,
+    this.matchedRouteStopLabel,
     required this.timeDeltaHours,
     required this.visualReasoning,
     required this.contextSummary,
@@ -452,6 +535,9 @@ class MatchScoreBreakdown {
     this.candidatePalette = const [],
   });
 
+  bool get matchedAlongRoute =>
+      routeDistanceMeters != null && routeDistanceMeters! <= 450;
+
   MatchScoreBreakdown withRanks({required int baseline, required int combined}) {
     return MatchScoreBreakdown(
       visualScore: visualScore,
@@ -462,6 +548,8 @@ class MatchScoreBreakdown {
       proximityPoints: proximityPoints,
       timePoints: timePoints,
       distanceMeters: distanceMeters,
+      routeDistanceMeters: routeDistanceMeters,
+      matchedRouteStopLabel: matchedRouteStopLabel,
       timeDeltaHours: timeDeltaHours,
       visualReasoning: visualReasoning,
       contextSummary: contextSummary,
@@ -648,3 +736,58 @@ class UserProfile {
     );
   }
 }
+
+class AccountRecord {
+  final String id;
+  final String name;
+  final String email;
+  final String studentId;
+  final String saltBase64;
+  final String passwordHashBase64;
+  final DateTime createdAt;
+
+  const AccountRecord({
+    required this.id,
+    required this.name,
+    required this.email,
+    required this.studentId,
+    required this.saltBase64,
+    required this.passwordHashBase64,
+    required this.createdAt,
+  });
+
+  UserProfile toUserProfile({bool matchAlerts = true}) {
+    return UserProfile(
+      name: name,
+      studentId: studentId,
+      email: email,
+      isGuest: false,
+      matchAlerts: matchAlerts,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'email': email,
+        'studentId': studentId,
+        'saltBase64': saltBase64,
+        'passwordHashBase64': passwordHashBase64,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory AccountRecord.fromJson(Map<String, dynamic> json) {
+    return AccountRecord(
+      id: (json['id'] as String?) ??
+          'acc-${DateTime.now().millisecondsSinceEpoch}',
+      name: (json['name'] as String?) ?? 'Campus Member',
+      email: (json['email'] as String?) ?? '',
+      studentId: (json['studentId'] as String?) ?? 'RF-0001',
+      saltBase64: (json['saltBase64'] as String?) ?? '',
+      passwordHashBase64: (json['passwordHashBase64'] as String?) ?? '',
+      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+

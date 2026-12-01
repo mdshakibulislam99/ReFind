@@ -290,7 +290,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
     final p = context.palette;
     final titles = _isEditing
         ? ['Edit item details', 'Edit location', 'Edit ownership check']
-        : ['Item details', 'Campus location', 'Ownership check'];
+        : ['Item details', 'Location & route', 'Ownership check'];
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -726,7 +726,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
             initialZoom: 16.0,
             style: _pickerMapStyle,
             enableSearch: true,
-            searchHint: 'Search campus or China address…',
+            searchHint: 'Search any place, street, or landmark…',
             onToggleStyle: (next) => setState(() => _pickerMapStyle = next),
             onPlaceSelected: _handleSearchSelect,
             onTap: _pickPoint,
@@ -808,6 +808,45 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
             );
           }).toList(),
         ),
+        if (_type == ReportType.lost) ...[
+          const SizedBox(height: 14),
+          Builder(
+            builder: (context) {
+              final targetDate = _preservedOccurredAt ??
+                  DateTime.now().subtract(Duration(hours: _hoursAgo));
+              final dayStops = widget.store.stopsForDay(targetDate);
+              final dayName = formatDayLabel(targetDate);
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.brand.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(color: p.brand.withValues(alpha: 0.2)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.route_rounded, size: 17, color: p.brand),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        dayStops.isNotEmpty
+                            ? '$dayName\'s visited route (${dayStops.length} stops: ${dayStops.take(3).map((s) => s.label).join(' → ')}) will automatically match nearby found items along your path.'
+                            : 'Log places you visited on the Map & Routes tab so ReFind can match found items anywhere along your $dayName path.',
+                        style: ReFindTypography.body(
+                          context,
+                          size: 12,
+                          color: p.ink,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ],
     );
   }
@@ -875,7 +914,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Your email and student ID stay private. Handovers are guided to staffed campus desks like ${getCampusZone(_buildingId).safeHandoverDesk ?? 'Central Library Desk'}.',
+                  'Your email and ID stay private. Handovers are guided to staffed public desks like ${getCampusZone(_buildingId).safeHandoverDesk ?? 'nearby info desks'}.',
                   style: ReFindTypography.body(
                     context,
                     size: 12.5,

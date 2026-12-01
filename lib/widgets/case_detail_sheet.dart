@@ -461,14 +461,20 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                       const SizedBox(height: 16),
                       Text(
                         report.title,
-                        style: ReFindTypography.display(context, size: 22),
+                        style: ReFindTypography.display(
+                          context,
+                          size: 25,
+                          weight: FontWeight.w700,
+                          height: 1.14,
+                          letterSpacing: -0.6,
+                        ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                       Text(
                         report.description,
                         style: ReFindTypography.body(
                           context,
-                          size: 14,
+                          size: 14.5,
                           color: p.muted,
                         ),
                       ),
@@ -886,7 +892,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                       else ...[
                         Text(
                           'Safe handover chat',
-                          style: ReFindTypography.display(context, size: 17),
+                          style: ReFindTypography.sectionTitle(context),
                         ),
                         const SizedBox(height: 4),
                         Text(

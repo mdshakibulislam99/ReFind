@@ -112,7 +112,10 @@ class _DiscoverViewState extends State<DiscoverView> {
 
     for (final lost in pool) {
       final ranked = MatchEngine.rankCandidates(
-        query: MatchQuerySpec.fromReport(lost),
+        query: MatchQuerySpec.fromReport(
+          lost,
+          visitedRoute: widget.store.stopsForDay(lost.occurredAt),
+        ),
         allReports: widget.store.reports,
         combinedMode: true,
       );
@@ -156,7 +159,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Filter by campus building',
+                  'Filter by area',
                   style: ReFindTypography.display(context, size: 19),
                 ),
                 const SizedBox(height: 12),
@@ -165,8 +168,8 @@ class _DiscoverViewState extends State<DiscoverView> {
                     shrinkWrap: true,
                     children: [
                       _BuildingOptionRow(
-                        name: 'All campus buildings',
-                        subtitle: 'Show listings across the entire campus',
+                        name: 'All areas',
+                        subtitle: 'Show listings across city & campus',
                         selected: _buildingFilter == null,
                         onTap: () => Navigator.of(context).pop('__all__'),
                       ),
@@ -232,7 +235,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Clean Mobile Search Bar + Building Filter Trigger
+            // 1. Clean Single-Row Search Bar + Building Filter Button
             Row(
               children: [
                 Expanded(
@@ -240,22 +243,21 @@ class _DiscoverViewState extends State<DiscoverView> {
                     height: 46,
                     decoration: BoxDecoration(
                       color: p.surface,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(13),
                       border: Border.all(color: p.border),
-                      boxShadow: p.cardShadow,
                     ),
                     child: Row(
                       children: [
                         const SizedBox(width: 12),
-                        Icon(Icons.search_rounded, size: 20, color: p.muted),
-                        const SizedBox(width: 10),
+                        Icon(Icons.search_rounded, size: 19, color: p.muted),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: TextField(
                             controller: _searchCtrl,
                             onChanged: (_) => setState(() {}),
-                            style: ReFindTypography.body(context, size: 14.5),
+                            style: ReFindTypography.body(context, size: 14),
                             decoration: InputDecoration(
-                              hintText: 'Search lost or found items…',
+                              hintText: 'Search lost or found items...',
                               hintStyle: ReFindTypography.body(
                                 context,
                                 size: 14,
@@ -291,32 +293,31 @@ class _DiscoverViewState extends State<DiscoverView> {
                             icon: Icon(
                               Icons.photo_camera_outlined,
                               size: 19,
-                              color: p.brand,
+                              color: p.muted,
                             ),
                           ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 InkWell(
                   onTap: _openBuildingFilterSheet,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(13),
                   child: Container(
                     height: 46,
                     width: 46,
                     decoration: BoxDecoration(
-                      color: _buildingFilter != null ? p.brand : p.surface,
-                      borderRadius: BorderRadius.circular(14),
+                      color: _buildingFilter != null ? p.ink : p.surface,
+                      borderRadius: BorderRadius.circular(13),
                       border: Border.all(
-                        color: _buildingFilter != null ? p.brand : p.border,
+                        color: _buildingFilter != null ? p.ink : p.border,
                       ),
-                      boxShadow: p.cardShadow,
                     ),
                     child: Icon(
                       Icons.tune_rounded,
-                      size: 20,
-                      color: _buildingFilter != null ? Colors.white : p.ink,
+                      size: 19,
+                      color: _buildingFilter != null ? p.canvas : p.ink,
                     ),
                   ),
                 ),
@@ -325,105 +326,46 @@ class _DiscoverViewState extends State<DiscoverView> {
 
             const SizedBox(height: 10),
 
-            // 2-Tile Quick Mobile Action Row (Adapts on ultra-narrow screens)
-            if (w >= 300)
-              Row(
-                children: [
-                  Expanded(
-                    child: _QuickActionTile(
-                      icon: Icons.search_off_rounded,
-                      iconColor: p.lost,
-                      title: 'I lost something',
-                      subtitle: 'Post & find matches',
-                      onTap: () => widget.onOpenReportModal(ReportType.lost),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _QuickActionTile(
-                      icon: Icons.volunteer_activism_outlined,
-                      iconColor: p.found,
-                      title: 'I found an item',
-                      subtitle: 'Return safely on campus',
-                      onTap: () => widget.onOpenReportModal(ReportType.found),
-                    ),
-                  ),
-                ],
-              )
-            else
-              Column(
-                children: [
-                  _QuickActionTile(
-                    icon: Icons.search_off_rounded,
-                    iconColor: p.lost,
-                    title: 'I lost something',
-                    subtitle: 'Post & find matches',
+            // 2. Clean, Full-Label Quick Actions (Zero Truncation, Zero Pastel Boxes)
+            Row(
+              children: [
+                Expanded(
+                  child: _CleanActionButton(
+                    icon: Icons.add_circle_outline_rounded,
+                    accent: p.lost,
+                    label: w < 290 ? 'Lost' : 'Report lost',
                     onTap: () => widget.onOpenReportModal(ReportType.lost),
                   ),
-                  const SizedBox(height: 8),
-                  _QuickActionTile(
-                    icon: Icons.volunteer_activism_outlined,
-                    iconColor: p.found,
-                    title: 'I found an item',
-                    subtitle: 'Return safely on campus',
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _CleanActionButton(
+                    icon: Icons.check_circle_outline_rounded,
+                    accent: p.found,
+                    label: w < 290 ? 'Found' : 'Report found',
                     onTap: () => widget.onOpenReportModal(ReportType.found),
                   ),
-                ],
-              ),
-
-            const SizedBox(height: 8),
-
-            // Secondary Quick Entry Strip: Instant Photo Search & Safe Campus Desks
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _QuickUtilityLink(
-                    icon: Icons.photo_camera_outlined,
-                    label: 'Photo search',
-                    accent: p.brand,
-                    onTap: () => widget.store.setActiveTab(NavTab.match),
-                  ),
-                  if (widget.onOpenDesks != null) ...[
-                    const SizedBox(width: 8),
-                    _QuickUtilityLink(
-                      icon: Icons.verified_user_outlined,
-                      label: 'Safe desks',
-                      accent: p.found,
-                      onTap: widget.onOpenDesks!,
-                    ),
-                  ],
-                  if (widget.store.savedReports.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    _QuickUtilityLink(
-                      icon: Icons.bookmark_rounded,
-                      label: 'Saved (${widget.store.savedReports.length})',
-                      accent: p.ink,
-                      onTap: () => widget.store.setActiveTab(NavTab.cases),
-                    ),
-                  ],
-                ],
-              ),
+                ),
+              ],
             ),
 
-            // Subtle High-Confidence Match Suggestion Card (Clean, Light/Dark unified)
+            // 3. Calm, Readable Top-Match Strip (No Loud Gradient Box, No Cut-Off Title)
             if (topMatch != null) ...[
               const SizedBox(height: 10),
               InkWell(
                 onTap: () => widget.store.jumpToMatch(topMatch.source),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(14),
                 child: Container(
-                  padding: const EdgeInsets.all(11),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: p.surface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: p.brand.withValues(alpha: 0.28)),
-                    boxShadow: p.cardShadow,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: p.border),
                   ),
                   child: Row(
                     children: [
                       SizedBox(
-                        width: 52,
+                        width: 44,
                         child: ItemMedia(
                           photo: topMatch.topMatch.report.photos.isNotEmpty
                               ? topMatch.topMatch.report.photos.first
@@ -432,43 +374,45 @@ class _DiscoverViewState extends State<DiscoverView> {
                           colorValue: topMatch.topMatch.report.colorValue,
                           colorName: topMatch.topMatch.report.colorName,
                           aspectRatio: 1,
-                          borderRadius: BorderRadius.circular(11),
+                          borderRadius: BorderRadius.circular(9),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 11),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${topMatch.topMatch.breakdown.combinedScore}% match for ${topMatch.source.title}',
+                              '${topMatch.topMatch.breakdown.combinedScore}% match · ${formatReportPlaceLabel(topMatch.topMatch.report, short: true)} · ${topMatch.topMatch.breakdown.matchedAlongRoute ? '${topMatch.topMatch.breakdown.routeDistanceMeters}m from route' : '${topMatch.topMatch.breakdown.distanceMeters}m'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 11.5,
+                                weight: FontWeight.w700,
+                                color: p.brand,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              topMatch.topMatch.report.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: ReFindTypography.body(
                                 context,
                                 size: 13.5,
                                 weight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${getCampusZone(topMatch.topMatch.report.buildingId).name} · ${topMatch.topMatch.breakdown.distanceMeters}m away',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: ReFindTypography.body(
-                                context,
-                                size: 12,
-                                color: p.muted,
+                                color: p.ink,
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                       Icon(
                         Icons.chevron_right_rounded,
                         size: 20,
-                        color: p.brand,
+                        color: p.muted,
                       ),
                     ],
                   ),
@@ -476,51 +420,58 @@ class _DiscoverViewState extends State<DiscoverView> {
               ),
             ],
 
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
 
-            // Horizontally Scrollable Status Filter Tabs (Guaranteed Zero Overflow)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _FilterTab(
-                    label: 'All',
-                    count: reports.length,
-                    active: _statusFilter == _StatusFilter.all,
-                    onTap: () =>
-                        setState(() => _statusFilter = _StatusFilter.all),
-                  ),
-                  const SizedBox(width: 8),
-                  _FilterTab(
-                    label: 'Lost',
-                    count: openLostCount,
-                    active: _statusFilter == _StatusFilter.lost,
-                    onTap: () =>
-                        setState(() => _statusFilter = _StatusFilter.lost),
-                  ),
-                  const SizedBox(width: 8),
-                  _FilterTab(
-                    label: 'Found',
-                    count: openFoundCount,
-                    active: _statusFilter == _StatusFilter.found,
-                    onTap: () =>
-                        setState(() => _statusFilter = _StatusFilter.found),
-                  ),
-                  const SizedBox(width: 8),
-                  _FilterTab(
-                    label: 'Reunited',
-                    count: reunitedCount,
-                    active: _statusFilter == _StatusFilter.reunited,
-                    onTap: () =>
-                        setState(() => _statusFilter = _StatusFilter.reunited),
-                  ),
-                ],
+            // 4. Clean Underline Status Tabs (Zero Pill Clutter)
+            Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: p.border)),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _FilterTab(
+                      label: 'All',
+                      count: reports.length,
+                      active: _statusFilter == _StatusFilter.all,
+                      onTap: () =>
+                          setState(() => _statusFilter = _StatusFilter.all),
+                    ),
+                    const SizedBox(width: 18),
+                    _FilterTab(
+                      label: 'Lost',
+                      count: openLostCount,
+                      active: _statusFilter == _StatusFilter.lost,
+                      onTap: () =>
+                          setState(() => _statusFilter = _StatusFilter.lost),
+                    ),
+                    const SizedBox(width: 18),
+                    _FilterTab(
+                      label: 'Found',
+                      count: openFoundCount,
+                      active: _statusFilter == _StatusFilter.found,
+                      onTap: () =>
+                          setState(() => _statusFilter = _StatusFilter.found),
+                    ),
+                    const SizedBox(width: 18),
+                    _FilterTab(
+                      label: 'Reunited',
+                      count: reunitedCount,
+                      active: _statusFilter == _StatusFilter.reunited,
+                      onTap: () => setState(
+                        () => _statusFilter = _StatusFilter.reunited,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
 
             const SizedBox(height: 8),
 
-            // Horizontally Scrollable Category Strip
+            // 5. Quiet Unboxed Category Bar
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -532,7 +483,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                   ),
                   ...ItemCategory.values.map(
                     (cat) => Padding(
-                      padding: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.only(left: 4),
                       child: _CategoryTab(
                         label: cat.label,
                         active: _categoryFilter == cat,
@@ -546,45 +497,78 @@ class _DiscoverViewState extends State<DiscoverView> {
 
             const SizedBox(height: 12),
 
-            // Clean Feed Header Row (Overflow-safe with Expanded)
+            // 6. Clean Feed Utility Row (Count · Safe desks · Sort)
             Row(
               children: [
                 Expanded(
                   child: Text(
                     _buildingFilter != null
-                        ? '${getCampusZone(_buildingFilter!).shortName} · ${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}'
-                        : '${filtered.length} campus ${filtered.length == 1 ? 'item' : 'items'}',
+                        ? '${getCampusZone(_buildingFilter!).shortName} · ${filtered.length}'
+                        : '${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: ReFindTypography.body(
+                    style: ReFindTypography.display(
                       context,
-                      size: 13,
-                      weight: FontWeight.w600,
-                      color: p.muted,
+                      size: 16,
+                      weight: FontWeight.w700,
+                      color: p.ink,
                     ),
                   ),
                 ),
+                if (widget.onOpenDesks != null) ...[
+                  InkWell(
+                    onTap: widget.onOpenDesks!,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: w < 285 ? 5 : 8,
+                        vertical: 5,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.verified_user_outlined,
+                            size: 14,
+                            color: p.found,
+                          ),
+                          if (w >= 285) ...[
+                            const SizedBox(width: 4),
+                            Text(
+                              'Safe desks',
+                              style: ReFindTypography.body(
+                                context,
+                                size: 12.5,
+                                weight: FontWeight.w600,
+                                color: p.muted,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 if (hasFilters)
                   InkWell(
                     onTap: _clearFilters,
                     borderRadius: BorderRadius.circular(8),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
+                        horizontal: 7,
+                        vertical: 5,
                       ),
                       child: Text(
                         'Reset',
                         style: ReFindTypography.body(
                           context,
-                          size: 13,
+                          size: 12.5,
                           weight: FontWeight.w600,
                           color: p.brand,
                         ),
                       ),
                     ),
                   ),
-                const SizedBox(width: 4),
                 PopupMenuButton<_SortOrder>(
                   tooltip: 'Sort listings',
                   color: p.surface,
@@ -607,29 +591,28 @@ class _DiscoverViewState extends State<DiscoverView> {
                         ),
                       )
                       .toList(),
-                  child: Container(
+                  child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
+                      horizontal: 6,
                       vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.surface,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: p.border),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.sort_rounded, size: 14, color: p.muted),
-                        const SizedBox(width: 4),
                         Text(
                           _sortOrder.label,
                           style: ReFindTypography.body(
                             context,
-                            size: 12,
+                            size: 12.5,
                             weight: FontWeight.w600,
                             color: p.ink,
                           ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: p.muted,
                         ),
                       ],
                     ),
@@ -638,7 +621,7 @@ class _DiscoverViewState extends State<DiscoverView> {
               ],
             ),
 
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
 
             if (filtered.isEmpty)
               Container(
@@ -647,12 +630,12 @@ class _DiscoverViewState extends State<DiscoverView> {
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
                 decoration: BoxDecoration(
                   color: p.surface,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: p.border),
                 ),
                 child: Column(
                   children: [
-                    Icon(Icons.search_off_rounded, size: 32, color: p.muted),
+                    Icon(Icons.search_off_rounded, size: 30, color: p.muted),
                     const SizedBox(height: 12),
                     Text(
                       'No matching items',
@@ -675,7 +658,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                         backgroundColor: p.primaryButtonBg,
                         foregroundColor: p.primaryButtonFg,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(11),
                         ),
                       ),
                       child: const Text('Clear filters'),
@@ -708,110 +691,16 @@ class _DiscoverViewState extends State<DiscoverView> {
   }
 }
 
-class _QuickActionTile extends StatelessWidget {
+class _CleanActionButton extends StatelessWidget {
   final IconData icon;
-  final Color iconColor;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _QuickActionTile({
-    required this.icon,
-    required this.iconColor,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-        decoration: BoxDecoration(
-          color: p.surface,
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: p.border),
-          boxShadow: p.cardShadow,
-        ),
-        child: LayoutBuilder(
-          builder: (context, tileBox) {
-            final compact = tileBox.maxWidth < 115;
-            final iconBadge = Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: iconColor.withValues(alpha: 0.11),
-                borderRadius: BorderRadius.circular(11),
-              ),
-              child: Icon(icon, size: 18, color: iconColor),
-            );
-            final textBlock = Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: ReFindTypography.body(
-                    context,
-                    size: 13.5,
-                    weight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: ReFindTypography.body(
-                    context,
-                    size: 11.5,
-                    color: p.muted,
-                  ),
-                ),
-              ],
-            );
-
-            if (compact) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  iconBadge,
-                  const SizedBox(height: 8),
-                  textBlock,
-                ],
-              );
-            }
-
-            return Row(
-              children: [
-                iconBadge,
-                const SizedBox(width: 10),
-                Expanded(child: textBlock),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickUtilityLink extends StatelessWidget {
-  final IconData icon;
-  final String label;
   final Color accent;
+  final String label;
   final VoidCallback onTap;
 
-  const _QuickUtilityLink({
+  const _CleanActionButton({
     required this.icon,
-    required this.label,
     required this.accent,
+    required this.label,
     required this.onTap,
   });
 
@@ -822,24 +711,29 @@ class _QuickUtilityLink extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           color: p.surface,
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: p.border),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 15, color: accent),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: ReFindTypography.body(
-                context,
-                size: 12.5,
-                weight: FontWeight.w600,
-                color: p.ink,
+            Icon(icon, size: 17, color: accent),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: ReFindTypography.body(
+                  context,
+                  size: 13.5,
+                  weight: FontWeight.w600,
+                  color: p.ink,
+                ),
               ),
             ),
           ],
@@ -867,14 +761,16 @@ class _FilterTab extends StatelessWidget {
     final p = context.palette;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(2, 6, 2, 9),
         decoration: BoxDecoration(
-          color: active ? p.ink : p.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: active ? p.ink : p.border),
+          border: Border(
+            bottom: BorderSide(
+              color: active ? p.ink : Colors.transparent,
+              width: 2,
+            ),
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -883,18 +779,18 @@ class _FilterTab extends StatelessWidget {
               label,
               style: ReFindTypography.body(
                 context,
-                size: 13,
-                weight: FontWeight.w600,
-                color: active ? p.canvas : p.ink,
+                size: 13.5,
+                weight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? p.ink : p.muted,
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Text(
               '$count',
               style: ReFindTypography.mono(
                 context,
                 size: 11.5,
-                color: active ? p.canvas.withValues(alpha: 0.72) : p.muted,
+                color: active ? p.ink : p.muted.withValues(alpha: 0.8),
               ),
             ),
           ],
@@ -920,12 +816,12 @@ class _CategoryTab extends StatelessWidget {
     final p = context.palette;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(8),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: active ? p.brand.withValues(alpha: 0.12) : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
+          color: active ? p.subtle : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           label,
@@ -933,7 +829,7 @@ class _CategoryTab extends StatelessWidget {
             context,
             size: 12.5,
             weight: active ? FontWeight.w600 : FontWeight.w500,
-            color: active ? p.brand : p.muted,
+            color: active ? p.ink : p.muted,
           ),
         ),
       ),
@@ -959,7 +855,6 @@ class _MobileItemCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final zone = getCampusZone(report.buildingId);
     final isReunited = report.status == ReportStatus.reunited;
     final statusLabel = isReunited
         ? 'Reunited'
@@ -968,17 +863,18 @@ class _MobileItemCard extends StatelessWidget {
         ? p.reunited
         : (report.type == ReportType.lost ? p.lost : p.found);
 
-    return Material(
-      color: p.surface,
-      borderRadius: BorderRadius.circular(18),
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: p.border),
+        boxShadow: p.cardShadow,
+      ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: p.border),
-          ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -992,18 +888,18 @@ class _MobileItemCard extends StatelessWidget {
               ),
 
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Overflow-Proof Metadata Line
+                    // Unboxed Metadata Kicker
                     Row(
                       children: [
                         Text(
                           statusLabel,
                           style: ReFindTypography.body(
                             context,
-                            size: 12.5,
+                            size: 12,
                             weight: FontWeight.w700,
                             color: statusColor,
                           ),
@@ -1015,7 +911,7 @@ class _MobileItemCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
                               context,
-                              size: 12.5,
+                              size: 12,
                               color: p.muted,
                             ),
                           ),
@@ -1025,40 +921,35 @@ class _MobileItemCard extends StatelessWidget {
                           report.caseCode,
                           style: ReFindTypography.mono(
                             context,
-                            size: 11,
+                            size: 11.5,
                             color: p.muted,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
 
-                    // Clean Item Title
+                    // Crisp Title
                     Text(
                       report.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: ReFindTypography.display(
-                        context,
-                        size: 16.5,
-                        weight: FontWeight.w600,
-                        height: 1.24,
-                      ),
+                      style: ReFindTypography.cardTitle(context, size: 16.5),
                     ),
                     const SizedBox(height: 8),
 
-                    // Location + Match Trigger
+                    // Location + Subtle Actions
                     Row(
                       children: [
                         Icon(
                           Icons.place_outlined,
-                          size: 15,
+                          size: 14.5,
                           color: p.muted,
                         ),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
-                            zone.name,
+                            formatReportPlaceLabel(report),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
@@ -1094,7 +985,7 @@ class _MobileItemCard extends StatelessWidget {
                           onTap: onToggleSave,
                           borderRadius: BorderRadius.circular(8),
                           child: Padding(
-                            padding: const EdgeInsets.all(5),
+                            padding: const EdgeInsets.all(4),
                             child: Icon(
                               isSaved
                                   ? Icons.bookmark_rounded

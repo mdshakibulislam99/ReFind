@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../services/local_storage_service.dart';
+import '../services/password_hasher.dart';
 import '../services/visual_feature_engine.dart';
 
 enum NavTab { discover, match, map, cases }
@@ -26,6 +27,8 @@ class ReFindStore extends ChangeNotifier {
   final LocalStorageService _storage;
   final List<ItemReport> _reports = [];
   final List<AutoMatchAlert> _autoMatchAlerts = [];
+  final List<AccountRecord> _accounts = [];
+  final List<VisitedRouteStop> _visitedStops = [];
   final Set<String> _savedReportIds = <String>{};
   List<AutoMatchAlert> _lastCreatedAlerts = const [];
   int _nextCaseNumber = 2411;
@@ -43,10 +46,13 @@ class ReFindStore extends ChangeNotifier {
   }
 
   List<ItemReport> get reports => List.unmodifiable(_reports);
+  List<VisitedRouteStop> get visitedStops => List.unmodifiable(_visitedStops);
   List<AutoMatchAlert> get autoMatchAlerts =>
       List.unmodifiable(_autoMatchAlerts.where(_isAlertValid));
   List<AutoMatchAlert> get lastCreatedAlerts =>
       List.unmodifiable(_lastCreatedAlerts);
+  List<AccountRecord> get registeredAccounts => List.unmodifiable(_accounts);
+  bool get isSignedIn => !_user.isGuest;
   int get unreadAutoMatchCount =>
       autoMatchAlerts.where((a) => !a.isRead).length;
   int get totalNotificationCount => unreadAutoMatchCount + pendingClaimsCount;
@@ -60,6 +66,90 @@ class ReFindStore extends ChangeNotifier {
   String? get mapFocusZoneId => _mapFocusZoneId;
   bool get darkMode => _darkMode;
   UserProfile get user => _user;
+
+  /// Unique local calendar days that have visited stops (newest first),
+  /// always including Today so users can log stops for today immediately.
+  List<DateTime> get visitedDays {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final byKey = <String, DateTime>{formatDayKey(today): today};
+    for (final stop in _visitedStops) {
+      final local = stop.visitedAt.toLocal();
+      final day = DateTime(local.year, local.month, local.day);
+      byKey[formatDayKey(day)] = day;
+    }
+    final days = byKey.values.toList()..sort((a, b) => b.compareTo(a));
+    return days;
+  }
+
+  /// Chronological visited stops for a given calendar day (oldest to newest).
+  List<VisitedRouteStop> stopsForDay(DateTime day) {
+    final key = formatDayKey(day);
+    final matching = _visitedStops
+        .where((s) => formatDayKey(s.visitedAt) == key)
+        .toList()
+      ..sort((a, b) => a.visitedAt.compareTo(b.visitedAt));
+    return matching;
+  }
+
+  /// Open Found items located near the user's visited route on [day],
+  /// ranked by proximity to visited stops/segments and recency.
+  List<RouteFoundSuggestion> foundSuggestionsForDay(
+    DateTime day, {
+    int maxMeters = 450,
+  }) {
+    final stops = stopsForDay(day);
+    if (stops.isEmpty) return const [];
+    return foundSuggestionsForStops(stops, maxMeters: maxMeters);
+  }
+
+  List<RouteFoundSuggestion> foundSuggestionsForStops(
+    List<VisitedRouteStop> stops, {
+    int maxMeters = 450,
+  }) {
+    if (stops.isEmpty) return const [];
+    final suggestions = <RouteFoundSuggestion>[];
+    for (final r in _reports) {
+      if (r.type != ReportType.found ||
+          r.status != ReportStatus.open ||
+          r.flagged) {
+        continue;
+      }
+      final prox = computeRouteProximity(r.lat, r.lng, stops);
+      if (prox == null || prox.distanceMeters > maxMeters) continue;
+
+      final distScore = (1.0 - (prox.distanceMeters / (maxMeters + 50)))
+          .clamp(0.0, 1.0);
+      var timeBonus = 0.0;
+      if (prox.nearestStopTime != null) {
+        final deltaHours =
+            r.occurredAt.difference(prox.nearestStopTime!).inMinutes / 60.0;
+        if (deltaHours >= -2 && deltaHours <= 12) {
+          timeBonus = 0.18;
+        } else if (deltaHours > 12 && deltaHours <= 48) {
+          timeBonus = 0.10;
+        }
+      }
+      final confidence =
+          ((0.68 * distScore + 0.14 + timeBonus) * 100).round().clamp(45, 98);
+      suggestions.add(
+        RouteFoundSuggestion(
+          report: r,
+          distanceMeters: prox.distanceMeters,
+          nearestStopLabel: prox.nearestStopLabel,
+          nearestStopTime: prox.nearestStopTime,
+          matchConfidence: confidence,
+        ),
+      );
+    }
+
+    suggestions.sort((a, b) {
+      final byDist = a.distanceMeters.compareTo(b.distanceMeters);
+      if (byDist != 0) return byDist;
+      return b.matchConfidence.compareTo(a.matchConfidence);
+    });
+    return suggestions;
+  }
 
   bool _isAlertValid(AutoMatchAlert alert) {
     final lost = findById(alert.lostReportId);
@@ -130,6 +220,31 @@ class ReFindStore extends ChangeNotifier {
               ..clear()
               ..addAll(rawSaved.map((e) => e.toString()));
           }
+          final rawAccounts = decoded['accounts'];
+          if (rawAccounts is List) {
+            final parsedAccounts = rawAccounts
+                .whereType<Map<String, dynamic>>()
+                .map(AccountRecord.fromJson)
+                .where((a) => a.email.isNotEmpty)
+                .toList();
+            _accounts
+              ..clear()
+              ..addAll(parsedAccounts);
+          }
+          final rawStops = decoded['visitedStops'];
+          if (rawStops is List) {
+            final parsedStops = rawStops
+                .whereType<Map<String, dynamic>>()
+                .map(VisitedRouteStop.fromJson)
+                .toList();
+            _visitedStops
+              ..clear()
+              ..addAll(parsedStops);
+          } else {
+            _visitedStops
+              ..clear()
+              ..addAll(buildInitialVisitedRoutes());
+          }
           _nextCaseNumber =
               (decoded['nextCaseNumber'] as int?) ?? _nextCaseNumber;
           _darkMode = (decoded['darkMode'] as bool?) ?? false;
@@ -146,11 +261,18 @@ class ReFindStore extends ChangeNotifier {
     _reports
       ..clear()
       ..addAll(buildInitialReports());
+    _visitedStops
+      ..clear()
+      ..addAll(buildInitialVisitedRoutes());
     _autoMatchAlerts.clear();
+    _accounts.clear();
     _savedReportIds.clear();
   }
 
-  Map<String, dynamic> _serializePayload({bool includeBinaryPhotos = true}) {
+  Map<String, dynamic> _serializePayload({
+    bool includeBinaryPhotos = true,
+    bool includeCredentials = true,
+  }) {
     return <String, dynamic>{
       'version': _schemaVersion,
       'exportedAt': DateTime.now().toIso8601String(),
@@ -158,6 +280,9 @@ class ReFindStore extends ChangeNotifier {
       'darkMode': _darkMode,
       'user': _user.toJson(),
       'savedReportIds': _savedReportIds.toList(),
+      'visitedStops': _visitedStops.map((s) => s.toJson()).toList(),
+      if (includeCredentials)
+        'accounts': _accounts.map((a) => a.toJson()).toList(),
       'autoMatchAlerts': _autoMatchAlerts.map((a) => a.toJson()).toList(),
       'reports': _reports
           .map((r) => r.toJson(includeBinaryPhotos: includeBinaryPhotos))
@@ -167,12 +292,18 @@ class ReFindStore extends ChangeNotifier {
 
   void _persist() {
     try {
-      final fullPayload = jsonEncode(_serializePayload(includeBinaryPhotos: true));
+      final fullPayload = jsonEncode(
+        _serializePayload(includeBinaryPhotos: true, includeCredentials: true),
+      );
       final ok = _storage.write(_storageKey, fullPayload);
       if (!ok) {
         // Quota fallback: persist metadata & asset photos without raw uploaded blobs.
-        final compactPayload =
-            jsonEncode(_serializePayload(includeBinaryPhotos: false));
+        final compactPayload = jsonEncode(
+          _serializePayload(
+            includeBinaryPhotos: false,
+            includeCredentials: true,
+          ),
+        );
         _storage.write(_storageKey, compactPayload);
       }
     } catch (_) {
@@ -182,7 +313,122 @@ class ReFindStore extends ChangeNotifier {
 
   String exportStateJson() {
     const encoder = JsonEncoder.withIndent('  ');
-    return encoder.convert(_serializePayload(includeBinaryPhotos: false));
+    // Never include password hashes or salts in exported JSON backups.
+    return encoder.convert(
+      _serializePayload(includeBinaryPhotos: false, includeCredentials: false),
+    );
+  }
+
+  static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
+  ({bool ok, String? error, UserProfile? user}) registerAccount({
+    required String name,
+    required String email,
+    required String password,
+  }) {
+    final cleanName = name.trim();
+    final cleanEmail = email.trim().toLowerCase();
+
+    if (cleanName.length < 2 || cleanName.length > 60) {
+      return (
+        ok: false,
+        error: 'Please enter your name (2–60 characters).',
+        user: null,
+      );
+    }
+    if (!_emailPattern.hasMatch(cleanEmail)) {
+      return (
+        ok: false,
+        error: 'Please enter a valid email address.',
+        user: null,
+      );
+    }
+    if (password.length < 6 || password.length > 128) {
+      return (
+        ok: false,
+        error: 'Password must be between 6 and 128 characters.',
+        user: null,
+      );
+    }
+    final alreadyExists =
+        _accounts.any((a) => a.email.toLowerCase() == cleanEmail);
+    if (alreadyExists) {
+      return (
+        ok: false,
+        error: 'An account with this email already exists. Try signing in.',
+        user: null,
+      );
+    }
+
+    final hashed = PasswordHasher.hashPassword(password);
+    final memberNumber = 1000 + math.Random.secure().nextInt(9000);
+    final record = AccountRecord(
+      id: 'acc-${DateTime.now().microsecondsSinceEpoch}',
+      name: cleanName,
+      email: cleanEmail,
+      studentId: 'RF-$memberNumber',
+      saltBase64: hashed.saltBase64,
+      passwordHashBase64: hashed.hashBase64,
+      createdAt: DateTime.now(),
+    );
+
+    _accounts.add(record);
+    _user = record.toUserProfile(matchAlerts: true);
+    _persist();
+    notifyListeners();
+    return (ok: true, error: null, user: _user);
+  }
+
+  ({bool ok, String? error, UserProfile? user}) signInWithEmail({
+    required String email,
+    required String password,
+  }) {
+    final cleanEmail = email.trim().toLowerCase();
+    if (!_emailPattern.hasMatch(cleanEmail) || password.isEmpty) {
+      return (
+        ok: false,
+        error: 'Please enter your email and password.',
+        user: null,
+      );
+    }
+
+    AccountRecord? match;
+    for (final acc in _accounts) {
+      if (acc.email.toLowerCase() == cleanEmail) {
+        match = acc;
+        break;
+      }
+    }
+
+    if (match == null ||
+        !PasswordHasher.verifyPassword(
+          password: password,
+          saltBase64: match.saltBase64,
+          expectedHashBase64: match.passwordHashBase64,
+        )) {
+      return (
+        ok: false,
+        error: 'Incorrect email or password.',
+        user: null,
+      );
+    }
+
+    _user = match.toUserProfile(matchAlerts: true);
+    _persist();
+    notifyListeners();
+    return (ok: true, error: null, user: _user);
+  }
+
+  void signOut() {
+    _user = const UserProfile(
+      name: 'Campus Guest',
+      studentId: 'GUEST-01',
+      email: 'guest@campus.edu',
+      isGuest: true,
+      matchAlerts: false,
+    );
+    _persist();
+    notifyListeners();
   }
 
   void resetDemoData() {
@@ -190,7 +436,11 @@ class ReFindStore extends ChangeNotifier {
     _reports
       ..clear()
       ..addAll(buildInitialReports());
+    _visitedStops
+      ..clear()
+      ..addAll(buildInitialVisitedRoutes());
     _autoMatchAlerts.clear();
+    _accounts.clear();
     _savedReportIds.clear();
     _lastCreatedAlerts = const [];
     _nextCaseNumber = 2411;
@@ -200,6 +450,58 @@ class ReFindStore extends ChangeNotifier {
     _user = _defaultUser;
     _persist();
     notifyListeners();
+  }
+
+  VisitedRouteStop addVisitedStop({
+    required String label,
+    String area = '',
+    required double lat,
+    required double lng,
+    DateTime? visitedAt,
+    String source = 'map',
+  }) {
+    final cleanLabel =
+        label.trim().isEmpty ? '${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}' : label.trim();
+    final stop = VisitedRouteStop(
+      id: 'stop-${DateTime.now().microsecondsSinceEpoch}',
+      label: cleanLabel,
+      area: area.trim(),
+      lat: lat,
+      lng: lng,
+      visitedAt: visitedAt ?? DateTime.now(),
+      source: source,
+    );
+    _visitedStops.add(stop);
+    _persist();
+    notifyListeners();
+    return stop;
+  }
+
+  void updateVisitedStopLabel(String stopId, String label) {
+    final idx = _visitedStops.indexWhere((s) => s.id == stopId);
+    if (idx == -1 || label.trim().isEmpty) return;
+    _visitedStops[idx] = _visitedStops[idx].copyWith(label: label.trim());
+    _persist();
+    notifyListeners();
+  }
+
+  void removeVisitedStop(String stopId) {
+    final before = _visitedStops.length;
+    _visitedStops.removeWhere((s) => s.id == stopId);
+    if (_visitedStops.length != before) {
+      _persist();
+      notifyListeners();
+    }
+  }
+
+  void clearDayRoute(DateTime day) {
+    final key = formatDayKey(day);
+    final before = _visitedStops.length;
+    _visitedStops.removeWhere((s) => formatDayKey(s.visitedAt) == key);
+    if (_visitedStops.length != before) {
+      _persist();
+      notifyListeners();
+    }
   }
 
   void setActiveTab(NavTab tab) {
@@ -366,8 +668,9 @@ class ReFindStore extends ChangeNotifier {
   }
 
   /// Automatically matches newly added Found items against open Lost
-  /// applications (and newly added Lost applications against existing Found
-  /// items) so owners are alerted as soon as a matching product appears.
+  /// applications (including each Lost report's day visited route!) and newly
+  /// added Lost applications against existing Found items so owners are alerted
+  /// as soon as a matching product appears along their path.
   List<AutoMatchAlert> _runAutoMatchForReport(
     ItemReport report, {
     VisualSignature? querySignature,
@@ -375,41 +678,91 @@ class ReFindStore extends ChangeNotifier {
   }) {
     if (report.status != ReportStatus.open || report.flagged) return const [];
 
-    final ranked = MatchEngine.rankCandidates(
-      query: MatchQuerySpec.fromReport(report),
-      allReports: _reports,
-      combinedMode: true,
-      querySignature: querySignature,
-      candidateSignatures: candidateSignatures,
-    );
+    final pairs = <({
+      ItemReport lost,
+      ItemReport found,
+      MatchScoreBreakdown breakdown,
+    })>[];
+
+    if (report.type == ReportType.lost) {
+      final dayStops = stopsForDay(report.occurredAt);
+      final ranked = MatchEngine.rankCandidates(
+        query: MatchQuerySpec.fromReport(report, visitedRoute: dayStops),
+        allReports: _reports,
+        combinedMode: true,
+        querySignature: querySignature,
+        candidateSignatures: candidateSignatures,
+      );
+      for (final cand in ranked) {
+        pairs.add((lost: report, found: cand.report, breakdown: cand.breakdown));
+      }
+    } else {
+      // A newly added Found item: evaluate against every open Lost report
+      // using THAT lost report's visited route for that day.
+      final openLost = _reports.where(
+        (r) =>
+            r.id != report.id &&
+            r.type == ReportType.lost &&
+            r.status == ReportStatus.open &&
+            !r.flagged,
+      );
+      final foundSigs = <String, VisualSignature>{
+        if (querySignature != null) report.id: querySignature,
+        ...?candidateSignatures,
+      };
+      for (final lost in openLost) {
+        final dayStops = stopsForDay(lost.occurredAt);
+        final ranked = MatchEngine.rankCandidates(
+          query: MatchQuerySpec.fromReport(lost, visitedRoute: dayStops),
+          allReports: [report],
+          combinedMode: true,
+          querySignature: candidateSignatures?[lost.id],
+          candidateSignatures: foundSigs,
+        );
+        if (ranked.isNotEmpty) {
+          pairs.add(
+            (lost: lost, found: report, breakdown: ranked.first.breakdown),
+          );
+        }
+      }
+    }
 
     final createdAlerts = <AutoMatchAlert>[];
-    for (final cand in ranked) {
-      final score = cand.breakdown.combinedScore;
+    for (final pair in pairs) {
+      final score = pair.breakdown.combinedScore;
       if (score < autoMatchThreshold) continue;
 
-      final lost = report.type == ReportType.lost ? report : cand.report;
-      final found = report.type == ReportType.found ? report : cand.report;
+      final lost = pair.lost;
+      final found = pair.found;
 
-      // Only generate inbox alerts when at least one side belongs to an open
-      // Lost application (prioritizing user's own lost applications).
+      // Only generate inbox alerts when at least one side belongs to the user.
       if (!lost.isMine && !found.isMine) continue;
 
       final existingIdx = _autoMatchAlerts.indexWhere(
         (a) => a.lostReportId == lost.id && a.foundReportId == found.id,
       );
 
-      final zoneName = getCampusZone(found.buildingId).shortName;
-      final reason =
-          '${cand.breakdown.pixelMatched ? 'Pixel ${cand.breakdown.visualScore}%' : '${cand.breakdown.distanceMeters}m away'} · Found at $zoneName';
+      final placeName = formatReportPlaceLabel(found, short: true);
+      final bd = pair.breakdown;
+      final String reason;
+      if (bd.pixelMatched && bd.matchedAlongRoute) {
+        reason =
+            'Pixel ${bd.visualScore}% · ${bd.routeDistanceMeters}m from your route ($placeName)';
+      } else if (bd.matchedAlongRoute) {
+        reason =
+            'Along your route (${bd.routeDistanceMeters}m near ${bd.matchedRouteStopLabel ?? placeName})';
+      } else {
+        reason =
+            '${bd.pixelMatched ? 'Pixel ${bd.visualScore}%' : '${bd.distanceMeters}m away'} · Found at $placeName';
+      }
 
       if (existingIdx != -1) {
         final existing = _autoMatchAlerts[existingIdx];
         if (score > existing.score ||
-            (cand.breakdown.pixelMatched && !existing.pixelMatched)) {
+            (bd.pixelMatched && !existing.pixelMatched)) {
           _autoMatchAlerts[existingIdx] = existing.copyWith(
             score: score,
-            pixelMatched: cand.breakdown.pixelMatched,
+            pixelMatched: bd.pixelMatched,
             reason: reason,
           );
         }
@@ -421,7 +774,7 @@ class ReFindStore extends ChangeNotifier {
         lostReportId: lost.id,
         foundReportId: found.id,
         score: score,
-        pixelMatched: cand.breakdown.pixelMatched,
+        pixelMatched: bd.pixelMatched,
         reason: reason,
         createdAt: DateTime.now(),
       );

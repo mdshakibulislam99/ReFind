@@ -91,6 +91,7 @@ class AMapCanvas extends StatefulWidget {
   final List<AMapPin> pins;
   final List<LatLng> routePoints;
   final void Function(LatLng point)? onTap;
+  final void Function(LatLng point)? onCurrentLocation;
   final void Function(String pinId)? onPinTap;
   final void Function(GeoPlaceResult place)? onPlaceSelected;
   final AMapController? controller;
@@ -107,12 +108,13 @@ class AMapCanvas extends StatefulWidget {
     this.pins = const [],
     this.routePoints = const [],
     this.onTap,
+    this.onCurrentLocation,
     this.onPinTap,
     this.onPlaceSelected,
     this.controller,
     this.showControls = true,
     this.enableSearch = false,
-    this.searchHint = 'Search campus or China address…',
+    this.searchHint = 'Search any place, street, or landmark…',
     this.onToggleStyle,
   });
 
@@ -206,7 +208,11 @@ class _AMapCanvasState extends State<AMapCanvas> {
     });
     if (pos != null) {
       _ctrl.moveTo(pos, zoom: 16.5);
-      widget.onTap?.call(pos);
+      if (widget.onCurrentLocation != null) {
+        widget.onCurrentLocation!(pos);
+      } else {
+        widget.onTap?.call(pos);
+      }
       _showStatus('Centered on your live GPS location.');
     } else {
       _showStatus('GPS unavailable or blocked — tap the map or search a place.');
@@ -449,7 +455,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
                 const SizedBox(height: 6),
                 _MapControlButton(
                   icon: Icons.location_searching_rounded,
-                  tooltip: 'Recenter campus',
+                  tooltip: 'Recenter map',
                   onTap: _recenterCampus,
                 ),
               ],

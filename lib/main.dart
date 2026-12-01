@@ -10,6 +10,7 @@ import 'screens/notifications_sheet.dart';
 import 'screens/visual_match_view.dart';
 import 'state/refind_store.dart';
 import 'theme/refind_theme.dart';
+import 'widgets/auth_sheet.dart';
 import 'widgets/campus_desks_sheet.dart';
 import 'widgets/case_detail_sheet.dart';
 import 'widgets/report_modal.dart';
@@ -170,8 +171,8 @@ class _ReFindShell extends StatelessWidget {
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             content: Text(
               created.type == ReportType.lost
-                  ? '${created.caseCode} posted — auto-matching enabled for new found items.'
-                  : '${created.caseCode} posted to campus feed.',
+                  ? '${created.caseCode} posted — auto-matching enabled along your visited route.'
+                  : '${created.caseCode} posted to feed.',
             ),
             action: SnackBarAction(
               label: 'Match',
@@ -201,6 +202,27 @@ class _ReFindShell extends StatelessWidget {
       store: store,
       onOpenReportModal: (t) => _openReport(context, t),
     );
+  }
+
+  Future<void> _openAuth(
+    BuildContext context, {
+    bool initialSignUp = true,
+  }) async {
+    final user = await showAuthSheet(
+      context,
+      store: store,
+      initialSignUp: initialSignUp,
+    );
+    if (user != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text('Welcome, ${user.name}!'),
+        ),
+      );
+    }
   }
 
   @override
@@ -250,11 +272,11 @@ class _ReFindShell extends StatelessWidget {
         bottom: false,
         child: Column(
           children: [
-            // Compact Native Mobile App Bar (or Clean 3-Zone Desktop Header)
+            // Clean Minimal Top Bar
             Container(
-              height: 56,
+              height: isDesktop ? 58 : 54,
               decoration: BoxDecoration(
-                color: p.canvas,
+                color: p.surface,
                 border: Border(bottom: BorderSide(color: p.border)),
               ),
               child: Center(
@@ -267,63 +289,76 @@ class _ReFindShell extends StatelessWidget {
                     child: Row(
                       children: [
                         // Brand
-                        Flexible(
-                          child: InkWell(
-                            onTap: () => store.setActiveTab(NavTab.discover),
-                            borderRadius: BorderRadius.circular(10),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const ReFindMark(size: 22),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      'ReFind',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: ReFindTypography.display(
-                                        context,
-                                        size: width < 300 ? 18 : 20,
-                                        weight: FontWeight.w700,
-                                      ),
-                                    ),
+                        InkWell(
+                          onTap: () => store.setActiveTab(NavTab.discover),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const ReFindMark(size: 24),
+                                const SizedBox(width: 9),
+                                Text(
+                                  'ReFind',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: ReFindTypography.display(
+                                    context,
+                                    size: width < 300 ? 19 : 22,
+                                    weight: FontWeight.w700,
+                                    letterSpacing: -0.65,
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
 
-                        const Spacer(),
-
                         if (isDesktop) ...[
-                          _DesktopNavTab(
-                            label: 'Home',
-                            active: store.activeTab == NavTab.discover,
-                            onTap: () => store.setActiveTab(NavTab.discover),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Center(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _DesktopNavTab(
+                                      label: 'Home',
+                                      active:
+                                          store.activeTab == NavTab.discover,
+                                      onTap: () =>
+                                          store.setActiveTab(NavTab.discover),
+                                    ),
+                                    _DesktopNavTab(
+                                      label: unreadMatchBadge > 0
+                                          ? 'Visual Match ($unreadMatchBadge)'
+                                          : 'Visual Match',
+                                      active: store.activeTab == NavTab.match,
+                                      onTap: () =>
+                                          store.setActiveTab(NavTab.match),
+                                    ),
+                                    _DesktopNavTab(
+                                      label: 'Map & Routes',
+                                      active: store.activeTab == NavTab.map,
+                                      onTap: () =>
+                                          store.setActiveTab(NavTab.map),
+                                    ),
+                                    _DesktopNavTab(
+                                      label: activeCaseBadge > 0
+                                          ? 'My Cases ($activeCaseBadge)'
+                                          : 'My Cases',
+                                      active: store.activeTab == NavTab.cases,
+                                      onTap: () =>
+                                          store.setActiveTab(NavTab.cases),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
-                          _DesktopNavTab(
-                            label: unreadMatchBadge > 0
-                                ? 'Visual Match ($unreadMatchBadge)'
-                                : 'Visual Match',
-                            active: store.activeTab == NavTab.match,
-                            onTap: () => store.setActiveTab(NavTab.match),
-                          ),
-                          _DesktopNavTab(
-                            label: 'Campus Map',
-                            active: store.activeTab == NavTab.map,
-                            onTap: () => store.setActiveTab(NavTab.map),
-                          ),
-                          _DesktopNavTab(
-                            label: activeCaseBadge > 0
-                                ? 'My Cases ($activeCaseBadge)'
-                                : 'My Cases',
-                            active: store.activeTab == NavTab.cases,
-                            onTap: () => store.setActiveTab(NavTab.cases),
-                          ),
-                          const Spacer(),
+                          const SizedBox(width: 8),
                           _NotificationsBellButton(
                             count: notificationCount,
                             color: p.muted,
@@ -340,7 +375,35 @@ class _ReFindShell extends StatelessWidget {
                               color: p.muted,
                             ),
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            height: 38,
+                            child: OutlinedButton.icon(
+                              onPressed: () => _openAuth(
+                                context,
+                                initialSignUp: store.isSignedIn,
+                              ),
+                              icon: Icon(
+                                store.isSignedIn
+                                    ? Icons.account_circle_outlined
+                                    : Icons.login_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                store.isSignedIn ? 'Account' : 'Sign in',
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: p.ink,
+                                side: BorderSide(color: p.borderStrong),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           SizedBox(
                             height: 38,
                             child: FilledButton.icon(
@@ -360,6 +423,22 @@ class _ReFindShell extends StatelessWidget {
                             ),
                           ),
                         ] else ...[
+                          const Spacer(),
+                          if (width >= 320)
+                            IconButton(
+                              tooltip: 'Account & sign in',
+                              onPressed: () => _openAuth(
+                                context,
+                                initialSignUp: store.isSignedIn,
+                              ),
+                              icon: Icon(
+                                store.isSignedIn
+                                    ? Icons.account_circle_outlined
+                                    : Icons.person_add_alt_1_outlined,
+                                size: 21,
+                                color: p.ink,
+                              ),
+                            ),
                           _NotificationsBellButton(
                             count: notificationCount,
                             color: p.ink,
@@ -452,29 +531,22 @@ class _ReFindShell extends StatelessWidget {
                         active: store.activeTab == NavTab.match,
                         onTap: () => store.setActiveTab(NavTab.match),
                       ),
-                      // Center Elevated Report Action in Thumb Zone
+                      // Center Report Action in Thumb Zone
                       Expanded(
                         child: Center(
                           child: InkWell(
                             onTap: () => _openReport(context, ReportType.lost),
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(14),
                             child: Container(
                               width: 48,
-                              height: 44,
+                              height: 38,
                               decoration: BoxDecoration(
                                 color: p.primaryButtonBg,
-                                borderRadius: BorderRadius.circular(15),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: p.brand.withValues(alpha: 0.28),
-                                    blurRadius: 12,
-                                    offset: const Offset(0, 4),
-                                  ),
-                                ],
+                                borderRadius: BorderRadius.circular(13),
                               ),
                               child: Icon(
                                 Icons.add_rounded,
-                                size: 24,
+                                size: 23,
                                 color: p.primaryButtonFg,
                               ),
                             ),
@@ -587,14 +659,29 @@ class _DesktopNavTab extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        child: Text(
-          label,
-          style: ReFindTypography.body(
-            context,
-            size: 13.5,
-            weight: active ? FontWeight.w600 : FontWeight.w500,
-            color: active ? p.brand : p.muted,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: ReFindTypography.body(
+                context,
+                size: 14,
+                weight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? p.ink : p.muted,
+              ),
+            ),
+            const SizedBox(height: 3),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              height: 2.5,
+              width: active ? 20 : 0,
+              decoration: BoxDecoration(
+                color: p.brand,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ],
         ),
       ),
     );
