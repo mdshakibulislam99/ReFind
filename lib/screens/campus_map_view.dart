@@ -1,8 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../services/amap_geo_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import '../widgets/amap_canvas.dart';
@@ -10,14 +11,23 @@ import '../widgets/item_media.dart';
 
 enum _MapPinFilter { all, lost, found, nearRoute }
 
+class _RouteStop {
+  final LatLng point;
+  final String label;
+
+  const _RouteStop({required this.point, required this.label});
+}
+
 class CampusMapView extends StatefulWidget {
   final ReFindStore store;
   final void Function(ItemReport report) onOpenDetail;
+  final VoidCallback? onOpenDesks;
 
   const CampusMapView({
     super.key,
     required this.store,
     required this.onOpenDetail,
+    this.onOpenDesks,
   });
 
   @override
@@ -25,26 +35,57 @@ class CampusMapView extends StatefulWidget {
 }
 
 class _CampusMapViewState extends State<CampusMapView> {
-  final MapController _mapController = MapController();
+  final AMapController _mapController = AMapController();
   AMapStyle _mapStyle = AMapStyle.standard;
   _MapPinFilter _pinFilter = _MapPinFilter.all;
   String? _selectedReportId;
 
   // Real geographic waypoints on AMap (initialized to Library -> Main Quad -> Union)
-  final List<LatLng> _routePoints = [
-    LatLng(
-      getCampusZone('central-library').lat,
-      getCampusZone('central-library').lng,
+  final List<_RouteStop> _routeStops = [
+    _RouteStop(
+      point: LatLng(
+        getCampusZone('central-library').lat,
+        getCampusZone('central-library').lng,
+      ),
+      label: getCampusZone('central-library').shortName,
     ),
-    LatLng(
-      getCampusZone('main-quad').lat,
-      getCampusZone('main-quad').lng,
+    _RouteStop(
+      point: LatLng(
+        getCampusZone('main-quad').lat,
+        getCampusZone('main-quad').lng,
+      ),
+      label: getCampusZone('main-quad').shortName,
     ),
-    LatLng(
-      getCampusZone('student-union').lat,
-      getCampusZone('student-union').lng,
+    _RouteStop(
+      point: LatLng(
+        getCampusZone('student-union').lat,
+        getCampusZone('student-union').lng,
+      ),
+      label: getCampusZone('student-union').shortName,
     ),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumeFocusZoneIfNeeded();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant CampusMapView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _consumeFocusZoneIfNeeded();
+  }
+
+  void _consumeFocusZoneIfNeeded() {
+    final zoneId = widget.store.mapFocusZoneId;
+    if (zoneId == null || !mounted) return;
+    final zone = getCampusZone(zoneId);
+    _mapController.moveTo(LatLng(zone.lat, zone.lng), zoom: 16.6);
+    widget.store.clearMapFocusZone();
+  }
 
   @override
   void dispose() {
@@ -52,12 +93,14 @@ class _CampusMapViewState extends State<CampusMapView> {
     super.dispose();
   }
 
+  List<LatLng> get _routePoints => _routeStops.map((s) => s.point).toList();
+
   int? _distanceToRoute(ItemReport r) {
-    if (_routePoints.length < 2) return null;
+    if (_routeStops.length < 2) return null;
     int? best;
-    for (var i = 0; i < _routePoints.length - 1; i++) {
-      final a = _routePoints[i];
-      final b = _routePoints[i + 1];
+    for (var i = 0; i < _routeStops.length - 1; i++) {
+      final a = _routeStops[i].point;
+      final b = _routeStops[i + 1].point;
       final d = pointToSegmentGeoMeters(
         r.lat,
         r.lng,
@@ -72,11 +115,11 @@ class _CampusMapViewState extends State<CampusMapView> {
   }
 
   int get _routeLengthMeters {
-    if (_routePoints.length < 2) return 0;
+    if (_routeStops.length < 2) return 0;
     var total = 0;
-    for (var i = 0; i < _routePoints.length - 1; i++) {
-      final a = _routePoints[i];
-      final b = _routePoints[i + 1];
+    for (var i = 0; i < _routeStops.length - 1; i++) {
+      final a = _routeStops[i].point;
+      final b = _routeStops[i + 1].point;
       total += geoDistanceMeters(
         a.latitude,
         a.longitude,
@@ -87,25 +130,65 @@ class _CampusMapViewState extends State<CampusMapView> {
     return total;
   }
 
-  void _addRoutePoint(LatLng point) {
+  void _addRoutePoint(LatLng point, {String? presetLabel}) {
+    final nearest = nearestCampusZone(point.latitude, point.longitude);
+    final dist = geoDistanceMeters(
+      point.latitude,
+      point.longitude,
+      nearest.lat,
+      nearest.lng,
+    );
+    final initialLabel = presetLabel ??
+        (dist <= 260
+            ? nearest.shortName
+            : '${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)}');
+
+    final stop = _RouteStop(point: point, label: initialLabel);
     setState(() {
-      if (_routePoints.length >= 4) {
-        _routePoints.removeAt(0);
+      if (_routeStops.length >= 4) {
+        _routeStops.removeAt(0);
       }
-      _routePoints.add(point);
+      _routeStops.add(stop);
     });
+
+    if (presetLabel == null && dist > 260) {
+      unawaited(_resolveStopLabel(stop));
+    }
+  }
+
+  Future<void> _resolveStopLabel(_RouteStop stop) async {
+    final resolved = await _mapController.reverseGeocode(stop.point);
+    if (!mounted) return;
+    final idx = _routeStops.indexOf(stop);
+    if (idx == -1) return;
+    setState(() {
+      _routeStops[idx] = _RouteStop(point: stop.point, label: resolved);
+    });
+  }
+
+  void _handlePlaceSelected(GeoPlaceResult place) {
+    _addRoutePoint(place.point, presetLabel: place.name);
   }
 
   void _focusReport(ItemReport report) {
     setState(() => _selectedReportId = report.id);
-    _mapController.move(LatLng(report.lat, report.lng), 16.8);
+    _mapController.moveTo(LatLng(report.lat, report.lng), zoom: 16.8);
+  }
+
+  void _focusReportById(String id, List<ItemReport> reports) {
+    for (final r in reports) {
+      if (r.id == id) {
+        _focusReport(r);
+        return;
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final openReports = widget.store.reports
-        .where((r) => r.status == ReportStatus.open)
+        .where((r) => r.status == ReportStatus.open && (!r.flagged || r.isMine))
         .toList();
 
     final visibleReports = openReports.where((r) {
@@ -138,92 +221,18 @@ class _CampusMapViewState extends State<CampusMapView> {
       return d != null && d <= 160;
     }).length;
 
-    // Build AMap Polylines for the retraced walking route
-    final polylines = <Polyline>[
-      if (_routePoints.length >= 2) ...[
-        Polyline(
-          points: _routePoints,
-          strokeWidth: 26,
-          color: p.brand.withValues(alpha: 0.16),
-        ),
-        Polyline(
-          points: _routePoints,
-          strokeWidth: 4,
-          color: p.brand,
-        ),
-      ],
-    ];
-
-    // Build AMap Markers: Waypoints + Lost/Found Item Pins
-    final markers = <Marker>[
-      ..._routePoints.asMap().entries.map((entry) {
-        return Marker(
-          point: entry.value,
-          width: 26,
-          height: 26,
-          child: Container(
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: p.brand,
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 2.2),
-              boxShadow: [
-                BoxShadow(
-                  color: p.brand.withValues(alpha: 0.35),
-                  blurRadius: 6,
-                ),
-              ],
-            ),
-            child: Text(
-              '${entry.key + 1}',
-              style: ReFindTypography.mono(
-                context,
-                size: 11,
-                weight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        );
-      }),
-      ...visibleReports.map((report) {
-        final isSelected = selected?.id == report.id;
-        final pinColor = report.type == ReportType.lost ? p.lost : p.found;
-        return Marker(
-          point: LatLng(report.lat, report.lng),
-          width: isSelected ? 40 : 32,
-          height: isSelected ? 40 : 32,
-          child: GestureDetector(
-            onTap: () => _focusReport(report),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              decoration: BoxDecoration(
-                color: pinColor,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Colors.white,
-                  width: isSelected ? 3 : 2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: pinColor.withValues(alpha: 0.45),
-                    blurRadius: isSelected ? 12 : 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Icon(
-                report.type == ReportType.lost
-                    ? Icons.priority_high_rounded
-                    : Icons.check_rounded,
-                size: isSelected ? 18 : 14,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        );
-      }),
-    ];
+    final pins = visibleReports.map((report) {
+      final isSelected = selected?.id == report.id;
+      final pinColor = report.type == ReportType.lost ? p.lost : p.found;
+      return AMapPin(
+        id: report.id,
+        point: LatLng(report.lat, report.lng),
+        color: pinColor,
+        label: report.title,
+        glyph: report.type == ReportType.lost ? '!' : '✓',
+        selected: isSelected,
+      );
+    }).toList();
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -240,7 +249,7 @@ class _CampusMapViewState extends State<CampusMapView> {
           child: Column(
             children: [
               SizedBox(
-                height: isWide ? 470 : 360,
+                height: isWide ? 490 : 380,
                 width: double.infinity,
                 child: AMapCanvas(
                   controller: _mapController,
@@ -250,9 +259,13 @@ class _CampusMapViewState extends State<CampusMapView> {
                   ),
                   initialZoom: 15.8,
                   style: _mapStyle,
-                  polylines: polylines,
-                  markers: markers,
+                  pins: pins,
+                  routePoints: _routePoints,
+                  enableSearch: true,
+                  searchHint: 'Search campus, building, or address in China…',
                   onTap: _addRoutePoint,
+                  onPinTap: (id) => _focusReportById(id, visibleReports),
+                  onPlaceSelected: _handlePlaceSelected,
                   onToggleStyle: (next) => setState(() => _mapStyle = next),
                 ),
               ),
@@ -274,16 +287,9 @@ class _CampusMapViewState extends State<CampusMapView> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _routePoints.isEmpty
-                                ? 'Tap anywhere on AMap to trace your walk'
-                                : _routePoints
-                                    .map(
-                                      (pt) => nearestCampusZone(
-                                        pt.latitude,
-                                        pt.longitude,
-                                      ).shortName,
-                                    )
-                                    .join(' → '),
+                            _routeStops.isEmpty
+                                ? 'Tap anywhere on AMap or search a place to trace your walk'
+                                : _routeStops.map((s) => s.label).join(' → '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
@@ -306,9 +312,9 @@ class _CampusMapViewState extends State<CampusMapView> {
                         ],
                       ),
                     ),
-                    if (_routePoints.isNotEmpty)
+                    if (_routeStops.isNotEmpty)
                       TextButton(
-                        onPressed: () => setState(() => _routePoints.clear()),
+                        onPressed: () => setState(() => _routeStops.clear()),
                         style: TextButton.styleFrom(
                           foregroundColor: p.muted,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -439,7 +445,7 @@ class _CampusMapViewState extends State<CampusMapView> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Live AMap view — pan, zoom, and tap anywhere to trace your route.',
+              'Live AMap (高德地图) — search places in China, locate your GPS, switch satellite view, or tap to trace your walk.',
               style: ReFindTypography.body(context, size: 13.5, color: p.muted),
             ),
             const SizedBox(height: 14),
@@ -474,6 +480,46 @@ class _CampusMapViewState extends State<CampusMapView> {
                     onTap: () =>
                         setState(() => _pinFilter = _MapPinFilter.nearRoute),
                   ),
+                  if (widget.onOpenDesks != null) ...[
+                    const SizedBox(width: 8),
+                    InkWell(
+                      onTap: widget.onOpenDesks,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.found.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: p.found.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.verified_user_outlined,
+                              size: 15,
+                              color: p.found,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Safe Desks',
+                              style: ReFindTypography.body(
+                                context,
+                                size: 13,
+                                weight: FontWeight.w600,
+                                color: p.found,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

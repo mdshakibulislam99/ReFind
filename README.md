@@ -10,6 +10,16 @@ ReFind is a cross-platform Flutter lost-and-found recovery application designed 
 - **3-Step Reporting & Private Ownership Verification**: Upload up to 4 item photos, pick an approximate campus building zone and time window, and set a private verification question that claimants must answer before unlocking the safe campus handover thread.
 - **My Cases & Account (`My Cases`)**: Manage your published reports, confirm reunions, switch between Student Profile and Guest mode, toggle Light/Dark themes, and inspect handover conversations.
 
+## AMap (高德地图) Configuration
+
+ReFind renders live AMap (GCJ-02) standard and satellite maps out of the box, with China place search and browser GPS positioning. To enable the official **AMap Web JS API v2.0** (`AMap.Map`, `AMap.PlaceSearch`, `AMap.Geocoder`, `AMap.Geolocation`) with your AMap key, pass your credentials via `--dart-define` (see `.env.example`):
+
+```sh
+flutter run -d chrome \
+  --dart-define=AMAP_WEB_KEY=your_amap_web_js_key \
+  --dart-define=AMAP_WEB_SECURITY_CODE=your_amap_security_jscode
+```
+
 ## Run & Check
 
 ```sh

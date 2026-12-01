@@ -1,17 +1,79 @@
+import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/refind_models.dart';
 import 'screens/campus_map_view.dart';
 import 'screens/discover_view.dart';
 import 'screens/my_cases_view.dart';
+import 'screens/notifications_sheet.dart';
 import 'screens/visual_match_view.dart';
 import 'state/refind_store.dart';
 import 'theme/refind_theme.dart';
+import 'widgets/campus_desks_sheet.dart';
 import 'widgets/case_detail_sheet.dart';
 import 'widgets/report_modal.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Production error boundaries: prevent uncaught widget/async faults from
+  // leaving users on a broken screen.
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    if (kDebugMode) {
+      debugPrint('Uncaught platform error: $error');
+    }
+    return true;
+  };
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return Material(
+      color: const Color(0xFFF6F7F9),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 360),
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+            ),
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 32,
+                  color: Color(0xFFDC2626),
+                ),
+                SizedBox(height: 10),
+                Text(
+                  'Something went wrong displaying this view.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF111827),
+                  ),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'Switch tabs or reload the page to recover.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
   );
@@ -19,18 +81,29 @@ void main() {
 }
 
 class ReFindApp extends StatefulWidget {
-  const ReFindApp({super.key});
+  final ReFindStore? store;
+  const ReFindApp({super.key, this.store});
 
   @override
   State<ReFindApp> createState() => _ReFindAppState();
 }
 
 class _ReFindAppState extends State<ReFindApp> {
-  final ReFindStore _store = ReFindStore();
+  late final ReFindStore _store;
+  late final bool _ownsStore;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsStore = widget.store == null;
+    _store = widget.store ?? ReFindStore();
+  }
 
   @override
   void dispose() {
-    _store.dispose();
+    if (_ownsStore) {
+      _store.dispose();
+    }
     super.dispose();
   }
 
@@ -63,18 +136,50 @@ class _ReFindShell extends StatelessWidget {
       initialType: type,
     );
     if (created != null && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: Text('${created.caseCode} posted to campus feed.'),
-          action: SnackBarAction(
-            label: 'Match',
-            onPressed: () => store.jumpToMatch(created),
+      final alerts = store.lastCreatedAlerts;
+      if (alerts.isNotEmpty && store.user.matchAlerts) {
+        final topAlert = alerts.first;
+        final matchedLost = store.findById(topAlert.lostReportId);
+        final matchedFound = store.findById(topAlert.foundReportId);
+        final targetTitle = created.type == ReportType.found
+            ? (matchedLost?.title ?? 'your lost item')
+            : (matchedFound?.title ?? 'a found item');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 6),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: Text(
+              'Auto-match (${topAlert.score}%): ${created.caseCode} matched "$targetTitle".',
+            ),
+            action: SnackBarAction(
+              label: 'Inspect',
+              onPressed: () => store.jumpToMatchPair(
+                topAlert.lostReportId,
+                topAlert.foundReportId,
+              ),
+            ),
           ),
-        ),
-      );
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: Text(
+              created.type == ReportType.lost
+                  ? '${created.caseCode} posted — auto-matching enabled for new found items.'
+                  : '${created.caseCode} posted to campus feed.',
+            ),
+            action: SnackBarAction(
+              label: 'Match',
+              onPressed: () => store.jumpToMatch(created),
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -82,11 +187,30 @@ class _ReFindShell extends StatelessWidget {
     showCaseDetailSheet(context, store: store, reportId: report.id);
   }
 
+  void _openNotifications(BuildContext context) {
+    showNotificationsSheet(
+      context,
+      store: store,
+      onOpenDetail: (r) => _openDetail(context, r),
+    );
+  }
+
+  void _openCampusDesks(BuildContext context) {
+    showCampusDesksSheet(
+      context,
+      store: store,
+      onOpenReportModal: (t) => _openReport(context, t),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final width = MediaQuery.of(context).size.width;
     final isDesktop = width >= 860;
+    final activeCaseBadge = store.activeMyCasesCount;
+    final unreadMatchBadge = store.unreadAutoMatchCount;
+    final notificationCount = store.totalNotificationCount;
 
     Widget activeView;
     switch (store.activeTab) {
@@ -96,6 +220,7 @@ class _ReFindShell extends StatelessWidget {
           store: store,
           onOpenReportModal: (t) => _openReport(context, t),
           onOpenDetail: (r) => _openDetail(context, r),
+          onOpenDesks: () => _openCampusDesks(context),
         );
       case NavTab.match:
         activeView = VisualMatchView(
@@ -108,6 +233,7 @@ class _ReFindShell extends StatelessWidget {
           key: const ValueKey(NavTab.map),
           store: store,
           onOpenDetail: (r) => _openDetail(context, r),
+          onOpenDesks: () => _openCampusDesks(context),
         );
       case NavTab.cases:
         activeView = MyCasesView(
@@ -136,30 +262,36 @@ class _ReFindShell extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 1120),
                   child: Padding(
                     padding: EdgeInsets.symmetric(
-                      horizontal: isDesktop ? 24 : 16,
+                      horizontal: isDesktop ? 24 : (width < 300 ? 10 : 16),
                     ),
                     child: Row(
                       children: [
                         // Brand
-                        InkWell(
-                          onTap: () => store.setActiveTab(NavTab.discover),
-                          borderRadius: BorderRadius.circular(10),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const ReFindMark(size: 22),
-                                const SizedBox(width: 9),
-                                Text(
-                                  'ReFind',
-                                  style: ReFindTypography.display(
-                                    context,
-                                    size: 20,
-                                    weight: FontWeight.w700,
+                        Flexible(
+                          child: InkWell(
+                            onTap: () => store.setActiveTab(NavTab.discover),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const ReFindMark(size: 22),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      'ReFind',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: ReFindTypography.display(
+                                        context,
+                                        size: width < 300 ? 18 : 20,
+                                        weight: FontWeight.w700,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -173,7 +305,9 @@ class _ReFindShell extends StatelessWidget {
                             onTap: () => store.setActiveTab(NavTab.discover),
                           ),
                           _DesktopNavTab(
-                            label: 'Visual Match',
+                            label: unreadMatchBadge > 0
+                                ? 'Visual Match ($unreadMatchBadge)'
+                                : 'Visual Match',
                             active: store.activeTab == NavTab.match,
                             onTap: () => store.setActiveTab(NavTab.match),
                           ),
@@ -183,11 +317,30 @@ class _ReFindShell extends StatelessWidget {
                             onTap: () => store.setActiveTab(NavTab.map),
                           ),
                           _DesktopNavTab(
-                            label: 'My Cases',
+                            label: activeCaseBadge > 0
+                                ? 'My Cases ($activeCaseBadge)'
+                                : 'My Cases',
                             active: store.activeTab == NavTab.cases,
                             onTap: () => store.setActiveTab(NavTab.cases),
                           ),
                           const Spacer(),
+                          _NotificationsBellButton(
+                            count: notificationCount,
+                            color: p.muted,
+                            onPressed: () => _openNotifications(context),
+                          ),
+                          IconButton(
+                            tooltip: 'Toggle theme',
+                            onPressed: store.toggleDarkMode,
+                            icon: Icon(
+                              store.darkMode
+                                  ? Icons.light_mode_outlined
+                                  : Icons.dark_mode_outlined,
+                              size: 20,
+                              color: p.muted,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
                           SizedBox(
                             height: 38,
                             child: FilledButton.icon(
@@ -207,9 +360,26 @@ class _ReFindShell extends StatelessWidget {
                             ),
                           ),
                         ] else ...[
-                          // Clean minimal mobile top-right theme toggle
+                          _NotificationsBellButton(
+                            count: notificationCount,
+                            color: p.ink,
+                            compact: width < 300,
+                            onPressed: () => _openNotifications(context),
+                          ),
                           IconButton(
                             tooltip: 'Toggle theme',
+                            visualDensity: width < 300
+                                ? VisualDensity.compact
+                                : VisualDensity.standard,
+                            padding: width < 300
+                                ? const EdgeInsets.all(6)
+                                : const EdgeInsets.all(8),
+                            constraints: width < 300
+                                ? const BoxConstraints(
+                                    minWidth: 36,
+                                    minHeight: 36,
+                                  )
+                                : null,
                             onPressed: store.toggleDarkMode,
                             icon: Icon(
                               store.darkMode
@@ -251,7 +421,7 @@ class _ReFindShell extends StatelessWidget {
         ),
       ),
 
-      // Native Android Bottom Navigation Bar with Center Thumb "+" Report Button
+      // Native Bottom Navigation Bar with Center Thumb "+" Report Button
       bottomNavigationBar: isDesktop
           ? null
           : Container(
@@ -278,6 +448,7 @@ class _ReFindShell extends StatelessWidget {
                             ? Icons.center_focus_strong_rounded
                             : Icons.center_focus_strong_outlined,
                         label: 'Match',
+                        badgeCount: unreadMatchBadge,
                         active: store.activeTab == NavTab.match,
                         onTap: () => store.setActiveTab(NavTab.match),
                       ),
@@ -323,6 +494,7 @@ class _ReFindShell extends StatelessWidget {
                             ? Icons.person_rounded
                             : Icons.person_outline_rounded,
                         label: 'Cases',
+                        badgeCount: activeCaseBadge,
                         active: store.activeTab == NavTab.cases,
                         onTap: () => store.setActiveTab(NavTab.cases),
                       ),
@@ -331,6 +503,67 @@ class _ReFindShell extends StatelessWidget {
                 ),
               ),
             ),
+    );
+  }
+}
+
+class _NotificationsBellButton extends StatelessWidget {
+  final int count;
+  final Color color;
+  final bool compact;
+  final VoidCallback onPressed;
+
+  const _NotificationsBellButton({
+    required this.count,
+    required this.color,
+    this.compact = false,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return IconButton(
+      tooltip: 'Activity & notifications',
+      visualDensity:
+          compact ? VisualDensity.compact : VisualDensity.standard,
+      padding: compact ? const EdgeInsets.all(6) : const EdgeInsets.all(8),
+      constraints:
+          compact ? const BoxConstraints(minWidth: 36, minHeight: 36) : null,
+      onPressed: onPressed,
+      icon: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Icon(
+            count > 0
+                ? Icons.notifications_active_outlined
+                : Icons.notifications_none_rounded,
+            size: 21,
+            color: count > 0 ? p.brand : color,
+          ),
+          if (count > 0)
+            Positioned(
+              right: -5,
+              top: -4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                decoration: BoxDecoration(
+                  color: p.lost,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  count > 9 ? '9+' : '$count',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -372,12 +605,14 @@ class _BottomNavSlot extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool active;
+  final int badgeCount;
   final VoidCallback onTap;
 
   const _BottomNavSlot({
     required this.icon,
     required this.label,
     required this.active,
+    this.badgeCount = 0,
     required this.onTap,
   });
 
@@ -391,7 +626,36 @@ class _BottomNavSlot extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 22, color: color),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(icon, size: 22, color: color),
+                if (badgeCount > 0)
+                  Positioned(
+                    right: -7,
+                    top: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.brand,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        badgeCount > 9 ? '9+' : '$badgeCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.1,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
             const SizedBox(height: 3),
             Text(
               label,

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
+import 'handover_pass_sheet.dart';
 import 'item_media.dart';
+import 'report_modal.dart';
 
 Future<void> showCaseDetailSheet(
   BuildContext context, {
@@ -43,12 +46,187 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
   final _verifyCtrl = TextEditingController();
   final _msgCtrl = TextEditingController();
   String? _selectedDesk;
+  String? _verifyError;
 
   @override
   void dispose() {
     _verifyCtrl.dispose();
     _msgCtrl.dispose();
     super.dispose();
+  }
+
+  void _showToast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        content: Text(text),
+      ),
+    );
+  }
+
+  Future<void> _copySummary(ItemReport report, CampusZone zone) async {
+    final summary =
+        '[${report.caseCode}] ${report.type == ReportType.lost ? 'LOST' : 'FOUND'}: '
+        '${report.title} (${report.category.label}, ${report.colorName})\n'
+        'Location: ${zone.name} — ${report.locationNote}\n'
+        'Coordinates: ${report.lat.toStringAsFixed(5)}, ${report.lng.toStringAsFixed(5)}';
+    await Clipboard.setData(ClipboardData(text: summary));
+    _showToast('Case summary copied to clipboard.');
+  }
+
+  Future<void> _confirmDelete(ItemReport report) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete report?'),
+        content: Text(
+          'Remove ${report.caseCode} (${report.title}) from the campus feed? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: context.palette.lost,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      widget.store.deleteReport(report.id);
+      Navigator.of(context).pop();
+      _showToast('${report.caseCode} removed.');
+    }
+  }
+
+  Future<void> _confirmResolve(ItemReport report, CampusZone zone) async {
+    final noteCtrl = TextEditingController(
+      text:
+          'Ownership verified and safely returned at ${zone.safeHandoverDesk ?? zone.name}.',
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Mark as reunited?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Confirm this item has been returned to its rightful owner.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: noteCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Handover note',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: context.palette.reunited,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Confirm reunited'),
+          ),
+        ],
+      ),
+    );
+    final note = noteCtrl.text;
+    noteCtrl.dispose();
+    if (confirmed == true && mounted) {
+      widget.store.resolveReport(report.id, resolutionNote: note);
+      _showToast('${report.caseCode} marked reunited.');
+    }
+  }
+
+  Future<void> _openFlagDialog(ItemReport report) async {
+    final reasons = [
+      'Duplicate or spam listing',
+      'Incorrect campus location',
+      'Inappropriate or unsafe content',
+    ];
+    String selected = reasons.first;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Report listing'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: reasons
+                .map(
+                  (reason) => ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      selected == reason
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      size: 20,
+                      color: selected == reason
+                          ? context.palette.brand
+                          : context.palette.muted,
+                    ),
+                    title: Text(reason),
+                    onTap: () => setDialogState(() => selected = reason),
+                  ),
+                )
+                .toList(),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: context.palette.lost,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Submit flag'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      widget.store.flagReport(report.id, reason: selected);
+      Navigator.of(context).pop();
+      _showToast('Listing flagged and hidden from your feed.');
+    }
+  }
+
+  Future<void> _editReport(ItemReport report) async {
+    final updated = await showReportModal(
+      context,
+      store: widget.store,
+      initialType: report.type,
+      editingReport: report,
+    );
+    if (updated != null && mounted) {
+      _showToast('${updated.caseCode} updated.');
+    }
   }
 
   @override
@@ -86,9 +264,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                 ),
               ),
 
-              // Compact Sheet Header
+              // Compact Sheet Header with Overflow Actions
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 10, 10),
+                padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
                 child: Row(
                   children: [
                     Text(
@@ -117,6 +295,104 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                           color: p.muted,
                         ),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: widget.store.isSaved(report.id)
+                          ? 'Remove from watchlist'
+                          : 'Save to watchlist',
+                      onPressed: () {
+                        final wasSaved = widget.store.isSaved(report.id);
+                        widget.store.toggleSaved(report.id);
+                        _showToast(
+                          wasSaved
+                              ? 'Removed from watchlist.'
+                              : 'Saved to your watchlist.',
+                        );
+                      },
+                      icon: Icon(
+                        widget.store.isSaved(report.id)
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        size: 20,
+                        color: widget.store.isSaved(report.id)
+                            ? p.brand
+                            : p.muted,
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Case actions',
+                      color: p.surface,
+                      icon: Icon(Icons.more_horiz_rounded, color: p.muted),
+                      onSelected: (action) {
+                        if (action == 'copy') {
+                          _copySummary(report, zone);
+                        } else if (action == 'edit') {
+                          _editReport(report);
+                        } else if (action == 'delete') {
+                          _confirmDelete(report);
+                        } else if (action == 'flag') {
+                          _openFlagDialog(report);
+                        }
+                      },
+                      itemBuilder: (ctx) => [
+                        const PopupMenuItem(
+                          value: 'copy',
+                          child: Row(
+                            children: [
+                              Icon(Icons.copy_rounded, size: 18),
+                              SizedBox(width: 10),
+                              Text('Copy case summary'),
+                            ],
+                          ),
+                        ),
+                        if (report.isMine && !isReunited)
+                          const PopupMenuItem(
+                            value: 'edit',
+                            child: Row(
+                              children: [
+                                Icon(Icons.edit_outlined, size: 18),
+                                SizedBox(width: 10),
+                                Text('Edit report'),
+                              ],
+                            ),
+                          ),
+                        if (report.isMine)
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: p.lost,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Delete report',
+                                  style: TextStyle(color: p.lost),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          PopupMenuItem(
+                            value: 'flag',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.flag_outlined,
+                                  size: 18,
+                                  color: p.lost,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Report listing',
+                                  style: TextStyle(color: p.lost),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(context).pop(),
@@ -209,8 +485,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                           children: [
                             _SpecRow(
                               icon: Icons.place_outlined,
-                              label: 'Location',
-                              value: '${zone.name} · ${report.locationNote}',
+                              label: 'Location (GCJ-02)',
+                              value:
+                                  '${zone.name} · ${report.locationNote} (${report.lat.toStringAsFixed(4)}, ${report.lng.toStringAsFixed(4)})',
                             ),
                             Divider(height: 1, color: p.border),
                             _SpecRow(
@@ -218,6 +495,14 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                               label: 'Details',
                               value:
                                   '${report.category.label} · ${report.colorName} · ${report.brand}',
+                            ),
+                            Divider(height: 1, color: p.border),
+                            _SpecRow(
+                              icon: Icons.person_outline_rounded,
+                              label: 'Posted by',
+                              value: report.isMine
+                                  ? '${report.reporterName} (You)'
+                                  : report.reporterName,
                             ),
                           ],
                         ),
@@ -259,7 +544,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                   height: 44,
                                   child: FilledButton(
                                     onPressed: () =>
-                                        widget.store.resolveReport(report.id),
+                                        _confirmResolve(report, zone),
                                     style: FilledButton.styleFrom(
                                       backgroundColor: p.reunited,
                                       foregroundColor: Colors.white,
@@ -282,17 +567,232 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                             color: p.reunited.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(13),
                           ),
-                          child: Text(
-                            report.resolutionNote ??
-                                'Verified and safely returned.',
-                            style: ReFindTypography.body(
-                              context,
-                              size: 13.5,
-                              weight: FontWeight.w500,
-                              color: p.reunited,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                report.resolutionNote ??
+                                    'Verified and safely returned.',
+                                style: ReFindTypography.body(
+                                  context,
+                                  size: 13.5,
+                                  weight: FontWeight.w500,
+                                  color: p.reunited,
+                                ),
+                              ),
+                              if (report.isMine) ...[
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  onPressed: () {
+                                    widget.store.reopenReport(report.id);
+                                    _showToast('${report.caseCode} reopened.');
+                                  },
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Reopen case'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: p.ink,
+                                    side: BorderSide(color: p.borderStrong),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
+
+                      // Handover Code / Claim Review Card
+                      if (!isReunited &&
+                          (report.handoverCode != null ||
+                              report.claimStatus != ClaimStatus.none)) ...[
+                        const SizedBox(height: 14),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: report.claimStatus == ClaimStatus.approved
+                                ? p.found.withValues(alpha: 0.09)
+                                : p.brand.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: report.claimStatus == ClaimStatus.approved
+                                  ? p.found.withValues(alpha: 0.35)
+                                  : p.brand.withValues(alpha: 0.25),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    report.claimStatus == ClaimStatus.approved
+                                        ? Icons.verified_rounded
+                                        : Icons.pending_actions_rounded,
+                                    size: 18,
+                                    color: report.claimStatus ==
+                                            ClaimStatus.approved
+                                        ? p.found
+                                        : p.brand,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      report.claimStatus == ClaimStatus.approved
+                                          ? 'Claim approved · Ready for desk handover'
+                                          : 'Verification submitted · Pending confirmation',
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 13,
+                                        weight: FontWeight.w700,
+                                        color: report.claimStatus ==
+                                                ClaimStatus.approved
+                                            ? p.found
+                                            : p.brand,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (report.handoverCode != null) ...[
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Text(
+                                      'Pickup code: ',
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 12.5,
+                                        color: p.muted,
+                                      ),
+                                    ),
+                                    Text(
+                                      report.handoverCode!,
+                                      style: ReFindTypography.mono(
+                                        context,
+                                        size: 13,
+                                        weight: FontWeight.w700,
+                                        color: p.ink,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    InkWell(
+                                      onTap: () async {
+                                        await Clipboard.setData(
+                                          ClipboardData(
+                                            text: report.handoverCode!,
+                                          ),
+                                        );
+                                        _showToast('Pickup code copied.');
+                                      },
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 3,
+                                        ),
+                                        child: Text(
+                                          'Copy',
+                                          style: ReFindTypography.body(
+                                            context,
+                                            size: 12,
+                                            weight: FontWeight.w600,
+                                            color: p.brand,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  width: double.infinity,
+                                  height: 40,
+                                  child: FilledButton.icon(
+                                    onPressed: () => showHandoverPassSheet(
+                                      context,
+                                      store: widget.store,
+                                      report: report,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.qr_code_2_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Open Handover Pass'),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: p.primaryButtonBg,
+                                      foregroundColor: p.primaryButtonFg,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (report.claimStatus ==
+                                  ClaimStatus.pending) ...[
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 38,
+                                        child: FilledButton(
+                                          onPressed: () {
+                                            widget.store
+                                                .approveClaim(report.id);
+                                            _showToast(
+                                              'Claim approved with pickup code.',
+                                            );
+                                          },
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: p.found,
+                                            foregroundColor: Colors.white,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                          ),
+                                          child: const Text('Approve claim'),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 38,
+                                        child: OutlinedButton(
+                                          onPressed: () {
+                                            widget.store.rejectClaim(report.id);
+                                            _showToast(
+                                              'Requested clearer verification detail.',
+                                            );
+                                          },
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: p.ink,
+                                            side: BorderSide(
+                                              color: p.borderStrong,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                          ),
+                                          child: const Text('Request detail'),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
 
                       const SizedBox(height: 22),
 
@@ -337,9 +837,15 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                               const SizedBox(height: 12),
                               TextField(
                                 controller: _verifyCtrl,
+                                onChanged: (_) {
+                                  if (_verifyError != null) {
+                                    setState(() => _verifyError = null);
+                                  }
+                                },
                                 decoration: InputDecoration(
                                   fillColor: p.surface,
                                   hintText: 'Write your private detail…',
+                                  errorText: _verifyError,
                                 ),
                               ),
                               const SizedBox(height: 10),
@@ -348,13 +854,21 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                 height: 46,
                                 child: FilledButton(
                                   onPressed: () {
-                                    if (_verifyCtrl.text.trim().isEmpty) return;
+                                    final answer = _verifyCtrl.text.trim();
+                                    if (answer.length < 6) {
+                                      setState(
+                                        () => _verifyError =
+                                            'Please provide a specific detail (at least 6 characters).',
+                                      );
+                                      return;
+                                    }
                                     widget.store.sendMessage(
                                       reportId: report.id,
-                                      text: _verifyCtrl.text,
+                                      text: answer,
                                       isVerificationAnswer: true,
                                     );
                                     _verifyCtrl.clear();
+                                    setState(() => _verifyError = null);
                                   },
                                   style: FilledButton.styleFrom(
                                     backgroundColor: p.primaryButtonBg,
@@ -420,6 +934,21 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
+                                    if (m.isVerificationAnswer) ...[
+                                      Text(
+                                        'VERIFICATION ANSWER',
+                                        style: ReFindTypography.mono(
+                                          context,
+                                          size: 10,
+                                          weight: FontWeight.w700,
+                                          color: isMe
+                                              ? Colors.white
+                                                  .withValues(alpha: 0.8)
+                                              : p.brand,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                    ],
                                     Text(
                                       m.text,
                                       style: ReFindTypography.body(
@@ -504,6 +1033,17 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                               Expanded(
                                 child: TextField(
                                   controller: _msgCtrl,
+                                  textInputAction: TextInputAction.send,
+                                  onSubmitted: (_) {
+                                    if (_msgCtrl.text.trim().isEmpty) return;
+                                    widget.store.sendMessage(
+                                      reportId: report.id,
+                                      text: _msgCtrl.text,
+                                      suggestedMeetup: _selectedDesk,
+                                    );
+                                    _msgCtrl.clear();
+                                    setState(() => _selectedDesk = null);
+                                  },
                                   decoration: const InputDecoration(
                                     hintText: 'Message for handover…',
                                   ),
@@ -532,7 +1072,8 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                       borderRadius: BorderRadius.circular(13),
                                     ),
                                   ),
-                                  child: const Icon(Icons.send_rounded, size: 19),
+                                  child:
+                                      const Icon(Icons.send_rounded, size: 19),
                                 ),
                               ),
                             ],

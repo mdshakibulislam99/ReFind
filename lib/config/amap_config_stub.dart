@@ -1,0 +1,2 @@
+String readRuntimeAmapWebKey() => '';
+String readRuntimeAmapSecurityCode() => '';

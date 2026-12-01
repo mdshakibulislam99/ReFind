@@ -1,19 +1,19 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../services/local_storage_service.dart';
+import '../services/visual_feature_engine.dart';
 
 enum NavTab { discover, match, map, cases }
 
 class ReFindStore extends ChangeNotifier {
-  final List<ItemReport> _reports = buildInitialReports();
-  int _nextCaseNumber = 2411;
+  static const String _storageKey = 'refind_state_v2';
+  static const int _schemaVersion = 2;
 
-  NavTab _activeTab = NavTab.discover;
-  String? _matchTargetReportId;
-  bool _darkMode = false;
-
-  UserProfile _user = const UserProfile(
+  static const UserProfile _defaultUser = UserProfile(
     name: 'MD Golam Mahbub Shihab',
     studentId: 'F24040132',
     email: 'shihab@campus.edu',
@@ -21,11 +21,74 @@ class ReFindStore extends ChangeNotifier {
     matchAlerts: true,
   );
 
+  static const int autoMatchThreshold = 65;
+
+  final LocalStorageService _storage;
+  final List<ItemReport> _reports = [];
+  final List<AutoMatchAlert> _autoMatchAlerts = [];
+  final Set<String> _savedReportIds = <String>{};
+  List<AutoMatchAlert> _lastCreatedAlerts = const [];
+  int _nextCaseNumber = 2411;
+
+  NavTab _activeTab = NavTab.discover;
+  String? _matchTargetReportId;
+  String? _matchFocusedCandidateId;
+  String? _mapFocusZoneId;
+  bool _darkMode = false;
+  UserProfile _user = _defaultUser;
+
+  ReFindStore({LocalStorageService? storage})
+      : _storage = storage ?? LocalStorageService.platform() {
+    _hydrate();
+  }
+
   List<ItemReport> get reports => List.unmodifiable(_reports);
+  List<AutoMatchAlert> get autoMatchAlerts =>
+      List.unmodifiable(_autoMatchAlerts.where(_isAlertValid));
+  List<AutoMatchAlert> get lastCreatedAlerts =>
+      List.unmodifiable(_lastCreatedAlerts);
+  int get unreadAutoMatchCount =>
+      autoMatchAlerts.where((a) => !a.isRead).length;
+  int get totalNotificationCount => unreadAutoMatchCount + pendingClaimsCount;
+  List<ItemReport> get savedReports => _reports
+      .where((r) => _savedReportIds.contains(r.id) && !r.flagged)
+      .toList();
+  bool isSaved(String reportId) => _savedReportIds.contains(reportId);
   NavTab get activeTab => _activeTab;
   String? get matchTargetReportId => _matchTargetReportId;
+  String? get matchFocusedCandidateId => _matchFocusedCandidateId;
+  String? get mapFocusZoneId => _mapFocusZoneId;
   bool get darkMode => _darkMode;
   UserProfile get user => _user;
+
+  bool _isAlertValid(AutoMatchAlert alert) {
+    final lost = findById(alert.lostReportId);
+    final found = findById(alert.foundReportId);
+    return lost != null &&
+        found != null &&
+        lost.status == ReportStatus.open &&
+        found.status == ReportStatus.open &&
+        !lost.flagged &&
+        !found.flagged;
+  }
+
+  List<AutoMatchAlert> alertsForReport(String reportId) {
+    return autoMatchAlerts
+        .where((a) => a.lostReportId == reportId || a.foundReportId == reportId)
+        .toList();
+  }
+
+  int get activeMyCasesCount => _reports
+      .where((r) => r.isMine && r.status == ReportStatus.open && !r.flagged)
+      .length;
+
+  int get pendingClaimsCount => _reports
+      .where(
+        (r) =>
+            r.status == ReportStatus.open &&
+            r.claimStatus == ClaimStatus.pending,
+      )
+      .length;
 
   ItemReport? findById(String id) {
     for (final r in _reports) {
@@ -34,24 +97,208 @@ class ReFindStore extends ChangeNotifier {
     return null;
   }
 
+  void _hydrate() {
+    final raw = _storage.read(_storageKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic> &&
+            decoded['version'] == _schemaVersion) {
+          final rawReports = decoded['reports'];
+          if (rawReports is List) {
+            final parsed = rawReports
+                .whereType<Map<String, dynamic>>()
+                .map(ItemReport.fromJson)
+                .toList();
+            _reports
+              ..clear()
+              ..addAll(parsed);
+          }
+          final rawAlerts = decoded['autoMatchAlerts'];
+          if (rawAlerts is List) {
+            final parsedAlerts = rawAlerts
+                .whereType<Map<String, dynamic>>()
+                .map(AutoMatchAlert.fromJson)
+                .toList();
+            _autoMatchAlerts
+              ..clear()
+              ..addAll(parsedAlerts);
+          }
+          final rawSaved = decoded['savedReportIds'];
+          if (rawSaved is List) {
+            _savedReportIds
+              ..clear()
+              ..addAll(rawSaved.map((e) => e.toString()));
+          }
+          _nextCaseNumber =
+              (decoded['nextCaseNumber'] as int?) ?? _nextCaseNumber;
+          _darkMode = (decoded['darkMode'] as bool?) ?? false;
+          final rawUser = decoded['user'];
+          if (rawUser is Map<String, dynamic>) {
+            _user = UserProfile.fromJson(rawUser);
+          }
+          return;
+        }
+      } catch (_) {
+        // Corrupt or outdated payload: fall back to clean initial seed below.
+      }
+    }
+    _reports
+      ..clear()
+      ..addAll(buildInitialReports());
+    _autoMatchAlerts.clear();
+    _savedReportIds.clear();
+  }
+
+  Map<String, dynamic> _serializePayload({bool includeBinaryPhotos = true}) {
+    return <String, dynamic>{
+      'version': _schemaVersion,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'nextCaseNumber': _nextCaseNumber,
+      'darkMode': _darkMode,
+      'user': _user.toJson(),
+      'savedReportIds': _savedReportIds.toList(),
+      'autoMatchAlerts': _autoMatchAlerts.map((a) => a.toJson()).toList(),
+      'reports': _reports
+          .map((r) => r.toJson(includeBinaryPhotos: includeBinaryPhotos))
+          .toList(),
+    };
+  }
+
+  void _persist() {
+    try {
+      final fullPayload = jsonEncode(_serializePayload(includeBinaryPhotos: true));
+      final ok = _storage.write(_storageKey, fullPayload);
+      if (!ok) {
+        // Quota fallback: persist metadata & asset photos without raw uploaded blobs.
+        final compactPayload =
+            jsonEncode(_serializePayload(includeBinaryPhotos: false));
+        _storage.write(_storageKey, compactPayload);
+      }
+    } catch (_) {
+      // Never throw on storage errors during user actions.
+    }
+  }
+
+  String exportStateJson() {
+    const encoder = JsonEncoder.withIndent('  ');
+    return encoder.convert(_serializePayload(includeBinaryPhotos: false));
+  }
+
+  void resetDemoData() {
+    _storage.remove(_storageKey);
+    _reports
+      ..clear()
+      ..addAll(buildInitialReports());
+    _autoMatchAlerts.clear();
+    _savedReportIds.clear();
+    _lastCreatedAlerts = const [];
+    _nextCaseNumber = 2411;
+    _matchTargetReportId = null;
+    _matchFocusedCandidateId = null;
+    _mapFocusZoneId = null;
+    _user = _defaultUser;
+    _persist();
+    notifyListeners();
+  }
+
   void setActiveTab(NavTab tab) {
+    if (_activeTab == tab) return;
     _activeTab = tab;
     notifyListeners();
   }
 
+  void toggleSaved(String reportId) {
+    if (_savedReportIds.contains(reportId)) {
+      _savedReportIds.remove(reportId);
+    } else {
+      _savedReportIds.add(reportId);
+    }
+    _persist();
+    notifyListeners();
+  }
+
+  void jumpToMapZone(String zoneId) {
+    _mapFocusZoneId = zoneId;
+    _activeTab = NavTab.map;
+    notifyListeners();
+  }
+
+  void clearMapFocusZone() {
+    _mapFocusZoneId = null;
+  }
+
   void jumpToMatch(ItemReport report) {
     _matchTargetReportId = report.id;
+    _matchFocusedCandidateId = null;
     _activeTab = NavTab.match;
     notifyListeners();
   }
 
+  void jumpToMatchPair(String lostReportId, String foundReportId) {
+    _matchTargetReportId = lostReportId;
+    _matchFocusedCandidateId = foundReportId;
+    _activeTab = NavTab.match;
+    // Mark corresponding alert read automatically
+    for (var i = 0; i < _autoMatchAlerts.length; i++) {
+      final a = _autoMatchAlerts[i];
+      if (a.lostReportId == lostReportId &&
+          a.foundReportId == foundReportId &&
+          !a.isRead) {
+        _autoMatchAlerts[i] = a.copyWith(isRead: true);
+      }
+    }
+    _persist();
+    notifyListeners();
+  }
+
+  void clearMatchTarget() {
+    if (_matchTargetReportId == null && _matchFocusedCandidateId == null) return;
+    _matchTargetReportId = null;
+    _matchFocusedCandidateId = null;
+    notifyListeners();
+  }
+
+  void markAlertRead(String alertId) {
+    final idx = _autoMatchAlerts.indexWhere((a) => a.id == alertId);
+    if (idx == -1 || _autoMatchAlerts[idx].isRead) return;
+    _autoMatchAlerts[idx] = _autoMatchAlerts[idx].copyWith(isRead: true);
+    _persist();
+    notifyListeners();
+  }
+
+  void markAllAlertsRead() {
+    var changed = false;
+    for (var i = 0; i < _autoMatchAlerts.length; i++) {
+      if (!_autoMatchAlerts[i].isRead) {
+        _autoMatchAlerts[i] = _autoMatchAlerts[i].copyWith(isRead: true);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _persist();
+      notifyListeners();
+    }
+  }
+
+  void dismissAlert(String alertId) {
+    final before = _autoMatchAlerts.length;
+    _autoMatchAlerts.removeWhere((a) => a.id == alertId);
+    if (_autoMatchAlerts.length != before) {
+      _persist();
+      notifyListeners();
+    }
+  }
+
   void toggleDarkMode() {
     _darkMode = !_darkMode;
+    _persist();
     notifyListeners();
   }
 
   void updateUser(UserProfile next) {
     _user = next;
+    _persist();
     notifyListeners();
   }
 
@@ -79,7 +326,7 @@ class ReFindStore extends ChangeNotifier {
     final resolvedLng = lng ?? (zone.lng + (rng.nextDouble() - 0.5) * 0.0006);
 
     final created = ItemReport(
-      id: 'rep-${DateTime.now().millisecondsSinceEpoch}',
+      id: 'rep-${DateTime.now().microsecondsSinceEpoch}',
       caseCode: 'RF-${_nextCaseNumber++}',
       type: type,
       status: ReportStatus.open,
@@ -89,10 +336,12 @@ class ReFindStore extends ChangeNotifier {
       colorValue: color.color,
       brand: brand.trim().isEmpty ? 'Unbranded' : brand.trim(),
       description: description.trim(),
-      photos: photos,
-      visualTags: MatchEngine.inferVisualTags(category, color.name, '$title $description'),
+      photos: List<ItemPhoto>.from(photos),
+      visualTags:
+          MatchEngine.inferVisualTags(category, color.name, '$title $description'),
       buildingId: zone.id,
-      locationNote: locationNote.trim().isEmpty ? zone.name : locationNote.trim(),
+      locationNote:
+          locationNote.trim().isEmpty ? zone.name : locationNote.trim(),
       x: (zone.x + jitterX).clamp(35, 565),
       y: (zone.y + jitterY).clamp(35, 385),
       lat: resolvedLat,
@@ -109,8 +358,191 @@ class ReFindStore extends ChangeNotifier {
     );
 
     _reports.insert(0, created);
+    _lastCreatedAlerts = _runAutoMatchForReport(created);
+    _persist();
     notifyListeners();
+    unawaited(_refineAutoMatchWithPixels(created));
     return created;
+  }
+
+  /// Automatically matches newly added Found items against open Lost
+  /// applications (and newly added Lost applications against existing Found
+  /// items) so owners are alerted as soon as a matching product appears.
+  List<AutoMatchAlert> _runAutoMatchForReport(
+    ItemReport report, {
+    VisualSignature? querySignature,
+    Map<String, VisualSignature>? candidateSignatures,
+  }) {
+    if (report.status != ReportStatus.open || report.flagged) return const [];
+
+    final ranked = MatchEngine.rankCandidates(
+      query: MatchQuerySpec.fromReport(report),
+      allReports: _reports,
+      combinedMode: true,
+      querySignature: querySignature,
+      candidateSignatures: candidateSignatures,
+    );
+
+    final createdAlerts = <AutoMatchAlert>[];
+    for (final cand in ranked) {
+      final score = cand.breakdown.combinedScore;
+      if (score < autoMatchThreshold) continue;
+
+      final lost = report.type == ReportType.lost ? report : cand.report;
+      final found = report.type == ReportType.found ? report : cand.report;
+
+      // Only generate inbox alerts when at least one side belongs to an open
+      // Lost application (prioritizing user's own lost applications).
+      if (!lost.isMine && !found.isMine) continue;
+
+      final existingIdx = _autoMatchAlerts.indexWhere(
+        (a) => a.lostReportId == lost.id && a.foundReportId == found.id,
+      );
+
+      final zoneName = getCampusZone(found.buildingId).shortName;
+      final reason =
+          '${cand.breakdown.pixelMatched ? 'Pixel ${cand.breakdown.visualScore}%' : '${cand.breakdown.distanceMeters}m away'} · Found at $zoneName';
+
+      if (existingIdx != -1) {
+        final existing = _autoMatchAlerts[existingIdx];
+        if (score > existing.score ||
+            (cand.breakdown.pixelMatched && !existing.pixelMatched)) {
+          _autoMatchAlerts[existingIdx] = existing.copyWith(
+            score: score,
+            pixelMatched: cand.breakdown.pixelMatched,
+            reason: reason,
+          );
+        }
+        continue;
+      }
+
+      final alert = AutoMatchAlert(
+        id: 'am-${DateTime.now().microsecondsSinceEpoch}-${createdAlerts.length}',
+        lostReportId: lost.id,
+        foundReportId: found.id,
+        score: score,
+        pixelMatched: cand.breakdown.pixelMatched,
+        reason: reason,
+        createdAt: DateTime.now(),
+      );
+      _autoMatchAlerts.insert(0, alert);
+      createdAlerts.add(alert);
+    }
+
+    return createdAlerts;
+  }
+
+  /// Asynchronously extracts real pixel descriptors for a newly added report
+  /// and opposite-type open reports to upgrade auto-match scores using actual
+  /// image pixels.
+  Future<void> _refineAutoMatchWithPixels(ItemReport report) async {
+    if (report.photos.isEmpty) return;
+    final qSig = await VisualFeatureEngine.extractFromPhoto(report.photos.first);
+    if (qSig == null) return;
+
+    final opposite = _reports.where(
+      (r) =>
+          r.id != report.id &&
+          r.status == ReportStatus.open &&
+          !r.flagged &&
+          r.type != report.type &&
+          r.photos.isNotEmpty,
+    );
+    final candSigs = <String, VisualSignature>{};
+    for (final r in opposite) {
+      final s = await VisualFeatureEngine.extractFromPhoto(r.photos.first);
+      if (s != null) candSigs[r.id] = s;
+    }
+    if (candSigs.isEmpty) return;
+
+    final beforeCount = _autoMatchAlerts.length;
+    final added = _runAutoMatchForReport(
+      report,
+      querySignature: qSig,
+      candidateSignatures: candSigs,
+    );
+    if (added.isNotEmpty || _autoMatchAlerts.length != beforeCount) {
+      _persist();
+      notifyListeners();
+    }
+  }
+
+  ItemReport? updateReport({
+    required String reportId,
+    required ReportType type,
+    required String title,
+    required ItemCategory category,
+    required NamedColor color,
+    required String brand,
+    required String description,
+    required List<ItemPhoto> photos,
+    required String buildingId,
+    required String locationNote,
+    required DateTime occurredAt,
+    required String verificationQuestion,
+    required double lat,
+    required double lng,
+  }) {
+    final idx = _reports.indexWhere((r) => r.id == reportId);
+    if (idx == -1) return null;
+
+    final existing = _reports[idx];
+    final zone = getCampusZone(buildingId);
+    final updated = existing.copyWith(
+      type: type,
+      title: title.trim(),
+      category: category,
+      colorName: color.name,
+      colorValue: color.color,
+      brand: brand.trim().isEmpty ? 'Unbranded' : brand.trim(),
+      description: description.trim(),
+      photos: List<ItemPhoto>.from(photos),
+      visualTags:
+          MatchEngine.inferVisualTags(category, color.name, '$title $description'),
+      buildingId: zone.id,
+      locationNote:
+          locationNote.trim().isEmpty ? zone.name : locationNote.trim(),
+      x: zone.x,
+      y: zone.y,
+      lat: lat,
+      lng: lng,
+      occurredAt: occurredAt,
+      updatedAt: DateTime.now(),
+      verificationQuestion: verificationQuestion.trim().isEmpty
+          ? existing.verificationQuestion
+          : verificationQuestion.trim(),
+    );
+
+    _reports[idx] = updated;
+    _persist();
+    notifyListeners();
+    return updated;
+  }
+
+  bool deleteReport(String reportId) {
+    final idx = _reports.indexWhere((r) => r.id == reportId);
+    if (idx == -1) return false;
+
+    _reports.removeAt(idx);
+    _autoMatchAlerts.removeWhere(
+      (a) => a.lostReportId == reportId || a.foundReportId == reportId,
+    );
+    if (_matchTargetReportId == reportId) {
+      _matchTargetReportId = null;
+    }
+    if (_matchFocusedCandidateId == reportId) {
+      _matchFocusedCandidateId = null;
+    }
+    _persist();
+    notifyListeners();
+    return true;
+  }
+
+  String _generateHandoverCode(String caseCode) {
+    final rng = math.Random();
+    final digits = 1000 + rng.nextInt(9000);
+    final prefix = caseCode.split('-').last;
+    return 'HND-$prefix-$digits';
   }
 
   void sendMessage({
@@ -124,19 +556,83 @@ class ReFindStore extends ChangeNotifier {
 
     final existing = _reports[idx];
     final msg = HandoverMessage(
-      id: 'msg-${DateTime.now().millisecondsSinceEpoch}',
+      id: 'msg-${DateTime.now().microsecondsSinceEpoch}',
       senderName: _user.name,
       senderId: _user.studentId,
       text: text.trim(),
       timestamp: DateTime.now(),
       isVerificationAnswer: isVerificationAnswer,
-      suggestedMeetup: suggestedMeetup?.trim().isEmpty == true ? null : suggestedMeetup,
+      suggestedMeetup:
+          suggestedMeetup?.trim().isEmpty == true ? null : suggestedMeetup,
     );
+
+    final nextClaimStatus = isVerificationAnswer
+        ? (existing.claimStatus == ClaimStatus.approved
+            ? ClaimStatus.approved
+            : ClaimStatus.pending)
+        : existing.claimStatus;
+    final nextCode = isVerificationAnswer && existing.handoverCode == null
+        ? _generateHandoverCode(existing.caseCode)
+        : existing.handoverCode;
 
     _reports[idx] = existing.copyWith(
       messages: [...existing.messages, msg],
-      verifiedByCurrentUser: isVerificationAnswer ? true : existing.verifiedByCurrentUser,
+      verifiedByCurrentUser:
+          isVerificationAnswer ? true : existing.verifiedByCurrentUser,
+      claimStatus: nextClaimStatus,
+      handoverCode: nextCode,
     );
+    _persist();
+    notifyListeners();
+  }
+
+  void approveClaim(String reportId) {
+    final idx = _reports.indexWhere((r) => r.id == reportId);
+    if (idx == -1) return;
+
+    final existing = _reports[idx];
+    final code = existing.handoverCode ?? _generateHandoverCode(existing.caseCode);
+    final zone = getCampusZone(existing.buildingId);
+    final desk = zone.safeHandoverDesk ?? zone.name;
+
+    final confirmMsg = HandoverMessage(
+      id: 'msg-${DateTime.now().microsecondsSinceEpoch}',
+      senderName: _user.name,
+      senderId: _user.studentId,
+      text: 'Ownership confirmed. Show handover code $code at $desk.',
+      timestamp: DateTime.now(),
+      suggestedMeetup: desk,
+    );
+
+    _reports[idx] = existing.copyWith(
+      claimStatus: ClaimStatus.approved,
+      handoverCode: code,
+      verifiedByCurrentUser: true,
+      messages: [...existing.messages, confirmMsg],
+    );
+    _persist();
+    notifyListeners();
+  }
+
+  void rejectClaim(String reportId) {
+    final idx = _reports.indexWhere((r) => r.id == reportId);
+    if (idx == -1) return;
+
+    final existing = _reports[idx];
+    final rejectMsg = HandoverMessage(
+      id: 'msg-${DateTime.now().microsecondsSinceEpoch}',
+      senderName: _user.name,
+      senderId: _user.studentId,
+      text: 'The verification detail did not match. Please double-check and provide another distinguishing mark.',
+      timestamp: DateTime.now(),
+    );
+
+    _reports[idx] = existing.copyWith(
+      claimStatus: ClaimStatus.none,
+      clearHandoverCode: true,
+      messages: [...existing.messages, rejectMsg],
+    );
+    _persist();
     notifyListeners();
   }
 
@@ -148,11 +644,41 @@ class ReFindStore extends ChangeNotifier {
     final zone = getCampusZone(existing.buildingId);
     _reports[idx] = existing.copyWith(
       status: ReportStatus.reunited,
+      claimStatus: ClaimStatus.approved,
       resolvedAt: DateTime.now(),
       resolutionNote: resolutionNote?.trim().isNotEmpty == true
           ? resolutionNote!.trim()
           : 'Ownership verified and safely returned at ${zone.safeHandoverDesk ?? zone.name}.',
     );
+    _persist();
+    notifyListeners();
+  }
+
+  void reopenReport(String reportId) {
+    final idx = _reports.indexWhere((r) => r.id == reportId);
+    if (idx == -1) return;
+
+    final existing = _reports[idx];
+    _reports[idx] = existing.copyWith(
+      status: ReportStatus.open,
+      clearResolvedAt: true,
+      clearResolutionNote: true,
+      updatedAt: DateTime.now(),
+    );
+    _persist();
+    notifyListeners();
+  }
+
+  void flagReport(String reportId, {required String reason}) {
+    final idx = _reports.indexWhere((r) => r.id == reportId);
+    if (idx == -1) return;
+
+    final existing = _reports[idx];
+    _reports[idx] = existing.copyWith(
+      flagged: true,
+      flagReason: reason.trim().isEmpty ? 'Flagged by campus member' : reason.trim(),
+    );
+    _persist();
     notifyListeners();
   }
 }

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
+import '../widgets/handover_pass_sheet.dart';
 import '../widgets/item_media.dart';
+import '../widgets/report_modal.dart';
 
 class MyCasesView extends StatefulWidget {
   final ReFindStore store;
@@ -22,7 +25,10 @@ class MyCasesView extends StatefulWidget {
 }
 
 class _MyCasesViewState extends State<MyCasesView> {
+  static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
   bool _editingProfile = false;
+  String? _profileError;
   late TextEditingController _nameCtrl;
   late TextEditingController _idCtrl;
   late TextEditingController _emailCtrl;
@@ -44,18 +50,48 @@ class _MyCasesViewState extends State<MyCasesView> {
     super.dispose();
   }
 
+  void _showToast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        content: Text(message),
+      ),
+    );
+  }
+
   void _saveProfile() {
     final nextName = _nameCtrl.text.trim();
-    if (nextName.isEmpty) return;
+    final nextId = _idCtrl.text.trim();
+    final nextEmail = _emailCtrl.text.trim();
+
+    if (nextName.length < 2) {
+      setState(() => _profileError = 'Please enter your full name (at least 2 characters).');
+      return;
+    }
+    if (nextId.length < 3) {
+      setState(() => _profileError = 'Please enter a valid Student ID.');
+      return;
+    }
+    if (!_emailRegex.hasMatch(nextEmail)) {
+      setState(() => _profileError = 'Please enter a valid campus email address.');
+      return;
+    }
+
     widget.store.updateUser(
       widget.store.user.copyWith(
         name: nextName,
-        studentId: _idCtrl.text.trim().isEmpty ? 'GUEST' : _idCtrl.text.trim(),
-        email: _emailCtrl.text.trim(),
+        studentId: nextId,
+        email: nextEmail,
         isGuest: false,
       ),
     );
-    setState(() => _editingProfile = false);
+    setState(() {
+      _profileError = null;
+      _editingProfile = false;
+    });
+    _showToast('Profile saved.');
   }
 
   void _toggleGuest() {
@@ -85,12 +121,97 @@ class _MyCasesViewState extends State<MyCasesView> {
       _idCtrl.text = guest.studentId;
       _emailCtrl.text = guest.email;
     }
-    setState(() => _editingProfile = false);
+    setState(() {
+      _profileError = null;
+      _editingProfile = false;
+    });
+  }
+
+  Future<void> _editReport(ItemReport report) async {
+    final updated = await showReportModal(
+      context,
+      store: widget.store,
+      initialType: report.type,
+      editingReport: report,
+    );
+    if (updated != null) {
+      _showToast('${updated.caseCode} updated.');
+    }
+  }
+
+  Future<void> _confirmDeleteReport(ItemReport report) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete report?'),
+        content: Text(
+          'Remove ${report.caseCode} (${report.title}) permanently?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: context.palette.lost,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      widget.store.deleteReport(report.id);
+      _showToast('${report.caseCode} deleted.');
+    }
+  }
+
+  Future<void> _confirmResetDemo() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reset sample data?'),
+        content: const Text(
+          'This restores the default campus listings and clears locally saved changes on this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: context.palette.lost,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Reset data'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      widget.store.resetDemoData();
+      final u = widget.store.user;
+      _nameCtrl.text = u.name;
+      _idCtrl.text = u.studentId;
+      _emailCtrl.text = u.email;
+      _showToast('Campus dataset restored.');
+    }
+  }
+
+  Future<void> _exportJson() async {
+    final json = widget.store.exportStateJson();
+    await Clipboard.setData(ClipboardData(text: json));
+    _showToast('Backup JSON copied to clipboard.');
   }
 
   String _initials(String name) {
     final parts = name.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty) return 'RF';
+    if (parts.isEmpty || parts.first.isEmpty) return 'RF';
     if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
     return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
   }
@@ -110,6 +231,8 @@ class _MyCasesViewState extends State<MyCasesView> {
     final p = context.palette;
     final u = widget.store.user;
     final myReports = widget.store.reports.where((r) => r.isMine).toList();
+    final savedReports = widget.store.savedReports;
+    final autoAlerts = widget.store.autoMatchAlerts;
     final threads = widget.store.reports
         .where((r) => r.messages.isNotEmpty || r.verifiedByCurrentUser)
         .toList();
@@ -181,14 +304,36 @@ class _MyCasesViewState extends State<MyCasesView> {
                         ),
                       ),
                       TextButton(
-                        onPressed: () =>
-                            setState(() => _editingProfile = !_editingProfile),
+                        onPressed: () => setState(() {
+                          _profileError = null;
+                          _editingProfile = !_editingProfile;
+                        }),
                         child: Text(_editingProfile ? 'Close' : 'Edit'),
                       ),
                     ],
                   ),
                   if (_editingProfile) ...[
                     const SizedBox(height: 14),
+                    if (_profileError != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        decoration: BoxDecoration(
+                          color: p.lost.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          _profileError!,
+                          style: ReFindTypography.body(
+                            context,
+                            size: 12.5,
+                            color: p.lost,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
                     TextField(
                       controller: _nameCtrl,
                       decoration: const InputDecoration(labelText: 'Full name'),
@@ -201,6 +346,7 @@ class _MyCasesViewState extends State<MyCasesView> {
                     const SizedBox(height: 10),
                     TextField(
                       controller: _emailCtrl,
+                      keyboardType: TextInputType.emailAddress,
                       decoration:
                           const InputDecoration(labelText: 'Campus email'),
                     ),
@@ -237,13 +383,14 @@ class _MyCasesViewState extends State<MyCasesView> {
 
             const SizedBox(height: 14),
 
-            // Clean Android Settings List
+            // Clean Settings & Data List
             Container(
               decoration: BoxDecoration(
                 color: p.surface,
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: p.border),
               ),
+              clipBehavior: Clip.antiAlias,
               child: Column(
                 children: [
                   _SettingsTile(
@@ -270,6 +417,34 @@ class _MyCasesViewState extends State<MyCasesView> {
                           widget.store.updateUser(u.copyWith(matchAlerts: v)),
                     ),
                   ),
+                  Divider(height: 1, color: p.border),
+                  InkWell(
+                    onTap: _exportJson,
+                    child: _SettingsTile(
+                      icon: Icons.download_outlined,
+                      title: 'Export data backup',
+                      subtitle: 'Copy your cases & chats as JSON',
+                      trailing: Icon(
+                        Icons.copy_rounded,
+                        size: 18,
+                        color: p.muted,
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: p.border),
+                  InkWell(
+                    onTap: _confirmResetDemo,
+                    child: _SettingsTile(
+                      icon: Icons.restore_rounded,
+                      title: 'Reset sample data',
+                      subtitle: 'Restore default campus cases',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: p.muted,
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -279,6 +454,211 @@ class _MyCasesViewState extends State<MyCasesView> {
         final casesSection = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (autoAlerts.isNotEmpty) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Auto-match alerts (${autoAlerts.length})',
+                      style: ReFindTypography.display(context, size: 18),
+                    ),
+                  ),
+                  Text(
+                    'New found matches',
+                    style: ReFindTypography.body(
+                      context,
+                      size: 12,
+                      color: p.found,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: p.found.withValues(alpha: 0.35)),
+                  boxShadow: p.cardShadow,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: List.generate(autoAlerts.length, (i) {
+                    final alert = autoAlerts[i];
+                    final lost = widget.store.findById(alert.lostReportId);
+                    final found = widget.store.findById(alert.foundReportId);
+                    if (lost == null || found == null) {
+                      return const SizedBox.shrink();
+                    }
+                    return InkWell(
+                      onTap: () => widget.store.jumpToMatchPair(
+                        lost.id,
+                        found.id,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: alert.isRead
+                              ? Colors.transparent
+                              : p.found.withValues(alpha: 0.06),
+                          border: i > 0
+                              ? Border(top: BorderSide(color: p.border))
+                              : null,
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 48,
+                              child: ItemMedia(
+                                photo: found.photos.isNotEmpty
+                                    ? found.photos.first
+                                    : null,
+                                category: found.category,
+                                colorValue: found.colorValue,
+                                colorName: found.colorName,
+                                aspectRatio: 1,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${alert.score}% match for ${lost.title}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 13.5,
+                                      weight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Found: ${found.title} · ${alert.reason}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 12,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Dismiss alert',
+                              onPressed: () =>
+                                  widget.store.dismissAlert(alert.id),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 18,
+                                color: p.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
+            if (savedReports.isNotEmpty) ...[
+              Text(
+                'Saved watchlist (${savedReports.length})',
+                style: ReFindTypography.display(context, size: 18),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: p.border),
+                  boxShadow: p.cardShadow,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: List.generate(savedReports.length, (i) {
+                    final item = savedReports[i];
+                    final zone = getCampusZone(item.buildingId);
+                    return InkWell(
+                      onTap: () => widget.onOpenDetail(item),
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          border: i > 0
+                              ? Border(top: BorderSide(color: p.border))
+                              : null,
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 48,
+                              child: ItemMedia(
+                                photo: item.photos.isNotEmpty
+                                    ? item.photos.first
+                                    : null,
+                                category: item.category,
+                                colorValue: item.colorValue,
+                                colorName: item.colorName,
+                                aspectRatio: 1,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 13.5,
+                                      weight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${item.type == ReportType.lost ? 'Lost' : 'Found'} · ${zone.shortName} · ${item.caseCode}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 12,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Remove from watchlist',
+                              onPressed: () =>
+                                  widget.store.toggleSaved(item.id),
+                              icon: Icon(
+                                Icons.bookmark_rounded,
+                                size: 19,
+                                color: p.brand,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
             Row(
               children: [
                 Expanded(
@@ -320,6 +700,12 @@ class _MyCasesViewState extends State<MyCasesView> {
                     onInspect: () => widget.onOpenDetail(r),
                     onMatch: () => widget.store.jumpToMatch(r),
                     onResolve: () => widget.store.resolveReport(r.id),
+                    onReopen: () {
+                      widget.store.reopenReport(r.id);
+                      _showToast('${r.caseCode} reopened.');
+                    },
+                    onEdit: () => _editReport(r),
+                    onDelete: () => _confirmDeleteReport(r),
                   ),
                 ),
               ),
@@ -417,6 +803,21 @@ class _MyCasesViewState extends State<MyCasesView> {
                                 ],
                               ),
                             ),
+                            if (r.handoverCode != null &&
+                                r.status != ReportStatus.reunited)
+                              IconButton(
+                                tooltip: 'Open Handover Pass',
+                                onPressed: () => showHandoverPassSheet(
+                                  context,
+                                  store: widget.store,
+                                  report: r,
+                                ),
+                                icon: Icon(
+                                  Icons.qr_code_2_rounded,
+                                  size: 20,
+                                  color: p.brand,
+                                ),
+                              ),
                             Icon(
                               Icons.chevron_right_rounded,
                               size: 20,
@@ -526,6 +927,9 @@ class _CaseStatusCard extends StatelessWidget {
   final VoidCallback onInspect;
   final VoidCallback onMatch;
   final VoidCallback onResolve;
+  final VoidCallback onReopen;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
   const _CaseStatusCard({
     required this.report,
@@ -533,6 +937,9 @@ class _CaseStatusCard extends StatelessWidget {
     required this.onInspect,
     required this.onMatch,
     required this.onResolve,
+    required this.onReopen,
+    required this.onEdit,
+    required this.onDelete,
   });
 
   @override
@@ -554,66 +961,103 @@ class _CaseStatusCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell(
-            onTap: onInspect,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 60,
-                  child: ItemMedia(
-                    photo:
-                        report.photos.isNotEmpty ? report.photos.first : null,
-                    category: report.category,
-                    colorValue: report.colorValue,
-                    colorName: report.colorName,
-                    aspectRatio: 1,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: onInspect,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Row(
                     children: [
-                      Text(
-                        '${isReunited ? 'Reunited' : (report.type == ReportType.lost ? 'Lost' : 'Found')} · ${report.caseCode}',
-                        style: ReFindTypography.body(
-                          context,
-                          size: 12,
-                          weight: FontWeight.w700,
-                          color: isReunited
-                              ? p.reunited
-                              : (report.type == ReportType.lost
-                                  ? p.lost
-                                  : p.found),
+                      SizedBox(
+                        width: 60,
+                        child: ItemMedia(
+                          photo: report.photos.isNotEmpty
+                              ? report.photos.first
+                              : null,
+                          category: report.category,
+                          colorValue: report.colorValue,
+                          colorName: report.colorName,
+                          aspectRatio: 1,
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        report.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: ReFindTypography.display(
-                          context,
-                          size: 16,
-                          weight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        zone.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: ReFindTypography.body(
-                          context,
-                          size: 12,
-                          color: p.muted,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${isReunited ? 'Reunited' : (report.type == ReportType.lost ? 'Lost' : 'Found')} · ${report.caseCode}',
+                              style: ReFindTypography.body(
+                                context,
+                                size: 12,
+                                weight: FontWeight.w700,
+                                color: isReunited
+                                    ? p.reunited
+                                    : (report.type == ReportType.lost
+                                        ? p.lost
+                                        : p.found),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              report.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.display(
+                                context,
+                                size: 16,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              zone.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: ReFindTypography.body(
+                                context,
+                                size: 12,
+                                color: p.muted,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Report options',
+                color: p.surface,
+                icon: Icon(Icons.more_vert_rounded, size: 20, color: p.muted),
+                onSelected: (v) {
+                  if (v == 'edit') onEdit();
+                  if (v == 'reopen') onReopen();
+                  if (v == 'delete') onDelete();
+                },
+                itemBuilder: (ctx) => [
+                  if (!isReunited)
+                    const PopupMenuItem(
+                      value: 'edit',
+                      child: Text('Edit report'),
+                    ),
+                  if (isReunited)
+                    const PopupMenuItem(
+                      value: 'reopen',
+                      child: Text('Reopen case'),
+                    ),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text(
+                      'Delete report',
+                      style: TextStyle(color: p.lost),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
           const SizedBox(height: 12),
 
@@ -646,8 +1090,8 @@ class _CaseStatusCard extends StatelessWidget {
             ],
           ),
 
-          if (!isReunited) ...[
-            const SizedBox(height: 12),
+          const SizedBox(height: 12),
+          if (!isReunited)
             Row(
               children: [
                 Expanded(
@@ -684,8 +1128,24 @@ class _CaseStatusCard extends StatelessWidget {
                   ),
                 ),
               ],
+            )
+          else
+            SizedBox(
+              width: double.infinity,
+              height: 38,
+              child: OutlinedButton.icon(
+                onPressed: onReopen,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Reopen case'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: p.ink,
+                  side: BorderSide(color: p.borderStrong),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                ),
+              ),
             ),
-          ],
         ],
       ),
     );

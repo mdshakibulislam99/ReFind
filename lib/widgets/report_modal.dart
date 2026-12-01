@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../services/amap_geo_service.dart';
+import '../services/visual_feature_engine.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import 'amap_canvas.dart';
@@ -12,6 +14,7 @@ Future<ItemReport?> showReportModal(
   BuildContext context, {
   required ReFindStore store,
   required ReportType initialType,
+  ItemReport? editingReport,
 }) {
   return showModalBottomSheet<ItemReport>(
     context: context,
@@ -23,7 +26,8 @@ Future<ItemReport?> showReportModal(
     ),
     builder: (context) => _ReportBottomSheet(
       store: store,
-      initialType: initialType,
+      initialType: editingReport?.type ?? initialType,
+      editingReport: editingReport,
     ),
   );
 }
@@ -31,10 +35,12 @@ Future<ItemReport?> showReportModal(
 class _ReportBottomSheet extends StatefulWidget {
   final ReFindStore store;
   final ReportType initialType;
+  final ItemReport? editingReport;
 
   const _ReportBottomSheet({
     required this.store,
     required this.initialType,
+    this.editingReport,
   });
 
   @override
@@ -42,18 +48,26 @@ class _ReportBottomSheet extends StatefulWidget {
 }
 
 class _ReportBottomSheetState extends State<_ReportBottomSheet> {
+  static const int _maxPhotoBytes = 6 * 1024 * 1024; // 6 MB guard
+
   final ImagePicker _picker = ImagePicker();
   int _step = 0;
+  bool _submitting = false;
 
   late ReportType _type;
   ItemCategory _category = ItemCategory.drinkware;
   NamedColor _color = kItemColors.first;
+  bool _userPickedColor = false;
   String _buildingId = 'central-library';
   LatLng _pickedLatLng = LatLng(
     getCampusZone('central-library').lat,
     getCampusZone('central-library').lng,
   );
+  final AMapController _pickerMapController = AMapController();
+  AMapStyle _pickerMapStyle = AMapStyle.standard;
+  String _pickedPlaceLabel = getCampusZone('central-library').name;
   int _hoursAgo = 2;
+  DateTime? _preservedOccurredAt;
 
   final List<ItemPhoto> _photos = [];
   final _titleCtrl = TextEditingController();
@@ -63,14 +77,44 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
   final _verifyCtrl = TextEditingController();
   String? _error;
 
+  bool get _isEditing => widget.editingReport != null;
+
   @override
   void initState() {
     super.initState();
-    _type = widget.initialType;
+    final edit = widget.editingReport;
+    if (edit != null) {
+      _type = edit.type;
+      _category = edit.category;
+      _color = findNamedColor(edit.colorName);
+      _buildingId = edit.buildingId;
+      _pickedLatLng = LatLng(edit.lat, edit.lng);
+      _pickedPlaceLabel = getCampusZone(edit.buildingId).name;
+      _preservedOccurredAt = edit.occurredAt;
+      final elapsedHours = DateTime.now().difference(edit.occurredAt).inHours;
+      if (elapsedHours <= 1) {
+        _hoursAgo = 1;
+      } else if (elapsedHours <= 3) {
+        _hoursAgo = 2;
+      } else if (elapsedHours <= 10) {
+        _hoursAgo = 6;
+      } else {
+        _hoursAgo = 24;
+      }
+      _photos.addAll(edit.photos);
+      _titleCtrl.text = edit.title;
+      _brandCtrl.text = edit.brand == 'Unbranded' ? '' : edit.brand;
+      _descCtrl.text = edit.description;
+      _locationNoteCtrl.text = edit.locationNote;
+      _verifyCtrl.text = edit.verificationQuestion;
+    } else {
+      _type = widget.initialType;
+    }
   }
 
   @override
   void dispose() {
+    _pickerMapController.dispose();
     _titleCtrl.dispose();
     _brandCtrl.dispose();
     _descCtrl.dispose();
@@ -79,55 +123,174 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
     super.dispose();
   }
 
+  void _pickPoint(LatLng pt, {String? knownLabel}) {
+    final nearest = nearestCampusZone(pt.latitude, pt.longitude);
+    final dist =
+        geoDistanceMeters(pt.latitude, pt.longitude, nearest.lat, nearest.lng);
+    setState(() {
+      _pickedLatLng = pt;
+      _buildingId = nearest.id;
+      _pickedPlaceLabel = knownLabel ??
+          (dist <= 260
+              ? nearest.name
+              : '${pt.latitude.toStringAsFixed(4)}, ${pt.longitude.toStringAsFixed(4)}');
+    });
+    if (knownLabel != null && _locationNoteCtrl.text.trim().isEmpty) {
+      _locationNoteCtrl.text = knownLabel;
+    } else if (knownLabel == null && dist > 260) {
+      unawaited(_resolvePickedAddress(pt));
+    }
+  }
+
+  Future<void> _resolvePickedAddress(LatLng pt) async {
+    final addr = await _pickerMapController.reverseGeocode(pt);
+    if (!mounted) return;
+    if (_pickedLatLng == pt) {
+      setState(() => _pickedPlaceLabel = addr);
+    }
+  }
+
+  void _handleSearchSelect(GeoPlaceResult place) {
+    _pickPoint(place.point, knownLabel: place.name);
+  }
+
   Future<void> _pickPhoto(ImageSource source) async {
-    if (_photos.length >= 4) return;
+    if (_photos.length >= 4) {
+      setState(() => _error = 'You can attach up to 4 photos per report.');
+      return;
+    }
     try {
-      final file = await _picker.pickImage(source: source, maxWidth: 1200);
+      final file = await _picker.pickImage(
+        source: source,
+        maxWidth: 1200,
+        imageQuality: 82,
+      );
       if (file == null) return;
       final bytes = await file.readAsBytes();
       if (!mounted) return;
+      if (bytes.length > _maxPhotoBytes) {
+        setState(
+          () => _error = 'Photo is too large (max 6 MB). Choose a smaller image.',
+        );
+        return;
+      }
+      final photo = ItemPhoto.memory(bytes, label: file.name);
       setState(() {
-        _photos.add(ItemPhoto.memory(bytes, label: file.name));
+        _error = null;
+        _photos.add(photo);
       });
+      // Extract real pixel signature in background to cache & auto-detect color
+      unawaited(
+        VisualFeatureEngine.extractFromPhoto(photo).then((sig) {
+          if (!mounted || sig == null) return;
+          if (!_userPickedColor && !_isEditing && _photos.length == 1) {
+            setState(() => _color = findNamedColor(sig.detectedColorName));
+          }
+        }),
+      );
     } catch (_) {
-      // Cancelled or unavailable
+      if (!mounted) return;
+      setState(
+        () => _error = 'Unable to read photo from device. Please try again.',
+      );
     }
   }
 
   void _next() {
+    if (_submitting) return;
     setState(() => _error = null);
-    if (_step == 0 && _titleCtrl.text.trim().length < 4) {
-      setState(() => _error = 'Please enter an item title (at least 4 characters).');
-      return;
+
+    if (_step == 0) {
+      final title = _titleCtrl.text.trim();
+      if (title.length < 4) {
+        setState(
+          () => _error = 'Please enter an item title (at least 4 characters).',
+        );
+        return;
+      }
+      if (title.length > 120) {
+        setState(
+          () => _error = 'Item title must be 120 characters or fewer.',
+        );
+        return;
+      }
+      if (_descCtrl.text.trim().length > 600) {
+        setState(
+          () => _error = 'Description must be 600 characters or fewer.',
+        );
+        return;
+      }
     }
+
     if (_step < 2) {
       setState(() => _step += 1);
-    } else {
-      final created = widget.store.addReport(
+      return;
+    }
+
+    final verifyText = _verifyCtrl.text.trim();
+    if (verifyText.isNotEmpty && verifyText.length < 8) {
+      setState(
+        () => _error =
+            'Verification question should be at least 8 characters (or leave blank to use default).',
+      );
+      return;
+    }
+
+    setState(() => _submitting = true);
+
+    final description = _descCtrl.text.trim().isEmpty
+        ? '${_color.name} ${_category.label.toLowerCase()} near ${getCampusZone(_buildingId).name}.'
+        : _descCtrl.text.trim();
+    final occurredAt = _preservedOccurredAt ??
+        DateTime.now().subtract(Duration(hours: _hoursAgo));
+
+    ItemReport? result;
+    if (_isEditing) {
+      result = widget.store.updateReport(
+        reportId: widget.editingReport!.id,
         type: _type,
         title: _titleCtrl.text,
         category: _category,
         color: _color,
         brand: _brandCtrl.text,
-        description: _descCtrl.text.trim().isEmpty
-            ? '${_color.name} ${_category.label.toLowerCase()} near ${getCampusZone(_buildingId).name}.'
-            : _descCtrl.text,
+        description: description,
         photos: List<ItemPhoto>.from(_photos),
         buildingId: _buildingId,
         locationNote: _locationNoteCtrl.text,
-        occurredAt: DateTime.now().subtract(Duration(hours: _hoursAgo)),
-        verificationQuestion: _verifyCtrl.text,
+        occurredAt: occurredAt,
+        verificationQuestion: verifyText,
         lat: _pickedLatLng.latitude,
         lng: _pickedLatLng.longitude,
       );
-      Navigator.of(context).pop(created);
+    } else {
+      result = widget.store.addReport(
+        type: _type,
+        title: _titleCtrl.text,
+        category: _category,
+        color: _color,
+        brand: _brandCtrl.text,
+        description: description,
+        photos: List<ItemPhoto>.from(_photos),
+        buildingId: _buildingId,
+        locationNote: _locationNoteCtrl.text,
+        occurredAt: occurredAt,
+        verificationQuestion: verifyText,
+        lat: _pickedLatLng.latitude,
+        lng: _pickedLatLng.longitude,
+      );
+    }
+
+    if (mounted) {
+      Navigator.of(context).pop(result);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final titles = ['Item details', 'Campus location', 'Ownership check'];
+    final titles = _isEditing
+        ? ['Edit item details', 'Edit location', 'Edit ownership check']
+        : ['Item details', 'Campus location', 'Ownership check'];
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -164,7 +327,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                           style: ReFindTypography.display(context, size: 20),
                         ),
                         Text(
-                          'Step ${_step + 1} of 3',
+                          'Step ${_step + 1} of 3${_isEditing ? ' · ${widget.editingReport!.caseCode}' : ''}',
                           style: ReFindTypography.body(
                             context,
                             size: 12.5,
@@ -251,7 +414,12 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                       SizedBox(
                         height: 48,
                         child: OutlinedButton(
-                          onPressed: () => setState(() => _step -= 1),
+                          onPressed: _submitting
+                              ? null
+                              : () => setState(() {
+                                    _error = null;
+                                    _step -= 1;
+                                  }),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: p.ink,
                             side: BorderSide(color: p.borderStrong),
@@ -268,7 +436,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                       child: SizedBox(
                         height: 48,
                         child: FilledButton(
-                          onPressed: _next,
+                          onPressed: _submitting ? null : _next,
                           style: FilledButton.styleFrom(
                             backgroundColor: p.primaryButtonBg,
                             foregroundColor: p.primaryButtonFg,
@@ -277,7 +445,9 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                             ),
                           ),
                           child: Text(
-                            _step < 2 ? 'Continue' : 'Post report',
+                            _step < 2
+                                ? 'Continue'
+                                : (_isEditing ? 'Save changes' : 'Post report'),
                             style: ReFindTypography.body(
                               context,
                               size: 14.5,
@@ -327,7 +497,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         ),
         const SizedBox(height: 16),
 
-        // Android Camera + Gallery Photo Strip
+        // Camera + Gallery Photo Strip
         Text(
           'Photos (optional, up to 4)',
           style: ReFindTypography.body(
@@ -365,6 +535,16 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
               itemCount: _photos.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, idx) {
+                final photo = _photos[idx];
+                Widget preview;
+                if (photo.bytes != null) {
+                  preview = Image.memory(photo.bytes!, fit: BoxFit.cover);
+                } else if (photo.assetPath != null) {
+                  preview = Image.asset(photo.assetPath!, fit: BoxFit.cover);
+                } else {
+                  preview = Container(color: p.subtle);
+                }
+
                 return Stack(
                   children: [
                     ClipRRect(
@@ -372,12 +552,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                       child: SizedBox(
                         width: 74,
                         height: 74,
-                        child: _photos[idx].bytes != null
-                            ? Image.memory(
-                                _photos[idx].bytes!,
-                                fit: BoxFit.cover,
-                              )
-                            : Container(color: p.subtle),
+                        child: preview,
                       ),
                     ),
                     Positioned(
@@ -410,9 +585,11 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         const SizedBox(height: 16),
         TextField(
           controller: _titleCtrl,
+          maxLength: 120,
           decoration: const InputDecoration(
             labelText: 'Item name',
             hintText: 'e.g. Matte navy water bottle',
+            counterText: '',
           ),
         ),
         const SizedBox(height: 14),
@@ -471,7 +648,10 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
           children: kItemColors.map((named) {
             final active = _color.name == named.name;
             return GestureDetector(
-              onTap: () => setState(() => _color = named),
+              onTap: () => setState(() {
+                _color = named;
+                _userPickedColor = true;
+              }),
               child: Container(
                 width: 34,
                 height: 34,
@@ -500,15 +680,18 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         const SizedBox(height: 14),
         TextField(
           controller: _brandCtrl,
+          maxLength: 60,
           decoration: const InputDecoration(
             labelText: 'Brand (optional)',
             hintText: 'Sony, Hydro Flask, Herschel…',
+            counterText: '',
           ),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _descCtrl,
           maxLines: 3,
+          maxLength: 600,
           decoration: const InputDecoration(
             labelText: 'Description',
             hintText: 'Visible stickers, marks, or straps…',
@@ -520,18 +703,17 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
 
   Widget _buildStep2(BuildContext context) {
     final p = context.palette;
-    final zone = getCampusZone(_buildingId);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Tap on AMap to pin where it was ${_type == ReportType.lost ? 'last seen' : 'found'}',
+          'Search a place, use GPS, or tap on AMap to pin where it was ${_type == ReportType.lost ? 'last seen' : 'found'}',
           style: ReFindTypography.body(context, size: 13.5, color: p.muted),
         ),
         const SizedBox(height: 10),
         Container(
-          height: 230,
+          height: 290,
           width: double.infinity,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
@@ -539,32 +721,30 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
           ),
           clipBehavior: Clip.antiAlias,
           child: AMapCanvas(
+            controller: _pickerMapController,
             initialCenter: _pickedLatLng,
             initialZoom: 16.0,
-            onTap: (pt) {
-              final nearest = nearestCampusZone(pt.latitude, pt.longitude);
-              setState(() {
-                _pickedLatLng = pt;
-                _buildingId = nearest.id;
-              });
-            },
-            markers: [
-              Marker(
+            style: _pickerMapStyle,
+            enableSearch: true,
+            searchHint: 'Search campus or China address…',
+            onToggleStyle: (next) => setState(() => _pickerMapStyle = next),
+            onPlaceSelected: _handleSearchSelect,
+            onTap: _pickPoint,
+            pins: [
+              AMapPin(
+                id: 'picked-point',
                 point: _pickedLatLng,
-                width: 38,
-                height: 38,
-                child: Icon(
-                  Icons.location_on_rounded,
-                  size: 36,
-                  color: _type == ReportType.lost ? p.lost : p.found,
-                ),
+                color: _type == ReportType.lost ? p.lost : p.found,
+                label: _pickedPlaceLabel,
+                glyph: _type == ReportType.lost ? '!' : '✓',
+                selected: true,
               ),
             ],
           ),
         ),
         const SizedBox(height: 10),
         Text(
-          'Pinned near ${zone.name} (${_pickedLatLng.latitude.toStringAsFixed(4)}, ${_pickedLatLng.longitude.toStringAsFixed(4)})',
+          'Pinned at $_pickedPlaceLabel (${_pickedLatLng.latitude.toStringAsFixed(4)}, ${_pickedLatLng.longitude.toStringAsFixed(4)})',
           style: ReFindTypography.body(
             context,
             size: 12.5,
@@ -575,9 +755,11 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         const SizedBox(height: 14),
         TextField(
           controller: _locationNoteCtrl,
+          maxLength: 140,
           decoration: const InputDecoration(
             labelText: 'Floor, room, or bench',
             hintText: 'e.g. 2nd floor east tables',
+            counterText: '',
           ),
         ),
         const SizedBox(height: 14),
@@ -601,7 +783,10 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
           ].map((e) {
             final active = _hoursAgo == e.$1;
             return InkWell(
-              onTap: () => setState(() => _hoursAgo = e.$1),
+              onTap: () => setState(() {
+                _hoursAgo = e.$1;
+                _preservedOccurredAt = null;
+              }),
               borderRadius: BorderRadius.circular(10),
               child: Container(
                 padding:
@@ -646,6 +831,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         TextField(
           controller: _verifyCtrl,
           maxLines: 2,
+          maxLength: 200,
           decoration: const InputDecoration(
             labelText: 'Verification question',
             hintText: 'e.g. What initials are scratched on the bottom?',

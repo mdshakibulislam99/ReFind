@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../models/refind_models.dart';
+import '../services/visual_feature_engine.dart';
 
 const List<NamedColor> kItemColors = [
   NamedColor('Navy', Color(0xFF1E3A5F)),
@@ -638,6 +639,8 @@ class MatchQuerySpec {
   final String buildingId;
   final double x;
   final double y;
+  final double? lat;
+  final double? lng;
   final DateTime occurredAt;
   final List<String> visualTags;
   final ItemPhoto? queryPhoto;
@@ -653,6 +656,8 @@ class MatchQuerySpec {
     required this.buildingId,
     required this.x,
     required this.y,
+    this.lat,
+    this.lng,
     required this.occurredAt,
     this.visualTags = const [],
     this.queryPhoto,
@@ -670,6 +675,8 @@ class MatchQuerySpec {
       buildingId: r.buildingId,
       x: r.x,
       y: r.y,
+      lat: r.lat,
+      lng: r.lng,
       occurredAt: r.occurredAt,
       visualTags: r.visualTags,
       queryPhoto: r.photos.isNotEmpty ? r.photos.first : null,
@@ -772,6 +779,9 @@ class MatchEngine {
     required MatchQuerySpec query,
     required List<ItemReport> allReports,
     required bool combinedMode,
+    bool searchAllTypes = false,
+    VisualSignature? querySignature,
+    Map<String, VisualSignature>? candidateSignatures,
   }) {
     final oppositeType =
         query.queryType == ReportType.lost ? ReportType.found : ReportType.lost;
@@ -779,19 +789,29 @@ class MatchEngine {
         .where(
           (r) =>
               r.status == ReportStatus.open &&
-              r.type == oppositeType &&
+              !r.flagged &&
+              (searchAllTypes || r.type == oppositeType) &&
               r.id != query.excludeReportId,
         )
         .toList();
 
+    final resolvedQuerySig =
+        querySignature ?? VisualFeatureEngine.getCached(query.queryPhoto);
     final queryTags = query.visualTags.isNotEmpty
         ? query.visualTags
-        : inferVisualTags(query.category, query.colorName, '${query.title} ${query.description}');
+        : inferVisualTags(
+            query.category,
+            query.colorName,
+            '${query.title} ${query.description}',
+          );
+    final queryZone = getCampusZone(query.buildingId);
+    final queryLat = query.lat ?? queryZone.lat;
+    final queryLng = query.lng ?? queryZone.lng;
 
     final scored = pool.map((cand) {
       // 1. Context Score (0..100)
       final catPts = query.category == null
-          ? 15
+          ? 18
           : (query.category == cand.category ? 30 : 4);
 
       final colSim = _colorSim(query.colorName, cand.colorName);
@@ -804,17 +824,18 @@ class MatchEngine {
         '${query.title} ${query.description} ${query.brand}',
         '${cand.title} ${cand.description} ${cand.brand}',
       );
-      final colorAttrPts = (colSim * 12 + brandBonus + kwSim * 8).round().clamp(0, 25);
+      final colorAttrPts =
+          (colSim * 12 + brandBonus + kwSim * 8).round().clamp(0, 25);
 
-      final dist = distanceMeters(query.x, query.y, cand.x, cand.y);
+      final dist = geoDistanceMeters(queryLat, queryLng, cand.lat, cand.lng);
       int proxPts = 4;
       if (query.buildingId.isNotEmpty && query.buildingId == cand.buildingId) {
         proxPts = 25;
-      } else if (dist <= 90) {
+      } else if (dist <= 120) {
         proxPts = 22;
-      } else if (dist <= 180) {
+      } else if (dist <= 260) {
         proxPts = 16;
-      } else if (dist <= 280) {
+      } else if (dist <= 450) {
         proxPts = 10;
       }
 
@@ -837,78 +858,104 @@ class MatchEngine {
         timePts = 3;
       }
 
-      final contextScore = (catPts + colorAttrPts + proxPts + timePts).clamp(0, 100);
+      final contextScore =
+          (catPts + colorAttrPts + proxPts + timePts).clamp(0, 100);
       final zone = getCampusZone(cand.buildingId);
       final contextChips = <String>[
-        if (query.category == cand.category) 'Same category (${cand.category.label})',
+        if (query.category == cand.category)
+          'Same category (${cand.category.label})',
         if (colSim >= 0.8) 'Matching color family (${cand.colorName})',
         query.buildingId == cand.buildingId
             ? 'Same building (${zone.shortName})'
             : '${dist}m away (${zone.shortName})',
       ];
 
-      // 2. Visual Embedding & Feature Similarity (when combinedMode is enabled)
+      // 2. Real Pixel-Level Visual Matching (HSV Histogram + Sobel HOG + dHash/aHash + Spatial Grid)
       int? visualScore;
+      bool pixelMatched = false;
+      int? colorSimScore;
+      int? shapeSimScore;
+      int? spatialSimScore;
+      int? structureSimScore;
+      List<Color> queryPalette = const [];
+      List<Color> candidatePalette = const [];
       String visualReasoning =
           'Ranked using item metadata, campus building distance, and time window only.';
 
       if (combinedMode) {
-        final candTags = cand.visualTags.isNotEmpty
-            ? cand.visualTags
-            : inferVisualTags(cand.category, cand.colorName, '${cand.title} ${cand.description}');
-        final qSet = queryTags.toSet();
-        final cSet = candTags.toSet();
-        final shared = qSet.intersection(cSet);
-        final union = qSet.union(cSet);
-        final jaccard = union.isEmpty ? 0.0 : shared.length / union.length;
+        final candPhoto = cand.photos.isNotEmpty ? cand.photos.first : null;
+        final candSig = candidateSignatures?[cand.id] ??
+            VisualFeatureEngine.getCached(candPhoto);
 
-        final sameAssetPhoto = query.queryPhoto?.assetPath != null &&
-            cand.photos.isNotEmpty &&
-            query.queryPhoto!.assetPath == cand.photos.first.assetPath;
+        if (resolvedQuerySig != null && candSig != null) {
+          // Real pixel-to-pixel computer vision comparison
+          final pixel = VisualFeatureEngine.compare(resolvedQuerySig, candSig);
+          pixelMatched = true;
+          visualScore = pixel.overallScore;
+          colorSimScore = pixel.colorScore;
+          shapeSimScore = pixel.shapeScore;
+          spatialSimScore = pixel.spatialScore;
+          structureSimScore = pixel.structureScore;
+          queryPalette = pixel.queryPalette;
+          candidatePalette = pixel.candidatePalette;
+          visualReasoning = pixel.explanation;
+        } else {
+          // Transparent metadata fallback when one or both listings lack photos
+          final candTags = cand.visualTags.isNotEmpty
+              ? cand.visualTags
+              : inferVisualTags(
+                  cand.category,
+                  cand.colorName,
+                  '${cand.title} ${cand.description}',
+                );
+          final qSet = queryTags.toSet();
+          final cSet = candTags.toSet();
+          final shared = qSet.intersection(cSet);
+          final union = qSet.union(cSet);
+          final jaccard = union.isEmpty ? 0.0 : shared.length / union.length;
 
-        double rawVisual = jaccard * 78 + colSim * 18;
-        if (sameAssetPhoto) {
-          rawVisual = math.max(rawVisual, 95);
-        } else if (query.category != null && query.category != cand.category) {
-          rawVisual = math.min(rawVisual, 22);
-        }
-        // Penalize look-alike material mismatch (e.g. plain translucent plastic vs matte steel w/ sticker)
-        if (qSet.contains('mountain_sticker') && cSet.contains('plain_no_decals')) {
-          rawVisual = math.min(rawVisual, 44);
-        }
-        if (qSet.contains('stainless_steel') && cSet.contains('translucent_plastic')) {
-          rawVisual = math.min(rawVisual, 42);
-        }
+          double rawMetaVisual = jaccard * 72 + colSim * 18;
+          if (query.category != null && query.category != cand.category) {
+            rawMetaVisual = math.min(rawMetaVisual, 22);
+          }
+          if (qSet.contains('mountain_sticker') &&
+              cSet.contains('plain_no_decals')) {
+            rawMetaVisual = math.min(rawMetaVisual, 44);
+          }
+          if (qSet.contains('stainless_steel') &&
+              cSet.contains('translucent_plastic')) {
+            rawMetaVisual = math.min(rawMetaVisual, 42);
+          }
 
-        visualScore = rawVisual.round().clamp(8, 97);
-
-        if (sameAssetPhoto || visualScore >= 86) {
+          visualScore = rawMetaVisual.round().clamp(8, 92);
           final prettyTraits = shared
               .take(3)
               .map((t) => t.replaceAll('_', ' '))
               .join(', ');
-          visualReasoning =
-              'Strong visual correspondence across $prettyTraits despite lighting and angle differences.';
-        } else if (visualScore >= 65) {
-          final prettyTraits = shared
-              .take(2)
-              .map((t) => t.replaceAll('_', ' '))
-              .join(' and ');
-          visualReasoning = prettyTraits.isNotEmpty
-              ? 'Consistent silhouette and visual cues ($prettyTraits); confirm private detail before handover.'
-              : 'Similar overall form factor and color palette; verify distinguishing markings.';
-        } else if (query.category == cand.category) {
-          visualReasoning =
-              'Same category look-alike, but visual finish, surface markings, or hardware details differ.';
-        } else {
-          visualReasoning =
-              'Distinct object silhouette and material profile from the query item.';
+          visualReasoning = candPhoto == null
+              ? (prettyTraits.isNotEmpty
+                  ? 'Text-only listing (no photo): attribute match on $prettyTraits.'
+                  : 'Text-only listing (no photo): ranked by color, category, and location.')
+              : 'Analyzing photo metadata ($prettyTraits).';
         }
       }
 
-      final combinedScore = visualScore != null
-          ? (visualScore * 0.55 + contextScore * 0.45).round().clamp(0, 100)
-          : contextScore;
+      // Weight real pixel matching strongly when comparing two actual photos
+      final int combinedScore;
+      if (visualScore != null) {
+        if (pixelMatched) {
+          final visualWeight = query.category == null ? 0.78 : 0.68;
+          combinedScore =
+              (visualScore * visualWeight + contextScore * (1 - visualWeight))
+                  .round()
+                  .clamp(0, 100);
+        } else {
+          combinedScore =
+              (visualScore * 0.50 + contextScore * 0.50).round().clamp(0, 100);
+        }
+      } else {
+        combinedScore = contextScore;
+      }
 
       return MatchCandidate(
         report: cand,
@@ -926,13 +973,22 @@ class MatchEngine {
           contextSummary: contextChips.join(' · '),
           baselineRank: 0,
           combinedRank: 0,
+          pixelMatched: pixelMatched,
+          colorSimScore: colorSimScore,
+          shapeSimScore: shapeSimScore,
+          spatialSimScore: spatialSimScore,
+          structureSimScore: structureSimScore,
+          queryPalette: queryPalette,
+          candidatePalette: candidatePalette,
         ),
       );
     }).toList();
 
     // Compute Baseline Rank
     final byBaseline = [...scored]
-      ..sort((a, b) => b.breakdown.contextScore.compareTo(a.breakdown.contextScore));
+      ..sort(
+        (a, b) => b.breakdown.contextScore.compareTo(a.breakdown.contextScore),
+      );
     final baselineRankById = <String, int>{};
     for (var i = 0; i < byBaseline.length; i++) {
       baselineRankById[byBaseline[i].report.id] = i + 1;
@@ -940,8 +996,10 @@ class MatchEngine {
 
     // Compute Active Order
     scored.sort((a, b) {
-      final sa = combinedMode ? a.breakdown.combinedScore : a.breakdown.contextScore;
-      final sb = combinedMode ? b.breakdown.combinedScore : b.breakdown.contextScore;
+      final sa =
+          combinedMode ? a.breakdown.combinedScore : a.breakdown.contextScore;
+      final sb =
+          combinedMode ? b.breakdown.combinedScore : b.breakdown.contextScore;
       return sb.compareTo(sa);
     });
 

@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 enum ReportType { lost, found }
 
 enum ReportStatus { open, reunited }
+
+enum ClaimStatus { none, pending, approved }
 
 enum ItemCategory {
   drinkware('Drinkware'),
@@ -16,6 +19,13 @@ enum ItemCategory {
 
   final String label;
   const ItemCategory(this.label);
+
+  static ItemCategory fromName(String? value) {
+    for (final c in ItemCategory.values) {
+      if (c.name == value) return c;
+    }
+    return ItemCategory.accessories;
+  }
 }
 
 class NamedColor {
@@ -53,8 +63,42 @@ class ItemPhoto {
   final Uint8List? bytes;
   final String label;
 
-  const ItemPhoto.asset(this.assetPath, {this.label = 'Item photo'}) : bytes = null;
-  const ItemPhoto.memory(this.bytes, {this.label = 'Uploaded photo'}) : assetPath = null;
+  /// Upper bound for inline base64 persistence (~300 KB) to prevent browser
+  /// localStorage quota overflow.
+  static const int maxPersistedPhotoBytes = 300 * 1024;
+
+  const ItemPhoto.asset(this.assetPath, {this.label = 'Item photo'})
+      : bytes = null;
+  const ItemPhoto.memory(this.bytes, {this.label = 'Uploaded photo'})
+      : assetPath = null;
+
+  Map<String, dynamic> toJson({bool includeBinary = true}) {
+    final canEmbedBytes = includeBinary &&
+        bytes != null &&
+        bytes!.length <= maxPersistedPhotoBytes;
+    return <String, dynamic>{
+      if (assetPath != null) 'assetPath': assetPath,
+      if (canEmbedBytes) 'bytesBase64': base64Encode(bytes!),
+      'label': label,
+    };
+  }
+
+  static ItemPhoto? fromJson(Map<String, dynamic> json) {
+    final label = (json['label'] as String?) ?? 'Item photo';
+    final asset = json['assetPath'] as String?;
+    if (asset != null && asset.isNotEmpty) {
+      return ItemPhoto.asset(asset, label: label);
+    }
+    final b64 = json['bytesBase64'] as String?;
+    if (b64 != null && b64.isNotEmpty) {
+      try {
+        return ItemPhoto.memory(base64Decode(b64), label: label);
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
 }
 
 class HandoverMessage {
@@ -75,6 +119,30 @@ class HandoverMessage {
     this.isVerificationAnswer = false,
     this.suggestedMeetup,
   });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'senderName': senderName,
+        'senderId': senderId,
+        'text': text,
+        'timestamp': timestamp.toIso8601String(),
+        'isVerificationAnswer': isVerificationAnswer,
+        if (suggestedMeetup != null) 'suggestedMeetup': suggestedMeetup,
+      };
+
+  factory HandoverMessage.fromJson(Map<String, dynamic> json) {
+    return HandoverMessage(
+      id: (json['id'] as String?) ??
+          'msg-${DateTime.now().millisecondsSinceEpoch}',
+      senderName: (json['senderName'] as String?) ?? 'Campus User',
+      senderId: (json['senderId'] as String?) ?? 'UNKNOWN',
+      text: (json['text'] as String?) ?? '',
+      timestamp: DateTime.tryParse((json['timestamp'] as String?) ?? '') ??
+          DateTime.now(),
+      isVerificationAnswer: (json['isVerificationAnswer'] as bool?) ?? false,
+      suggestedMeetup: json['suggestedMeetup'] as String?,
+    );
+  }
 }
 
 class ItemReport {
@@ -98,12 +166,17 @@ class ItemReport {
   final double lng;
   final DateTime occurredAt;
   final DateTime createdAt;
+  final DateTime? updatedAt;
   final List<String> routeZoneIds;
   final String reporterName;
   final String reporterId;
   final bool isMine;
   final String verificationQuestion;
   final bool verifiedByCurrentUser;
+  final ClaimStatus claimStatus;
+  final String? handoverCode;
+  final bool flagged;
+  final String? flagReason;
   final List<HandoverMessage> messages;
   final DateTime? resolvedAt;
   final String? resolutionNote;
@@ -129,54 +202,207 @@ class ItemReport {
     required this.lng,
     required this.occurredAt,
     required this.createdAt,
+    this.updatedAt,
     this.routeZoneIds = const [],
     required this.reporterName,
     required this.reporterId,
     this.isMine = false,
     required this.verificationQuestion,
     this.verifiedByCurrentUser = false,
+    this.claimStatus = ClaimStatus.none,
+    this.handoverCode,
+    this.flagged = false,
+    this.flagReason,
     this.messages = const [],
     this.resolvedAt,
     this.resolutionNote,
   });
 
   ItemReport copyWith({
+    ReportType? type,
     ReportStatus? status,
+    String? title,
+    ItemCategory? category,
+    String? colorName,
+    Color? colorValue,
+    String? brand,
+    String? description,
+    List<ItemPhoto>? photos,
+    List<String>? visualTags,
+    String? buildingId,
+    String? locationNote,
+    double? x,
+    double? y,
+    double? lat,
+    double? lng,
+    DateTime? occurredAt,
+    DateTime? updatedAt,
+    List<String>? routeZoneIds,
+    String? verificationQuestion,
     bool? verifiedByCurrentUser,
+    ClaimStatus? claimStatus,
+    String? handoverCode,
+    bool clearHandoverCode = false,
+    bool? flagged,
+    String? flagReason,
     List<HandoverMessage>? messages,
     DateTime? resolvedAt,
+    bool clearResolvedAt = false,
     String? resolutionNote,
+    bool clearResolutionNote = false,
   }) {
     return ItemReport(
       id: id,
       caseCode: caseCode,
-      type: type,
+      type: type ?? this.type,
       status: status ?? this.status,
-      title: title,
-      category: category,
-      colorName: colorName,
-      colorValue: colorValue,
-      brand: brand,
-      description: description,
-      photos: photos,
-      visualTags: visualTags,
-      buildingId: buildingId,
-      locationNote: locationNote,
-      x: x,
-      y: y,
-      lat: lat,
-      lng: lng,
-      occurredAt: occurredAt,
+      title: title ?? this.title,
+      category: category ?? this.category,
+      colorName: colorName ?? this.colorName,
+      colorValue: colorValue ?? this.colorValue,
+      brand: brand ?? this.brand,
+      description: description ?? this.description,
+      photos: photos ?? this.photos,
+      visualTags: visualTags ?? this.visualTags,
+      buildingId: buildingId ?? this.buildingId,
+      locationNote: locationNote ?? this.locationNote,
+      x: x ?? this.x,
+      y: y ?? this.y,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
+      occurredAt: occurredAt ?? this.occurredAt,
       createdAt: createdAt,
-      routeZoneIds: routeZoneIds,
+      updatedAt: updatedAt ?? this.updatedAt,
+      routeZoneIds: routeZoneIds ?? this.routeZoneIds,
       reporterName: reporterName,
       reporterId: reporterId,
       isMine: isMine,
-      verificationQuestion: verificationQuestion,
-      verifiedByCurrentUser: verifiedByCurrentUser ?? this.verifiedByCurrentUser,
+      verificationQuestion: verificationQuestion ?? this.verificationQuestion,
+      verifiedByCurrentUser:
+          verifiedByCurrentUser ?? this.verifiedByCurrentUser,
+      claimStatus: claimStatus ?? this.claimStatus,
+      handoverCode:
+          clearHandoverCode ? null : (handoverCode ?? this.handoverCode),
+      flagged: flagged ?? this.flagged,
+      flagReason: flagReason ?? this.flagReason,
       messages: messages ?? this.messages,
-      resolvedAt: resolvedAt ?? this.resolvedAt,
-      resolutionNote: resolutionNote ?? this.resolutionNote,
+      resolvedAt: clearResolvedAt ? null : (resolvedAt ?? this.resolvedAt),
+      resolutionNote: clearResolutionNote
+          ? null
+          : (resolutionNote ?? this.resolutionNote),
+    );
+  }
+
+  Map<String, dynamic> toJson({bool includeBinaryPhotos = true}) =>
+      <String, dynamic>{
+        'id': id,
+        'caseCode': caseCode,
+        'type': type.name,
+        'status': status.name,
+        'title': title,
+        'category': category.name,
+        'colorName': colorName,
+        'colorValue': colorValue.toARGB32(),
+        'brand': brand,
+        'description': description,
+        'photos': photos
+            .map((p) => p.toJson(includeBinary: includeBinaryPhotos))
+            .toList(),
+        'visualTags': visualTags,
+        'buildingId': buildingId,
+        'locationNote': locationNote,
+        'x': x,
+        'y': y,
+        'lat': lat,
+        'lng': lng,
+        'occurredAt': occurredAt.toIso8601String(),
+        'createdAt': createdAt.toIso8601String(),
+        if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+        'routeZoneIds': routeZoneIds,
+        'reporterName': reporterName,
+        'reporterId': reporterId,
+        'isMine': isMine,
+        'verificationQuestion': verificationQuestion,
+        'verifiedByCurrentUser': verifiedByCurrentUser,
+        'claimStatus': claimStatus.name,
+        if (handoverCode != null) 'handoverCode': handoverCode,
+        'flagged': flagged,
+        if (flagReason != null) 'flagReason': flagReason,
+        'messages': messages.map((m) => m.toJson()).toList(),
+        if (resolvedAt != null) 'resolvedAt': resolvedAt!.toIso8601String(),
+        if (resolutionNote != null) 'resolutionNote': resolutionNote,
+      };
+
+  factory ItemReport.fromJson(Map<String, dynamic> json) {
+    final rawPhotos = (json['photos'] as List<dynamic>?) ?? const [];
+    final parsedPhotos = <ItemPhoto>[];
+    for (final entry in rawPhotos) {
+      if (entry is Map<String, dynamic>) {
+        final photo = ItemPhoto.fromJson(entry);
+        if (photo != null) parsedPhotos.add(photo);
+      }
+    }
+
+    final rawMessages = (json['messages'] as List<dynamic>?) ?? const [];
+    final parsedMessages = rawMessages
+        .whereType<Map<String, dynamic>>()
+        .map(HandoverMessage.fromJson)
+        .toList();
+
+    final typeName = json['type'] as String?;
+    final statusName = json['status'] as String?;
+    final claimName = json['claimStatus'] as String?;
+
+    return ItemReport(
+      id: (json['id'] as String?) ??
+          'rep-${DateTime.now().millisecondsSinceEpoch}',
+      caseCode: (json['caseCode'] as String?) ?? 'RF-0000',
+      type: typeName == ReportType.found.name
+          ? ReportType.found
+          : ReportType.lost,
+      status: statusName == ReportStatus.reunited.name
+          ? ReportStatus.reunited
+          : ReportStatus.open,
+      title: (json['title'] as String?) ?? 'Untitled item',
+      category: ItemCategory.fromName(json['category'] as String?),
+      colorName: (json['colorName'] as String?) ?? 'Navy',
+      colorValue: Color((json['colorValue'] as int?) ?? 0xFF1E3A5F),
+      brand: (json['brand'] as String?) ?? 'Unbranded',
+      description: (json['description'] as String?) ?? '',
+      photos: parsedPhotos,
+      visualTags: ((json['visualTags'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      buildingId: (json['buildingId'] as String?) ?? 'central-library',
+      locationNote: (json['locationNote'] as String?) ?? '',
+      x: (json['x'] as num?)?.toDouble() ?? 175,
+      y: (json['y'] as num?)?.toDouble() ?? 120,
+      lat: (json['lat'] as num?)?.toDouble() ?? 30.3042,
+      lng: (json['lng'] as num?)?.toDouble() ?? 120.0865,
+      occurredAt: DateTime.tryParse((json['occurredAt'] as String?) ?? '') ??
+          DateTime.now(),
+      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+          DateTime.now(),
+      updatedAt: DateTime.tryParse((json['updatedAt'] as String?) ?? ''),
+      routeZoneIds: ((json['routeZoneIds'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      reporterName: (json['reporterName'] as String?) ?? 'Campus User',
+      reporterId: (json['reporterId'] as String?) ?? 'UNKNOWN',
+      isMine: (json['isMine'] as bool?) ?? false,
+      verificationQuestion: (json['verificationQuestion'] as String?) ??
+          'Describe one distinctive detail not visible in the listing.',
+      verifiedByCurrentUser: (json['verifiedByCurrentUser'] as bool?) ?? false,
+      claimStatus: ClaimStatus.values.firstWhere(
+        (c) => c.name == claimName,
+        orElse: () => ClaimStatus.none,
+      ),
+      handoverCode: json['handoverCode'] as String?,
+      flagged: (json['flagged'] as bool?) ?? false,
+      flagReason: json['flagReason'] as String?,
+      messages: parsedMessages,
+      resolvedAt: DateTime.tryParse((json['resolvedAt'] as String?) ?? ''),
+      resolutionNote: json['resolutionNote'] as String?,
     );
   }
 }
@@ -195,6 +421,13 @@ class MatchScoreBreakdown {
   final String contextSummary;
   final int baselineRank;
   final int combinedRank;
+  final bool pixelMatched;
+  final int? colorSimScore;
+  final int? shapeSimScore;
+  final int? spatialSimScore;
+  final int? structureSimScore;
+  final List<Color> queryPalette;
+  final List<Color> candidatePalette;
 
   const MatchScoreBreakdown({
     required this.visualScore,
@@ -210,6 +443,13 @@ class MatchScoreBreakdown {
     required this.contextSummary,
     required this.baselineRank,
     required this.combinedRank,
+    this.pixelMatched = false,
+    this.colorSimScore,
+    this.shapeSimScore,
+    this.spatialSimScore,
+    this.structureSimScore,
+    this.queryPalette = const [],
+    this.candidatePalette = const [],
   });
 
   MatchScoreBreakdown withRanks({required int baseline, required int combined}) {
@@ -227,6 +467,13 @@ class MatchScoreBreakdown {
       contextSummary: contextSummary,
       baselineRank: baseline,
       combinedRank: combined,
+      pixelMatched: pixelMatched,
+      colorSimScore: colorSimScore,
+      shapeSimScore: shapeSimScore,
+      spatialSimScore: spatialSimScore,
+      structureSimScore: structureSimScore,
+      queryPalette: queryPalette,
+      candidatePalette: candidatePalette,
     );
   }
 }
@@ -236,6 +483,72 @@ class MatchCandidate {
   final MatchScoreBreakdown breakdown;
 
   const MatchCandidate({required this.report, required this.breakdown});
+}
+
+class AutoMatchAlert {
+  final String id;
+  final String lostReportId;
+  final String foundReportId;
+  final int score;
+  final bool pixelMatched;
+  final String reason;
+  final DateTime createdAt;
+  final bool isRead;
+
+  const AutoMatchAlert({
+    required this.id,
+    required this.lostReportId,
+    required this.foundReportId,
+    required this.score,
+    this.pixelMatched = false,
+    required this.reason,
+    required this.createdAt,
+    this.isRead = false,
+  });
+
+  AutoMatchAlert copyWith({
+    int? score,
+    bool? pixelMatched,
+    String? reason,
+    bool? isRead,
+  }) {
+    return AutoMatchAlert(
+      id: id,
+      lostReportId: lostReportId,
+      foundReportId: foundReportId,
+      score: score ?? this.score,
+      pixelMatched: pixelMatched ?? this.pixelMatched,
+      reason: reason ?? this.reason,
+      createdAt: createdAt,
+      isRead: isRead ?? this.isRead,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'lostReportId': lostReportId,
+        'foundReportId': foundReportId,
+        'score': score,
+        'pixelMatched': pixelMatched,
+        'reason': reason,
+        'createdAt': createdAt.toIso8601String(),
+        'isRead': isRead,
+      };
+
+  factory AutoMatchAlert.fromJson(Map<String, dynamic> json) {
+    return AutoMatchAlert(
+      id: (json['id'] as String?) ??
+          'alert-${DateTime.now().millisecondsSinceEpoch}',
+      lostReportId: (json['lostReportId'] as String?) ?? '',
+      foundReportId: (json['foundReportId'] as String?) ?? '',
+      score: ((json['score'] as num?)?.round() ?? 0).clamp(0, 100),
+      pixelMatched: (json['pixelMatched'] as bool?) ?? false,
+      reason: (json['reason'] as String?) ?? 'High-confidence visual & location match',
+      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+          DateTime.now(),
+      isRead: (json['isRead'] as bool?) ?? false,
+    );
+  }
 }
 
 class BenchmarkPairResult {
@@ -314,6 +627,24 @@ class UserProfile {
       email: email ?? this.email,
       isGuest: isGuest ?? this.isGuest,
       matchAlerts: matchAlerts ?? this.matchAlerts,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'studentId': studentId,
+        'email': email,
+        'isGuest': isGuest,
+        'matchAlerts': matchAlerts,
+      };
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    return UserProfile(
+      name: (json['name'] as String?) ?? 'Campus User',
+      studentId: (json['studentId'] as String?) ?? 'GUEST-01',
+      email: (json['email'] as String?) ?? 'guest@campus.edu',
+      isGuest: (json['isGuest'] as bool?) ?? false,
+      matchAlerts: (json['matchAlerts'] as bool?) ?? true,
     );
   }
 }
