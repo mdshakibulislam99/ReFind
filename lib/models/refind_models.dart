@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../config/campus_location.dart';
 
 enum ReportType { lost, found }
 
@@ -61,23 +62,48 @@ class CampusZone {
 class ItemPhoto {
   final String? assetPath;
   final Uint8List? bytes;
+  final String? remoteUrl;
+  final String? storagePath;
   final String label;
 
   /// Upper bound for inline base64 persistence (~300 KB) to prevent browser
   /// localStorage quota overflow.
   static const int maxPersistedPhotoBytes = 300 * 1024;
 
+  const ItemPhoto({
+    this.assetPath,
+    this.bytes,
+    this.remoteUrl,
+    this.storagePath,
+    this.label = 'Item photo',
+  });
+
   const ItemPhoto.asset(this.assetPath, {this.label = 'Item photo'})
-      : bytes = null;
+    : bytes = null,
+      remoteUrl = null,
+      storagePath = null;
   const ItemPhoto.memory(this.bytes, {this.label = 'Uploaded photo'})
-      : assetPath = null;
+    : assetPath = null,
+      remoteUrl = null,
+      storagePath = null;
+  const ItemPhoto.network(this.remoteUrl, {this.label = 'Found item photo'})
+    : assetPath = null,
+      bytes = null,
+      storagePath = null;
+  const ItemPhoto.stored(this.storagePath, {this.label = 'Item photo'})
+    : assetPath = null,
+      bytes = null,
+      remoteUrl = null;
 
   Map<String, dynamic> toJson({bool includeBinary = true}) {
-    final canEmbedBytes = includeBinary &&
+    final canEmbedBytes =
+        includeBinary &&
         bytes != null &&
         bytes!.length <= maxPersistedPhotoBytes;
     return <String, dynamic>{
       if (assetPath != null) 'assetPath': assetPath,
+      if (remoteUrl != null) 'remoteUrl': remoteUrl,
+      if (storagePath != null) 'storagePath': storagePath,
       if (canEmbedBytes) 'bytesBase64': base64Encode(bytes!),
       'label': label,
     };
@@ -86,19 +112,39 @@ class ItemPhoto {
   static ItemPhoto? fromJson(Map<String, dynamic> json) {
     final label = (json['label'] as String?) ?? 'Item photo';
     final asset = json['assetPath'] as String?;
-    if (asset != null && asset.isNotEmpty) {
-      return ItemPhoto.asset(asset, label: label);
-    }
+    final remoteUrl = json['remoteUrl'] as String?;
+    final storagePath = json['storagePath'] as String?;
     final b64 = json['bytesBase64'] as String?;
+    Uint8List? decodedBytes;
     if (b64 != null && b64.isNotEmpty) {
       try {
-        return ItemPhoto.memory(base64Decode(b64), label: label);
+        decodedBytes = base64Decode(b64);
       } catch (_) {
         return null;
       }
     }
-    return null;
+    if ((asset == null || asset.isEmpty) &&
+        (remoteUrl == null || remoteUrl.isEmpty) &&
+        (storagePath == null || storagePath.isEmpty) &&
+        decodedBytes == null) {
+      return null;
+    }
+    return ItemPhoto(
+      assetPath: asset,
+      bytes: decodedBytes,
+      remoteUrl: remoteUrl,
+      storagePath: storagePath,
+      label: label,
+    );
   }
+
+  ItemPhoto withStoragePath(String path) => ItemPhoto(
+    assetPath: assetPath,
+    bytes: bytes,
+    remoteUrl: remoteUrl,
+    storagePath: path,
+    label: label,
+  );
 }
 
 class HandoverMessage {
@@ -121,23 +167,25 @@ class HandoverMessage {
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'senderName': senderName,
-        'senderId': senderId,
-        'text': text,
-        'timestamp': timestamp.toIso8601String(),
-        'isVerificationAnswer': isVerificationAnswer,
-        if (suggestedMeetup != null) 'suggestedMeetup': suggestedMeetup,
-      };
+    'id': id,
+    'senderName': senderName,
+    'senderId': senderId,
+    'text': text,
+    'timestamp': timestamp.toIso8601String(),
+    'isVerificationAnswer': isVerificationAnswer,
+    if (suggestedMeetup != null) 'suggestedMeetup': suggestedMeetup,
+  };
 
   factory HandoverMessage.fromJson(Map<String, dynamic> json) {
     return HandoverMessage(
-      id: (json['id'] as String?) ??
+      id:
+          (json['id'] as String?) ??
           'msg-${DateTime.now().millisecondsSinceEpoch}',
       senderName: (json['senderName'] as String?) ?? 'Campus User',
       senderId: (json['senderId'] as String?) ?? 'UNKNOWN',
       text: (json['text'] as String?) ?? '',
-      timestamp: DateTime.tryParse((json['timestamp'] as String?) ?? '') ??
+      timestamp:
+          DateTime.tryParse((json['timestamp'] as String?) ?? '') ??
           DateTime.now(),
       isVerificationAnswer: (json['isVerificationAnswer'] as bool?) ?? false,
       suggestedMeetup: json['suggestedMeetup'] as String?,
@@ -281,8 +329,9 @@ class ItemReport {
       verifiedByCurrentUser:
           verifiedByCurrentUser ?? this.verifiedByCurrentUser,
       claimStatus: claimStatus ?? this.claimStatus,
-      handoverCode:
-          clearHandoverCode ? null : (handoverCode ?? this.handoverCode),
+      handoverCode: clearHandoverCode
+          ? null
+          : (handoverCode ?? this.handoverCode),
       flagged: flagged ?? this.flagged,
       flagReason: flagReason ?? this.flagReason,
       messages: messages ?? this.messages,
@@ -354,7 +403,8 @@ class ItemReport {
     final claimName = json['claimStatus'] as String?;
 
     return ItemReport(
-      id: (json['id'] as String?) ??
+      id:
+          (json['id'] as String?) ??
           'rep-${DateTime.now().millisecondsSinceEpoch}',
       caseCode: (json['caseCode'] as String?) ?? 'RF-0000',
       type: typeName == ReportType.found.name
@@ -377,11 +427,13 @@ class ItemReport {
       locationNote: (json['locationNote'] as String?) ?? '',
       x: (json['x'] as num?)?.toDouble() ?? 175,
       y: (json['y'] as num?)?.toDouble() ?? 120,
-      lat: (json['lat'] as num?)?.toDouble() ?? 30.3042,
-      lng: (json['lng'] as num?)?.toDouble() ?? 120.0865,
-      occurredAt: DateTime.tryParse((json['occurredAt'] as String?) ?? '') ??
+      lat: (json['lat'] as num?)?.toDouble() ?? kCampusCenterLat,
+      lng: (json['lng'] as num?)?.toDouble() ?? kCampusCenterLng,
+      occurredAt:
+          DateTime.tryParse((json['occurredAt'] as String?) ?? '') ??
           DateTime.now(),
-      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+      createdAt:
+          DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse((json['updatedAt'] as String?) ?? ''),
       routeZoneIds: ((json['routeZoneIds'] as List<dynamic>?) ?? const [])
@@ -390,7 +442,8 @@ class ItemReport {
       reporterName: (json['reporterName'] as String?) ?? 'Campus User',
       reporterId: (json['reporterId'] as String?) ?? 'UNKNOWN',
       isMine: (json['isMine'] as bool?) ?? false,
-      verificationQuestion: (json['verificationQuestion'] as String?) ??
+      verificationQuestion:
+          (json['verificationQuestion'] as String?) ??
           'Describe one distinctive detail not visible in the listing.',
       verifiedByCurrentUser: (json['verifiedByCurrentUser'] as bool?) ?? false,
       claimStatus: ClaimStatus.values.firstWhere(
@@ -446,24 +499,26 @@ class VisitedRouteStop {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'label': label,
-        'area': area,
-        'lat': lat,
-        'lng': lng,
-        'visitedAt': visitedAt.toIso8601String(),
-        'source': source,
-      };
+    'id': id,
+    'label': label,
+    'area': area,
+    'lat': lat,
+    'lng': lng,
+    'visitedAt': visitedAt.toIso8601String(),
+    'source': source,
+  };
 
   factory VisitedRouteStop.fromJson(Map<String, dynamic> json) {
     return VisitedRouteStop(
-      id: (json['id'] as String?) ??
+      id:
+          (json['id'] as String?) ??
           'stop-${DateTime.now().microsecondsSinceEpoch}',
       label: (json['label'] as String?) ?? 'Visited place',
       area: (json['area'] as String?) ?? '',
-      lat: (json['lat'] as num?)?.toDouble() ?? 30.3042,
-      lng: (json['lng'] as num?)?.toDouble() ?? 120.0865,
-      visitedAt: DateTime.tryParse((json['visitedAt'] as String?) ?? '') ??
+      lat: (json['lat'] as num?)?.toDouble() ?? kCampusCenterLat,
+      lng: (json['lng'] as num?)?.toDouble() ?? kCampusCenterLng,
+      visitedAt:
+          DateTime.tryParse((json['visitedAt'] as String?) ?? '') ??
           DateTime.now(),
       source: (json['source'] as String?) ?? 'map',
     );
@@ -538,7 +593,10 @@ class MatchScoreBreakdown {
   bool get matchedAlongRoute =>
       routeDistanceMeters != null && routeDistanceMeters! <= 450;
 
-  MatchScoreBreakdown withRanks({required int baseline, required int combined}) {
+  MatchScoreBreakdown withRanks({
+    required int baseline,
+    required int combined,
+  }) {
     return MatchScoreBreakdown(
       visualScore: visualScore,
       contextScore: contextScore,
@@ -613,26 +671,30 @@ class AutoMatchAlert {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'lostReportId': lostReportId,
-        'foundReportId': foundReportId,
-        'score': score,
-        'pixelMatched': pixelMatched,
-        'reason': reason,
-        'createdAt': createdAt.toIso8601String(),
-        'isRead': isRead,
-      };
+    'id': id,
+    'lostReportId': lostReportId,
+    'foundReportId': foundReportId,
+    'score': score,
+    'pixelMatched': pixelMatched,
+    'reason': reason,
+    'createdAt': createdAt.toIso8601String(),
+    'isRead': isRead,
+  };
 
   factory AutoMatchAlert.fromJson(Map<String, dynamic> json) {
     return AutoMatchAlert(
-      id: (json['id'] as String?) ??
+      id:
+          (json['id'] as String?) ??
           'alert-${DateTime.now().millisecondsSinceEpoch}',
       lostReportId: (json['lostReportId'] as String?) ?? '',
       foundReportId: (json['foundReportId'] as String?) ?? '',
       score: ((json['score'] as num?)?.round() ?? 0).clamp(0, 100),
       pixelMatched: (json['pixelMatched'] as bool?) ?? false,
-      reason: (json['reason'] as String?) ?? 'High-confidence visual & location match',
-      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+      reason:
+          (json['reason'] as String?) ??
+          'High-confidence visual & location match',
+      createdAt:
+          DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
           DateTime.now(),
       isRead: (json['isRead'] as bool?) ?? false,
     );
@@ -719,12 +781,12 @@ class UserProfile {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'name': name,
-        'studentId': studentId,
-        'email': email,
-        'isGuest': isGuest,
-        'matchAlerts': matchAlerts,
-      };
+    'name': name,
+    'studentId': studentId,
+    'email': email,
+    'isGuest': isGuest,
+    'matchAlerts': matchAlerts,
+  };
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
     return UserProfile(
@@ -767,27 +829,28 @@ class AccountRecord {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'name': name,
-        'email': email,
-        'studentId': studentId,
-        'saltBase64': saltBase64,
-        'passwordHashBase64': passwordHashBase64,
-        'createdAt': createdAt.toIso8601String(),
-      };
+    'id': id,
+    'name': name,
+    'email': email,
+    'studentId': studentId,
+    'saltBase64': saltBase64,
+    'passwordHashBase64': passwordHashBase64,
+    'createdAt': createdAt.toIso8601String(),
+  };
 
   factory AccountRecord.fromJson(Map<String, dynamic> json) {
     return AccountRecord(
-      id: (json['id'] as String?) ??
+      id:
+          (json['id'] as String?) ??
           'acc-${DateTime.now().millisecondsSinceEpoch}',
       name: (json['name'] as String?) ?? 'Campus Member',
       email: (json['email'] as String?) ?? '',
       studentId: (json['studentId'] as String?) ?? 'RF-0001',
       saltBase64: (json['saltBase64'] as String?) ?? '',
       passwordHashBase64: (json['passwordHashBase64'] as String?) ?? '',
-      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+      createdAt:
+          DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
           DateTime.now(),
     );
   }
 }
-

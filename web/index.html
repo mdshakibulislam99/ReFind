@@ -26,6 +26,14 @@
   </style>
 </head>
 <body>
+  <script>
+    // Optional production AMap credentials. Prefer build-time --dart-define values;
+    // use this only when serving a prebuilt web deployment.
+    window.__REFIND_AMAP_CONFIG__ = window.__REFIND_AMAP_CONFIG__ || {
+      webKey: "",
+      securityCode: ""
+    };
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

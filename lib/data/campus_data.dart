@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../models/refind_models.dart';
 import '../services/visual_feature_engine.dart';
 
+export '../config/campus_location.dart';
+
 const List<NamedColor> kItemColors = [
   NamedColor('Navy', Color(0xFF1E3A5F)),
   NamedColor('Black', Color(0xFF18181B)),
@@ -22,9 +24,6 @@ NamedColor findNamedColor(String name) {
   );
 }
 
-const double kCampusCenterLat = 30.3042;
-const double kCampusCenterLng = 120.0865;
-
 const List<CampusZone> kCampusZones = [
   CampusZone(
     id: 'central-library',
@@ -32,63 +31,65 @@ const List<CampusZone> kCampusZones = [
     shortName: 'Library',
     x: 175,
     y: 120,
-    lat: 30.3061,
-    lng: 120.0842,
+    lat: 32.115419,
+    lng: 118.928572,
     safeHandoverDesk: 'Central Library Ground Info Desk',
-    description: 'Main study atrium, quiet reading floors, and ground-floor desk.',
+    description:
+        'Main study atrium, quiet reading floors, and ground-floor desk.',
   ),
   CampusZone(
     id: 'science-hall',
-    name: 'Science Hall',
-    shortName: 'Science',
+    name: 'Teaching Building',
+    shortName: 'Teaching',
     x: 425,
     y: 105,
-    lat: 30.3064,
-    lng: 120.0894,
-    safeHandoverDesk: 'Science Hall Security & Reception Desk',
-    description: 'Lecture theaters 101–208, chemistry labs, and east courtyard bench.',
+    lat: 32.115719,
+    lng: 118.933772,
+    safeHandoverDesk: 'Teaching Building Security & Reception Desk',
+    description: 'Lecture rooms, laboratories, and nearby courtyard seating.',
   ),
   CampusZone(
     id: 'student-union',
-    name: 'Student Union Cafeteria',
-    shortName: 'Union Cafe',
+    name: 'Student Dining Hall',
+    shortName: 'Dining Hall',
     x: 295,
     y: 225,
-    lat: 30.3037,
-    lng: 120.0867,
-    safeHandoverDesk: 'Student Union Help & Lost-Item Counter',
+    lat: 32.113019,
+    lng: 118.931072,
+    safeHandoverDesk: 'Student Dining Hall Help Counter',
     description: 'Main dining hall, coffee kiosk, and student lounge.',
   ),
   CampusZone(
     id: 'engineering-lab',
-    name: 'Engineering Block',
+    name: 'Engineering Teaching Building',
     shortName: 'Engineering',
     x: 485,
     y: 245,
-    lat: 30.3034,
-    lng: 120.0905,
-    safeHandoverDesk: 'Engineering Lobby Concierge',
+    lat: 32.112719,
+    lng: 118.934872,
+    safeHandoverDesk: 'Engineering Building Reception',
     description: 'CS labs, robotics studio, and south stairwell.',
   ),
   CampusZone(
     id: 'main-quad',
-    name: 'Main Quad Walkway',
-    shortName: 'Main Quad',
+    name: 'Central Campus Walkway',
+    shortName: 'Campus Walkway',
     x: 295,
     y: 145,
-    lat: 30.3054,
-    lng: 120.0868,
-    description: 'Central pedestrian greenway connecting Library, Union, and Science.',
+    lat: 32.114719,
+    lng: 118.931172,
+    description:
+        'Central pedestrian greenway connecting Library, Union, and Science.',
   ),
   CampusZone(
     id: 'arts-center',
-    name: 'Arts & Design Hall',
-    shortName: 'Arts Hall',
+    name: 'Arts Building',
+    shortName: 'Arts',
     x: 115,
     y: 255,
-    lat: 30.3032,
-    lng: 120.0828,
-    safeHandoverDesk: 'Arts Hall Front Gallery Desk',
+    lat: 32.112519,
+    lng: 118.927172,
+    safeHandoverDesk: 'Arts Building Reception',
     description: 'Design studios, auditorium, and west patio.',
   ),
   CampusZone(
@@ -97,65 +98,65 @@ const List<CampusZone> kCampusZones = [
     shortName: 'North Dorms',
     x: 160,
     y: 345,
-    lat: 30.3014,
-    lng: 120.0839,
+    lat: 32.110719,
+    lng: 118.928272,
     safeHandoverDesk: 'North Residence Warden Desk',
     description: 'Student residences, bike racks, and north courtyard.',
   ),
   CampusZone(
     id: 'sports-complex',
-    name: 'Campus Sports Complex',
-    shortName: 'Sports',
+    name: 'Campus Sports Ground',
+    shortName: 'Sports Ground',
     x: 445,
     y: 350,
-    lat: 30.3013,
-    lng: 120.0897,
-    safeHandoverDesk: 'Sports Complex Front Check-In',
+    lat: 32.110619,
+    lng: 118.934072,
+    safeHandoverDesk: 'Sports Ground Reception',
     description: 'Gymnasium, locker corridor, and outdoor track bleachers.',
   ),
   CampusZone(
     id: 'west-lake-metro',
-    name: 'West Lake Metro Station',
-    shortName: 'Metro Stn',
+    name: 'Xianlin South Gate',
+    shortName: 'South Gate',
     x: 90,
     y: 390,
-    lat: 30.2996,
-    lng: 120.0812,
-    safeHandoverDesk: 'Metro Exit B Customer Service Desk',
-    description: 'Subway concourse, ticket gates, and city bus transfer bay.',
+    lat: 32.106261,
+    lng: 118.931664,
+    safeHandoverDesk: 'South Gate Security Post',
+    description: 'South entrance to NU-T Xianlin Campus.',
   ),
   CampusZone(
     id: 'hubin-plaza',
-    name: 'Hubin Shopping Plaza',
-    shortName: 'Hubin Plaza',
+    name: 'Xianlin East Gate',
+    shortName: 'East Gate',
     x: 260,
     y: 45,
-    lat: 30.3086,
-    lng: 120.0856,
-    safeHandoverDesk: 'Hubin Plaza 1F Concierge Desk',
-    description: 'City shopping atrium, food court, and south pedestrian plaza.',
+    lat: 32.116219,
+    lng: 118.935502,
+    safeHandoverDesk: 'East Gate Security Post',
+    description: 'East entrance to NU-T Xianlin Campus.',
   ),
   CampusZone(
     id: 'wenyi-cafe',
-    name: 'Wenyi Rd Coffee & Co-work',
-    shortName: 'Wenyi Cafe',
+    name: 'Campus Cafe',
+    shortName: 'Campus Cafe',
     x: 65,
     y: 195,
-    lat: 30.3046,
-    lng: 120.0794,
-    safeHandoverDesk: 'Wenyi Coffee Front Counter',
-    description: 'Street-side coffee roastery, terrace seating, and co-working loft.',
+    lat: 32.113919,
+    lng: 118.923772,
+    safeHandoverDesk: 'Campus Cafe Counter',
+    description: 'Campus cafe and nearby outdoor seating.',
   ),
   CampusZone(
     id: 'tech-park',
-    name: 'Zijingang Tech Park',
-    shortName: 'Tech Park',
+    name: 'Technology Building',
+    shortName: 'Technology',
     x: 545,
     y: 85,
-    lat: 30.3078,
-    lng: 120.0938,
-    safeHandoverDesk: 'Tech Park Tower A Reception',
-    description: 'Office lobbies, shared courtyard, and bike-share drop zone.',
+    lat: 32.117119,
+    lng: 118.938172,
+    safeHandoverDesk: 'Technology Building Reception',
+    description: 'Teaching and laboratory spaces in the technology area.',
   ),
 ];
 
@@ -198,7 +199,8 @@ int geoDistanceMeters(double lat1, double lng1, double lat2, double lng2) {
   const earthRadius = 6371000.0;
   final dLat = (lat2 - lat1) * math.pi / 180.0;
   final dLng = (lng2 - lng1) * math.pi / 180.0;
-  final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+  final a =
+      math.sin(dLat / 2) * math.sin(dLat / 2) +
       math.cos(lat1 * math.pi / 180.0) *
           math.cos(lat2 * math.pi / 180.0) *
           math.sin(dLng / 2) *
@@ -217,9 +219,9 @@ int pointToSegmentGeoMeters(
 ) {
   final l2 = math.pow(bLat - aLat, 2) + math.pow(bLng - aLng, 2);
   if (l2 == 0) return geoDistanceMeters(pLat, pLng, aLat, aLng);
-  final t = (((pLat - aLat) * (bLat - aLat) + (pLng - aLng) * (bLng - aLng)) /
-          l2)
-      .clamp(0.0, 1.0);
+  final t =
+      (((pLat - aLat) * (bLat - aLat) + (pLng - aLng) * (bLng - aLng)) / l2)
+          .clamp(0.0, 1.0);
   final projLat = aLat + t * (bLat - aLat);
   final projLng = aLng + t * (bLng - aLng);
   return geoDistanceMeters(pLat, pLng, projLat, projLng);
@@ -241,7 +243,10 @@ int pointToSegmentMeters(
 ) {
   final l2 = math.pow(bx - ax, 2) + math.pow(by - ay, 2);
   if (l2 == 0) return distanceMeters(px, py, ax, ay);
-  final t = (((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / l2).clamp(0.0, 1.0);
+  final t = (((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / l2).clamp(
+    0.0,
+    1.0,
+  );
   final projX = ax + t * (bx - ax);
   final projY = ay + t * (by - ay);
   return distanceMeters(px, py, projX, projY);
@@ -280,8 +285,18 @@ String formatDayLabel(DateTime dt) {
   if (diffDays == 1) return 'Yesterday';
   if (diffDays > 1 && diffDays <= 6) return '${diffDays}d ago';
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   return '${months[target.month - 1]} ${target.day}';
 }
@@ -302,12 +317,22 @@ String formatReportPlaceLabel(ItemReport r, {bool short = false}) {
   return short ? zone.shortName : zone.name;
 }
 
+String suggestedHandoverLocation(ItemReport report) {
+  final zone = getCampusZone(report.buildingId);
+  final distance = geoDistanceMeters(
+    report.lat,
+    report.lng,
+    zone.lat,
+    zone.lng,
+  );
+  if (distance <= 1000 && zone.safeHandoverDesk != null) {
+    return zone.safeHandoverDesk!;
+  }
+  return 'a public, staffed place agreed by both people';
+}
+
 ({int distanceMeters, String nearestStopLabel, DateTime? nearestStopTime})?
-    computeRouteProximity(
-  double lat,
-  double lng,
-  List<VisitedRouteStop> stops,
-) {
+computeRouteProximity(double lat, double lng, List<VisitedRouteStop> stops) {
   if (stops.isEmpty) return null;
 
   int bestDist = 1 << 30;
@@ -328,7 +353,14 @@ String formatReportPlaceLabel(ItemReport r, {bool short = false}) {
   for (var i = 0; i < stops.length - 1; i++) {
     final a = stops[i];
     final b = stops[i + 1];
-    final segDist = pointToSegmentGeoMeters(lat, lng, a.lat, a.lng, b.lat, b.lng);
+    final segDist = pointToSegmentGeoMeters(
+      lat,
+      lng,
+      a.lat,
+      a.lng,
+      b.lat,
+      b.lng,
+    );
     if (segDist < bestDist) {
       bestDist = segDist;
       final dA = geoDistanceMeters(lat, lng, a.lat, a.lng);
@@ -351,115 +383,13 @@ String formatReportPlaceLabel(ItemReport r, {bool short = false}) {
 }
 
 List<VisitedRouteStop> buildInitialVisitedRoutes() {
-  final now = DateTime.now();
-  DateTime onDay(int daysAgo, int hour, int minute) {
-    final base = DateTime(now.year, now.month, now.day)
-        .subtract(Duration(days: daysAgo));
-    return DateTime(base.year, base.month, base.day, hour, minute);
-  }
-
-  return [
-    // Today's visited route across metro, library, cafe, and shopping plaza
-    VisitedRouteStop(
-      id: 'stop-today-1',
-      label: 'West Lake Metro Station',
-      area: 'Exit B · Commute start',
-      lat: 30.2996,
-      lng: 120.0812,
-      visitedAt: onDay(0, 8, 40),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-today-2',
-      label: 'Central Library',
-      area: '2F Reading Atrium',
-      lat: 30.3061,
-      lng: 120.0842,
-      visitedAt: onDay(0, 10, 15),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-today-3',
-      label: 'Student Union Cafeteria',
-      area: 'Lunch & coffee stop',
-      lat: 30.3037,
-      lng: 120.0867,
-      visitedAt: onDay(0, 12, 45),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-today-4',
-      label: 'Hubin Shopping Plaza',
-      area: 'South entrance & plaza',
-      lat: 30.3086,
-      lng: 120.0856,
-      visitedAt: onDay(0, 15, 10),
-      source: 'gps',
-    ),
-
-    // Yesterday's visited route across coffee shop, Science Hall, and Tech Park
-    VisitedRouteStop(
-      id: 'stop-yest-1',
-      label: 'Wenyi Rd Coffee & Co-work',
-      area: 'Morning coffee',
-      lat: 30.3046,
-      lng: 120.0794,
-      visitedAt: onDay(1, 9, 30),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-yest-2',
-      label: 'Science Hall',
-      area: 'East walkway & hall',
-      lat: 30.3064,
-      lng: 120.0894,
-      visitedAt: onDay(1, 13, 20),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-yest-3',
-      label: 'Zijingang Tech Park',
-      area: 'Tower A courtyard',
-      lat: 30.3078,
-      lng: 120.0938,
-      visitedAt: onDay(1, 17, 40),
-      source: 'gps',
-    ),
-
-    // 2 days ago visited route
-    VisitedRouteStop(
-      id: 'stop-2d-1',
-      label: 'Arts & Design Hall',
-      area: 'West gallery patio',
-      lat: 30.3032,
-      lng: 120.0828,
-      visitedAt: onDay(2, 10, 0),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-2d-2',
-      label: 'Main Quad Walkway',
-      area: 'Central greenway',
-      lat: 30.3054,
-      lng: 120.0868,
-      visitedAt: onDay(2, 14, 15),
-      source: 'gps',
-    ),
-    VisitedRouteStop(
-      id: 'stop-2d-3',
-      label: 'North Residence Hall',
-      area: 'Bike racks & courtyard',
-      lat: 30.3014,
-      lng: 120.0839,
-      visitedAt: onDay(2, 18, 30),
-      source: 'gps',
-    ),
-  ];
+  return const [];
 }
 
 List<ItemReport> buildInitialReports() {
   final now = DateTime.now();
-  DateTime ago(double hours) => now.subtract(Duration(minutes: (hours * 60).round()));
+  DateTime ago(double hours) =>
+      now.subtract(Duration(minutes: (hours * 60).round()));
 
   return [
     ItemReport(
@@ -487,15 +417,16 @@ List<ItemReport> buildInitialReports() {
       locationNote: '2nd Floor Quiet Reading Tables, east window',
       x: 184,
       y: 128,
-      lat: 30.3060,
-      lng: 120.0844,
+      lat: 32.115319,
+      lng: 118.928772,
       occurredAt: ago(6),
       createdAt: ago(5.5),
       routeZoneIds: const ['central-library', 'main-quad', 'student-union'],
       reporterName: 'MD Golam Mahbub Shihab',
       reporterId: 'F24040132',
       isMine: true,
-      verificationQuestion: 'What initial is engraved on the underside of the bottle base?',
+      verificationQuestion:
+          'What initial is engraved on the underside of the bottle base?',
     ),
     ItemReport(
       id: 'rep-102',
@@ -522,13 +453,14 @@ List<ItemReport> buildInitialReports() {
       locationNote: 'Held at Central Library Ground Info Desk',
       x: 168,
       y: 114,
-      lat: 30.3062,
-      lng: 120.0840,
+      lat: 32.115519,
+      lng: 118.928372,
       occurredAt: ago(4.5),
       createdAt: ago(4.2),
       reporterName: 'Nadia Rahman',
       reporterId: 'F24040219',
-      verificationQuestion: 'Describe the engraving or scuff mark on the bottom of the bottle.',
+      verificationQuestion:
+          'Describe the engraving or scuff mark on the bottom of the bottle.',
     ),
     ItemReport(
       id: 'rep-103',
@@ -541,7 +473,7 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFF4B5563),
       brand: 'Herschel',
       description:
-          'Medium charcoal canvas university backpack left beside the wooden benches in Student Union Cafeteria. Features tan leather buckle straps and a small brass carabiner on the front loop.',
+          'Medium charcoal canvas university backpack left beside the wooden benches in the Student Dining Hall. Features tan leather buckle straps and a small brass carabiner on the front loop.',
       photos: const [ItemPhoto.asset('assets/images/item_backpack_found.jpg')],
       visualTags: const [
         'canvas_texture',
@@ -551,16 +483,17 @@ List<ItemReport> buildInitialReports() {
         'charcoal_gray',
       ],
       buildingId: 'student-union',
-      locationNote: 'Student Union Cafeteria, south wooden bench row',
+      locationNote: 'Student Dining Hall, south wooden bench row',
       x: 304,
       y: 232,
-      lat: 30.3036,
-      lng: 120.0869,
+      lat: 32.112919,
+      lng: 118.931272,
       occurredAt: ago(3),
       createdAt: ago(2.8),
       reporterName: 'Sonali Akter',
       reporterId: 'F24040134',
-      verificationQuestion: 'Name two notebooks or items stored inside the front zippered pouch.',
+      verificationQuestion:
+          'Name two notebooks or items stored inside the front zippered pouch.',
     ),
     ItemReport(
       id: 'rep-104',
@@ -582,17 +515,18 @@ List<ItemReport> buildInitialReports() {
         'padded_earcups',
       ],
       buildingId: 'science-hall',
-      locationNote: 'Science Hall Lecture Room 204, middle row',
+      locationNote: 'Teaching Building Lecture Room 204, middle row',
       x: 418,
       y: 112,
-      lat: 30.3063,
-      lng: 120.0892,
+      lat: 32.115619,
+      lng: 118.933572,
       occurredAt: ago(9),
       createdAt: ago(8.4),
       routeZoneIds: const ['science-hall', 'main-quad', 'engineering-lab'],
       reporterName: 'MD Shakibul Islam',
       reporterId: 'F24040133',
-      verificationQuestion: 'What Bluetooth device name appears when these headphones pair?',
+      verificationQuestion:
+          'What Bluetooth device name appears when these headphones pair?',
     ),
     ItemReport(
       id: 'rep-105',
@@ -605,7 +539,7 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFF1B5E3C),
       brand: 'Unbranded',
       description:
-          'Compact dark green folding umbrella with a curved natural wood J-handle, found resting on the damp stone bench outside Science Hall east doors after rain.',
+          'Compact dark green folding umbrella with a curved natural wood J-handle, found resting on the damp stone bench outside the Teaching Building east entrance after rain.',
       photos: const [ItemPhoto.asset('assets/images/item_umbrella_found.jpg')],
       visualTags: const [
         'folding_canopy',
@@ -614,16 +548,17 @@ List<ItemReport> buildInitialReports() {
         'compact_cylinder',
       ],
       buildingId: 'science-hall',
-      locationNote: 'Stone bench outside Science Hall East Doors',
+      locationNote: 'Stone bench outside the Teaching Building east entrance',
       x: 438,
       y: 96,
-      lat: 30.3066,
-      lng: 120.0897,
+      lat: 32.115919,
+      lng: 118.934072,
       occurredAt: ago(5),
       createdAt: ago(4.8),
       reporterName: 'Tariq Hasan',
       reporterId: 'F24040305',
-      verificationQuestion: 'What color is the tie-strap snap button or interior trim?',
+      verificationQuestion:
+          'What color is the tie-strap snap button or interior trim?',
     ),
     ItemReport(
       id: 'rep-106',
@@ -636,7 +571,7 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFF7F1D3A),
       brand: 'Campus Housing',
       description:
-          'Three silver keys and a black RFID key fob attached to a woven burgundy fabric lanyard with a small brass compass charm. Found on the concrete walkway ledge along Main Quad.',
+          'Three silver keys and a black RFID key fob attached to a woven burgundy fabric lanyard with a small brass compass charm. Found on the concrete ledge along the central campus walkway.',
       photos: const [ItemPhoto.asset('assets/images/item_keys_found.jpg')],
       visualTags: const [
         'silver_keys',
@@ -645,16 +580,17 @@ List<ItemReport> buildInitialReports() {
         'brass_compass_charm',
       ],
       buildingId: 'main-quad',
-      locationNote: 'Concrete ledge along Main Quad path toward North Dorms',
+      locationNote: 'Concrete ledge along the central campus walkway',
       x: 276,
       y: 162,
-      lat: 30.3050,
-      lng: 120.0862,
+      lat: 32.114319,
+      lng: 118.930572,
       occurredAt: ago(2),
       createdAt: ago(1.7),
       reporterName: 'Farhana Chowdhury',
       reporterId: 'F24040411',
-      verificationQuestion: 'What residence wing letter or tag number is stamped on the silver key?',
+      verificationQuestion:
+          'What residence wing letter or tag number is stamped on the silver key?',
     ),
     ItemReport(
       id: 'rep-107',
@@ -667,7 +603,7 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFF4B5563),
       brand: 'Herschel',
       description:
-          'Left my charcoal gray canvas backpack near the Student Union seating area while grabbing lunch. Has brown leather buckle straps and a small metal carabiner on the front loop.',
+          'Left my charcoal gray canvas backpack near the Student Dining Hall seating area while grabbing lunch. Has brown leather buckle straps and a small metal carabiner on the front loop.',
       photos: const [],
       visualTags: const [
         'canvas_texture',
@@ -677,17 +613,18 @@ List<ItemReport> buildInitialReports() {
         'charcoal_gray',
       ],
       buildingId: 'student-union',
-      locationNote: 'Student Union dining tables near coffee counter',
+      locationNote: 'Student Dining Hall tables near the coffee counter',
       x: 288,
       y: 218,
-      lat: 30.3039,
-      lng: 120.0865,
+      lat: 32.113219,
+      lng: 118.930872,
       occurredAt: ago(4),
       createdAt: ago(3.5),
       routeZoneIds: const ['arts-center', 'student-union', 'north-dorms'],
       reporterName: 'Rafiul Karim',
       reporterId: 'F24040502',
-      verificationQuestion: 'What color is the hardcover sketchbook inside the main compartment?',
+      verificationQuestion:
+          'What color is the hardcover sketchbook inside the main compartment?',
     ),
     ItemReport(
       id: 'rep-108',
@@ -700,7 +637,7 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFF18181B),
       brand: 'Sony',
       description:
-          'Over-ear matte black headphones with brushed silver folding joints found tucked beneath a desk in Science Hall 204. Held safely at the Science Hall Security Desk.',
+          'Over-ear matte black headphones with brushed silver folding joints found tucked beneath a desk in Teaching Building Room 204. Held safely at the Teaching Building Security Desk.',
       photos: const [],
       visualTags: const [
         'over_ear_arch',
@@ -709,16 +646,17 @@ List<ItemReport> buildInitialReports() {
         'padded_earcups',
       ],
       buildingId: 'science-hall',
-      locationNote: 'Science Hall Security Desk (found in Room 204)',
+      locationNote: 'Teaching Building Security Desk (found in Room 204)',
       x: 429,
       y: 118,
-      lat: 30.3061,
-      lng: 120.0895,
+      lat: 32.115419,
+      lng: 118.933872,
       occurredAt: ago(7.5),
       createdAt: ago(7.1),
       reporterName: 'Imran Hossain',
       reporterId: 'F24040614',
-      verificationQuestion: 'What tiny mark or sticker is inside the left earcup band?',
+      verificationQuestion:
+          'What tiny mark or sticker is inside the left earcup band?',
     ),
     ItemReport(
       id: 'rep-109',
@@ -731,7 +669,7 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFF1E3A5F),
       brand: 'Nalgene',
       description:
-          'Translucent navy blue wide-mouth plastic sports bottle with ounce markings, completely plain with no stickers. Found on the outdoor bleachers by the Sports Complex.',
+          'Translucent navy blue wide-mouth plastic sports bottle with ounce markings, completely plain with no stickers. Found on the outdoor bleachers by the campus sports ground.',
       photos: const [],
       visualTags: const [
         'cylinder',
@@ -741,11 +679,11 @@ List<ItemReport> buildInitialReports() {
         'navy_blue',
       ],
       buildingId: 'sports-complex',
-      locationNote: 'Sports Complex Track Bleachers',
+      locationNote: 'Campus Sports Ground bleachers',
       x: 448,
       y: 356,
-      lat: 30.3011,
-      lng: 120.0898,
+      lat: 32.110419,
+      lng: 118.934172,
       occurredAt: ago(11),
       createdAt: ago(10.5),
       reporterName: 'Arif Mahmud',
@@ -763,15 +701,15 @@ List<ItemReport> buildInitialReports() {
       colorValue: const Color(0xFFA47148),
       brand: 'Fossil',
       description:
-          'Slim tan leather wallet containing transit card and library pass. Reunited via verified student ID check at Engineering Lobby.',
+          'Slim tan leather wallet containing transit card and library pass. Reunited via verified student ID check at the Engineering Building reception.',
       photos: const [],
       visualTags: const ['leather_bifold', 'tan_brown', 'slim_stitching'],
       buildingId: 'engineering-lab',
-      locationNote: 'Engineering Block 3rd floor corridor',
+      locationNote: 'Engineering Teaching Building 3rd floor corridor',
       x: 478,
       y: 238,
-      lat: 30.3035,
-      lng: 120.0903,
+      lat: 32.112819,
+      lng: 118.934672,
       occurredAt: ago(28),
       createdAt: ago(27),
       reporterName: 'MD Golam Mahbub Shihab',
@@ -779,21 +717,24 @@ List<ItemReport> buildInitialReports() {
       isMine: true,
       verificationQuestion: 'Last 4 digits of the transit pass inside.',
       resolvedAt: ago(20),
-      resolutionNote: 'Verified and returned at Engineering Lobby Concierge.',
+      resolutionNote:
+          'Verified and returned at Engineering Building reception.',
       messages: [
         HandoverMessage(
           id: 'msg-1',
           senderName: 'Samira Tasnim',
           senderId: 'F24040801',
-          text: 'Found this outside Lab 302 and brought it straight to the lobby concierge.',
+          text:
+              'Found this outside Lab 302 and brought it straight to the building reception.',
           timestamp: ago(23),
-          suggestedMeetup: 'Engineering Lobby Concierge',
+          suggestedMeetup: 'Engineering Building reception',
         ),
         HandoverMessage(
           id: 'msg-2',
           senderName: 'MD Golam Mahbub Shihab',
           senderId: 'F24040132',
-          text: 'Confirmed the transit pass digits and picked it up — thank you so much!',
+          text:
+              'Confirmed the transit pass digits and picked it up — thank you so much!',
           timestamp: ago(20),
           isVerificationAnswer: true,
         ),
@@ -817,7 +758,8 @@ const EvaluationSummary kBenchmarkEvaluation = EvaluationSummary(
       id: 'eval-1',
       lostItem: 'Matte navy insulated bottle (Library)',
       foundItem: 'Dark blue steel bottle w/ mountain decal (Library Desk)',
-      challenge: 'Plain navy plastic sports bottle decoy ranked close in keyword baseline',
+      challenge:
+          'Plain navy plastic sports bottle decoy ranked close in keyword baseline',
       baselineRank: 2,
       combinedRank: 1,
       baselineScore: 74,
@@ -827,7 +769,8 @@ const EvaluationSummary kBenchmarkEvaluation = EvaluationSummary(
       id: 'eval-2',
       lostItem: 'Gray canvas daypack w/ leather buckles (Union)',
       foundItem: 'Charcoal canvas backpack w/ brass carabiner (Cafeteria)',
-      challenge: 'Color wording difference ("gray" vs. "charcoal") + cropped photo angle',
+      challenge:
+          'Color wording difference ("gray" vs. "charcoal") + cropped photo angle',
       baselineRank: 2,
       combinedRank: 1,
       baselineScore: 69,
@@ -835,8 +778,8 @@ const EvaluationSummary kBenchmarkEvaluation = EvaluationSummary(
     ),
     BenchmarkPairResult(
       id: 'eval-3',
-      lostItem: 'Matte black over-ear wireless headphones (Science 204)',
-      foundItem: 'Black Bluetooth headphones w/ silver hinge (Science Desk)',
+      lostItem: 'Matte black over-ear wireless headphones (Teaching 204)',
+      foundItem: 'Black Bluetooth headphones w/ silver hinge (Teaching Desk)',
       challenge: 'Warm desk lighting vs. reception text report',
       baselineRank: 1,
       combinedRank: 1,
@@ -845,8 +788,8 @@ const EvaluationSummary kBenchmarkEvaluation = EvaluationSummary(
     ),
     BenchmarkPairResult(
       id: 'eval-4',
-      lostItem: 'Dark green compact umbrella (Main Quad)',
-      foundItem: 'Forest green wood-handle umbrella (Science East Bench)',
+      lostItem: 'Dark green compact umbrella (Campus Walkway)',
+      foundItem: 'Forest green wood-handle umbrella (Teaching East Bench)',
       challenge: 'Overcast rain glare across adjacent buildings (140m apart)',
       baselineRank: 3,
       combinedRank: 1,
@@ -856,8 +799,9 @@ const EvaluationSummary kBenchmarkEvaluation = EvaluationSummary(
     BenchmarkPairResult(
       id: 'eval-5',
       lostItem: 'North Dorm keys & red lanyard (North Dorms)',
-      foundItem: 'Silver keys + RFID fob on burgundy strap (Main Quad)',
-      challenge: 'Color nuance ("red" vs. "burgundy") resolved by charm + route corridor',
+      foundItem: 'Silver keys + RFID fob on burgundy strap (Campus Walkway)',
+      challenge:
+          'Color nuance ("red" vs. "burgundy") resolved by charm + route corridor',
       baselineRank: 2,
       combinedRank: 1,
       baselineScore: 65,
@@ -941,8 +885,22 @@ class MatchEngine {
   };
 
   static const Set<String> _stopWords = {
-    'with', 'near', 'from', 'this', 'that', 'found', 'lost', 'left',
-    'campus', 'desk', 'item', 'have', 'been', 'very', 'small', 'floor',
+    'with',
+    'near',
+    'from',
+    'this',
+    'that',
+    'found',
+    'lost',
+    'left',
+    'campus',
+    'desk',
+    'item',
+    'have',
+    'been',
+    'very',
+    'small',
+    'floor',
   };
 
   static double _colorSim(String a, String b) {
@@ -979,21 +937,31 @@ class MatchEngine {
     final tags = <String>[];
     final low = '$colorName $text'.toLowerCase();
     if (low.contains('navy') || low.contains('blue')) tags.add('navy_blue');
-    if (low.contains('charcoal') || low.contains('gray') || low.contains('grey')) {
+    if (low.contains('charcoal') ||
+        low.contains('gray') ||
+        low.contains('grey')) {
       tags.add('charcoal_gray');
     }
     if (low.contains('matte')) tags.add('matte_finish');
-    if (low.contains('steel') || low.contains('insulated')) tags.add('stainless_steel');
+    if (low.contains('steel') || low.contains('insulated'))
+      tags.add('stainless_steel');
     if (low.contains('plastic')) tags.add('translucent_plastic');
-    if (low.contains('sticker') || low.contains('mountain') || low.contains('decal')) {
+    if (low.contains('sticker') ||
+        low.contains('mountain') ||
+        low.contains('decal')) {
       tags.add('mountain_sticker');
     }
     if (low.contains('canvas')) tags.add('canvas_texture');
-    if (low.contains('leather') || low.contains('tan')) tags.add('tan_leather_straps');
-    if (low.contains('carabiner') || low.contains('brass')) tags.add('brass_carabiner');
-    if (low.contains('silver') || low.contains('hinge')) tags.add('brushed_silver_hinges');
+    if (low.contains('leather') || low.contains('tan'))
+      tags.add('tan_leather_straps');
+    if (low.contains('carabiner') || low.contains('brass'))
+      tags.add('brass_carabiner');
+    if (low.contains('silver') || low.contains('hinge'))
+      tags.add('brushed_silver_hinges');
     if (low.contains('wood')) tags.add('curved_wood_handle');
-    if (low.contains('lanyard') || low.contains('burgundy') || low.contains('maroon')) {
+    if (low.contains('lanyard') ||
+        low.contains('burgundy') ||
+        low.contains('maroon')) {
       tags.add('woven_burgundy_lanyard');
     }
     if (low.contains('compass')) tags.add('brass_compass_charm');
@@ -1026,8 +994,9 @@ class MatchEngine {
     VisualSignature? querySignature,
     Map<String, VisualSignature>? candidateSignatures,
   }) {
-    final oppositeType =
-        query.queryType == ReportType.lost ? ReportType.found : ReportType.lost;
+    final oppositeType = query.queryType == ReportType.lost
+        ? ReportType.found
+        : ReportType.lost;
     final pool = allReports
         .where(
           (r) =>
@@ -1058,7 +1027,8 @@ class MatchEngine {
           : (query.category == cand.category ? 30 : 4);
 
       final colSim = _colorSim(query.colorName, cand.colorName);
-      final brandBonus = query.brand.isNotEmpty &&
+      final brandBonus =
+          query.brand.isNotEmpty &&
               query.brand.toLowerCase() != 'unbranded' &&
               query.brand.toLowerCase() == cand.brand.toLowerCase()
           ? 5
@@ -1067,8 +1037,10 @@ class MatchEngine {
         '${query.title} ${query.description} ${query.brand}',
         '${cand.title} ${cand.description} ${cand.brand}',
       );
-      final colorAttrPts =
-          (colSim * 12 + brandBonus + kwSim * 8).round().clamp(0, 25);
+      final colorAttrPts = (colSim * 12 + brandBonus + kwSim * 8).round().clamp(
+        0,
+        25,
+      );
 
       final dist = geoDistanceMeters(queryLat, queryLng, cand.lat, cand.lng);
       final routeMatch = computeRouteProximity(
@@ -1126,6 +1098,8 @@ class MatchEngine {
       final contextChips = <String>[
         if (query.category == cand.category)
           'Same category (${cand.category.label})',
+        if (query.category != null && query.category != cand.category)
+          'Different category (${cand.category.label})',
         if (colSim >= 0.8) 'Matching color (${cand.colorName})',
         if (matchedAlongRoute)
           'Along your route (${routeMatch.distanceMeters}m near ${routeMatch.nearestStopLabel})'
@@ -1150,7 +1124,8 @@ class MatchEngine {
 
       if (combinedMode) {
         final candPhoto = cand.photos.isNotEmpty ? cand.photos.first : null;
-        final candSig = candidateSignatures?[cand.id] ??
+        final candSig =
+            candidateSignatures?[cand.id] ??
             VisualFeatureEngine.getCached(candPhoto);
 
         if (resolvedQuerySig != null && candSig != null) {
@@ -1200,10 +1175,18 @@ class MatchEngine {
               .join(', ');
           visualReasoning = candPhoto == null
               ? (prettyTraits.isNotEmpty
-                  ? 'Text-only listing (no photo): attribute match on $prettyTraits.'
-                  : 'Text-only listing (no photo): ranked by color, category, and location.')
+                    ? 'Text-only listing (no photo): attribute match on $prettyTraits.'
+                    : 'Text-only listing (no photo): ranked by color, category, and location.')
               : 'Analyzing photo metadata ($prettyTraits).';
         }
+      }
+
+      if (visualScore != null &&
+          query.category != null &&
+          query.category != cand.category) {
+        visualScore = math.min(visualScore, 22);
+        visualReasoning =
+            'Pixel features may look similar, but the selected category does not match (${query.category!.label} vs. ${cand.category.label}).';
       }
 
       // Weight real pixel matching strongly when comparing two actual photos
@@ -1216,8 +1199,9 @@ class MatchEngine {
                   .round()
                   .clamp(0, 100);
         } else {
-          combinedScore =
-              (visualScore * 0.50 + contextScore * 0.50).round().clamp(0, 100);
+          combinedScore = (visualScore * 0.50 + contextScore * 0.50)
+              .round()
+              .clamp(0, 100);
         }
       } else {
         combinedScore = contextScore;
@@ -1264,10 +1248,12 @@ class MatchEngine {
 
     // Compute Active Order
     scored.sort((a, b) {
-      final sa =
-          combinedMode ? a.breakdown.combinedScore : a.breakdown.contextScore;
-      final sb =
-          combinedMode ? b.breakdown.combinedScore : b.breakdown.contextScore;
+      final sa = combinedMode
+          ? a.breakdown.combinedScore
+          : a.breakdown.contextScore;
+      final sb = combinedMode
+          ? b.breakdown.combinedScore
+          : b.breakdown.contextScore;
       return sb.compareTo(sa);
     });
 

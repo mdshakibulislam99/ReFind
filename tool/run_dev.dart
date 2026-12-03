@@ -46,8 +46,11 @@ Future<void> main(List<String> args) async {
     proxyProc.stderr
         .transform(utf8.decoder)
         .listen((msg) => stderr.write('[proxy] $msg'));
-    proxyUrl = 'http://localhost:$proxyPort/api/vision/verify';
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    proxyUrl = 'http://127.0.0.1:$proxyPort/api/vision/verify';
+    await _waitForProxy(
+      Uri.parse('http://127.0.0.1:$proxyPort/health'),
+      proxyProc,
+    );
   } else if (zhipuKey.isEmpty && proxyUrl.isEmpty) {
     stdout.writeln(
       'Note: ZHIPU_API_KEY not found in .env — running with on-device pixel matcher only.',
@@ -68,16 +71,60 @@ Future<void> main(List<String> args) async {
     ...args,
   ];
 
-  stdout.writeln('Launching: flutter ${flutterArgs.join(' ')}');
-  final flutterProc = await Process.start(
-    Platform.isWindows ? 'flutter.bat' : 'flutter',
-    flutterArgs,
-    mode: ProcessStartMode.inheritStdio,
+  stdout.writeln(
+    'Launching Flutter (BigModel proxy: ${proxyUrl.isNotEmpty ? 'configured' : 'off'}, model: $zhipuModel).',
   );
+  try {
+    final flutterProc = await Process.start(
+      Platform.isWindows ? 'flutter.bat' : 'flutter',
+      flutterArgs,
+      mode: ProcessStartMode.inheritStdio,
+    );
+    exitCode = await flutterProc.exitCode;
+  } finally {
+    proxyProc?.kill();
+  }
+}
 
-  final code = await flutterProc.exitCode;
-  proxyProc?.kill();
-  exitCode = code;
+Future<void> _waitForProxy(Uri healthUri, Process process) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 1);
+  final deadline = DateTime.now().add(const Duration(seconds: 8));
+  Object? lastError;
+
+  try {
+    while (DateTime.now().isBefore(deadline)) {
+      try {
+        final request = await client
+            .getUrl(healthUri)
+            .timeout(const Duration(seconds: 1));
+        final response = await request.close().timeout(
+          const Duration(seconds: 1),
+        );
+        final body = await utf8.decoder
+            .bind(response)
+            .join()
+            .timeout(const Duration(seconds: 1));
+        final decoded = jsonDecode(body);
+        if (response.statusCode == HttpStatus.ok &&
+            decoded is Map<String, dynamic> &&
+            decoded['ok'] == true) {
+          return;
+        }
+        lastError =
+            'HTTP ${response.statusCode} with an invalid health response';
+      } catch (error) {
+        lastError = error;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+  } finally {
+    client.close(force: true);
+  }
+
+  process.kill();
+  throw StateError(
+    'BigModel proxy did not become ready at $healthUri. Last error: $lastError',
+  );
 }
 
 Map<String, String> _loadDotEnv() {

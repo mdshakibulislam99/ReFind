@@ -145,6 +145,8 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
   JSObject? _satelliteLayer;
   JSObject? _roadNetLayer;
   final List<JSObject> _overlays = [];
+  LatLng? _pendingCenter;
+  double? _pendingZoom;
   String? _loadError;
   bool _ready = false;
 
@@ -200,8 +202,10 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
       final mapCtor = amap['Map'] as JSFunction;
       final options = JSObject()
         ..['zoom'] = widget.initialZoom.toJS
-        ..['center'] =
-            [widget.initialCenter.longitude.toJS, widget.initialCenter.latitude.toJS].toJS
+        ..['center'] = [
+          widget.initialCenter.longitude.toJS,
+          widget.initialCenter.latitude.toJS,
+        ].toJS
         ..['resizeEnable'] = true.toJS
         ..['viewMode'] = '2D'.toJS;
 
@@ -220,8 +224,10 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
       if (tileLayerNs != null) {
         final satCtor = tileLayerNs['Satellite'] as JSFunction?;
         final roadCtor = tileLayerNs['RoadNet'] as JSFunction?;
-        if (satCtor != null) _satelliteLayer = satCtor.callAsConstructor<JSObject>();
-        if (roadCtor != null) _roadNetLayer = roadCtor.callAsConstructor<JSObject>();
+        if (satCtor != null)
+          _satelliteLayer = satCtor.callAsConstructor<JSObject>();
+        if (roadCtor != null)
+          _roadNetLayer = roadCtor.callAsConstructor<JSObject>();
       }
 
       // Click listener
@@ -232,10 +238,14 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
           if (callback == null) return;
           final lnglat = event['lnglat'] as JSObject?;
           if (lnglat == null) return;
-          final lng = (lnglat.callMethodVarArgs<JSNumber>('getLng'.toJS, const []))
-              .toDartDouble;
-          final lat = (lnglat.callMethodVarArgs<JSNumber>('getLat'.toJS, const []))
-              .toDartDouble;
+          final lng = (lnglat.callMethodVarArgs<JSNumber>(
+            'getLng'.toJS,
+            const [],
+          )).toDartDouble;
+          final lat = (lnglat.callMethodVarArgs<JSNumber>(
+            'getLat'.toJS,
+            const [],
+          )).toDartDouble;
           callback(LatLng(lat, lng));
         }).toJS,
       ]);
@@ -243,6 +253,12 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
       _ready = true;
       _syncMapStyle();
       _syncOverlays();
+      final pendingCenter = _pendingCenter;
+      if (pendingCenter != null) {
+        _pendingCenter = null;
+        _moveTo(pendingCenter, zoom: _pendingZoom);
+        _pendingZoom = null;
+      }
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted) setState(() => _loadError = e.toString());
@@ -322,7 +338,10 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
         JSObject()
           ..['position'] = [pt.longitude.toJS, pt.latitude.toJS].toJS
           ..['content'] = html.toJS
-          ..['offset'] = pixelCtor.callAsConstructor<JSObject>((-12).toJS, (-12).toJS)
+          ..['offset'] = pixelCtor.callAsConstructor<JSObject>(
+            (-12).toJS,
+            (-12).toJS,
+          )
           ..['zIndex'] = 110.toJS,
       );
       _overlays.add(marker);
@@ -330,7 +349,8 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
 
     // 3. Item Pins (Lost / Found / Custom)
     for (final pin in widget.pins) {
-      final hex = '#${pin.color.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}';
+      final hex =
+          '#${pin.color.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}';
       final size = pin.selected ? 38 : 30;
       final border = pin.selected ? 3 : 2;
       final glyph = pin.glyph;
@@ -341,10 +361,15 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
           'border:${border}px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.28);">$glyph</div>';
       final marker = markerCtor.callAsConstructor<JSObject>(
         JSObject()
-          ..['position'] = [pin.point.longitude.toJS, pin.point.latitude.toJS].toJS
+          ..['position'] = [
+            pin.point.longitude.toJS,
+            pin.point.latitude.toJS,
+          ].toJS
           ..['content'] = html.toJS
-          ..['offset'] =
-              pixelCtor.callAsConstructor<JSObject>((-size / 2).toJS, (-size / 2).toJS)
+          ..['offset'] = pixelCtor.callAsConstructor<JSObject>(
+            (-size / 2).toJS,
+            (-size / 2).toJS,
+          )
           ..['zIndex'] = (pin.selected ? 140 : 120).toJS,
       );
       if (widget.onPinTap != null) {
@@ -367,7 +392,10 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
         JSObject()
           ..['position'] = [userLoc.longitude.toJS, userLoc.latitude.toJS].toJS
           ..['content'] = gpsHtml.toJS
-          ..['offset'] = pixelCtor.callAsConstructor<JSObject>((-9).toJS, (-9).toJS)
+          ..['offset'] = pixelCtor.callAsConstructor<JSObject>(
+            (-9).toJS,
+            (-9).toJS,
+          )
           ..['zIndex'] = 150.toJS,
       );
       _overlays.add(marker);
@@ -380,7 +408,11 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
 
   void _moveTo(LatLng center, {double? zoom}) {
     final map = _map;
-    if (map == null) return;
+    if (map == null) {
+      _pendingCenter = center;
+      _pendingZoom = zoom;
+      return;
+    }
     if (zoom != null) {
       map.callMethodVarArgs<JSAny?>('setZoomAndCenter'.toJS, [
         zoom.toJS,
@@ -396,8 +428,10 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
   void _zoomBy(double delta) {
     final map = _map;
     if (map == null) return;
-    final current =
-        (map.callMethodVarArgs<JSNumber>('getZoom'.toJS, const [])).toDartDouble;
+    final current = (map.callMethodVarArgs<JSNumber>(
+      'getZoom'.toJS,
+      const [],
+    )).toDartDouble;
     final next = (current + delta).clamp(3.0, 20.0);
     map.callMethodVarArgs<JSAny?>('setZoom'.toJS, [next.toJS]);
   }
@@ -415,7 +449,9 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
         query.trim().toJS,
         ((JSString status, JSAny? result) {
           if (completer.isCompleted) return;
-          if (status.toDart != 'complete' || result == null || result.isUndefinedOrNull) {
+          if (status.toDart != 'complete' ||
+              result == null ||
+              result.isUndefinedOrNull) {
             completer.complete(const []);
             return;
           }
@@ -429,17 +465,24 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
                 final poi = pois[i] as JSObject?;
                 final loc = poi?['location'] as JSObject?;
                 if (poi == null || loc == null) continue;
-                final lng = (loc.callMethodVarArgs<JSNumber>('getLng'.toJS, const []))
-                    .toDartDouble;
-                final lat = (loc.callMethodVarArgs<JSNumber>('getLat'.toJS, const []))
-                    .toDartDouble;
+                final lng = (loc.callMethodVarArgs<JSNumber>(
+                  'getLng'.toJS,
+                  const [],
+                )).toDartDouble;
+                final lat = (loc.callMethodVarArgs<JSNumber>(
+                  'getLat'.toJS,
+                  const [],
+                )).toDartDouble;
                 final name = (poi['name'] as JSString?)?.toDart ?? query;
                 final addr = (poi['address'] as JSString?)?.toDart ?? '';
                 final city = (poi['cityname'] as JSString?)?.toDart ?? '';
                 out.add(
                   GeoPlaceResult(
                     name: name,
-                    subtitle: [addr, city].where((s) => s.isNotEmpty).join(' · '),
+                    subtitle: [
+                      addr,
+                      city,
+                    ].where((s) => s.isNotEmpty).join(' · '),
                     point: LatLng(lat, lng),
                   ),
                 );
@@ -471,7 +514,9 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
         [point.longitude.toJS, point.latitude.toJS].toJS,
         ((JSString status, JSAny? result) {
           if (completer.isCompleted) return;
-          if (status.toDart != 'complete' || result == null || result.isUndefinedOrNull) {
+          if (status.toDart != 'complete' ||
+              result == null ||
+              result.isUndefinedOrNull) {
             completer.complete(null);
             return;
           }
@@ -508,7 +553,9 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
       geo.callMethodVarArgs<JSAny?>('getCurrentPosition'.toJS, [
         ((JSString status, JSAny? result) {
           if (completer.isCompleted) return;
-          if (status.toDart != 'complete' || result == null || result.isUndefinedOrNull) {
+          if (status.toDart != 'complete' ||
+              result == null ||
+              result.isUndefinedOrNull) {
             completer.complete(null);
             return;
           }
@@ -519,10 +566,14 @@ class _OfficialAmapJsViewState extends State<_OfficialAmapJsView> {
               completer.complete(null);
               return;
             }
-            final lng = (pos.callMethodVarArgs<JSNumber>('getLng'.toJS, const []))
-                .toDartDouble;
-            final lat = (pos.callMethodVarArgs<JSNumber>('getLat'.toJS, const []))
-                .toDartDouble;
+            final lng = (pos.callMethodVarArgs<JSNumber>(
+              'getLng'.toJS,
+              const [],
+            )).toDartDouble;
+            final lat = (pos.callMethodVarArgs<JSNumber>(
+              'getLat'.toJS,
+              const [],
+            )).toDartDouble;
             completer.complete(LatLng(lat, lng));
           } catch (_) {
             completer.complete(null);

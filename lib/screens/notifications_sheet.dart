@@ -33,10 +33,7 @@ class _NotificationsBody extends StatelessWidget {
   final ReFindStore store;
   final void Function(ItemReport report) onOpenDetail;
 
-  const _NotificationsBody({
-    required this.store,
-    required this.onOpenDetail,
-  });
+  const _NotificationsBody({required this.store, required this.onOpenDetail});
 
   @override
   Widget build(BuildContext context) {
@@ -125,11 +122,14 @@ class _NotificationsBody extends StatelessWidget {
                             const SizedBox(height: 12),
                             Text(
                               'You are all caught up',
-                              style: ReFindTypography.display(context, size: 18),
+                              style: ReFindTypography.display(
+                                context,
+                                size: 18,
+                              ),
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Whenever a newly found campus item matches one of your lost reports, or a claim updates, it appears right here.',
+                              'Whenever a newly found item matches one of your lost reports, or a claim updates, it appears right here.',
                               textAlign: TextAlign.center,
                               style: ReFindTypography.body(
                                 context,
@@ -194,8 +194,9 @@ class _NotificationsBody extends StatelessWidget {
                                           colorValue: found.colorValue,
                                           colorName: found.colorName,
                                           aspectRatio: 1,
-                                          borderRadius:
-                                              BorderRadius.circular(10),
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(width: 12),
@@ -258,14 +259,13 @@ class _NotificationsBody extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           ...activeClaims.map((r) {
-                            final zone = getCampusZone(r.buildingId);
                             final hasPass = r.handoverCode != null;
-                            final statusText = r.claimStatus ==
-                                    ClaimStatus.approved
+                            final statusText =
+                                r.claimStatus == ClaimStatus.approved
                                 ? 'Pickup approved · ${r.handoverCode}'
                                 : (r.claimStatus == ClaimStatus.pending
-                                    ? 'Claim awaiting review'
-                                    : '${r.messages.length} handover messages');
+                                      ? 'Claim awaiting review'
+                                      : '${r.messages.length} handover messages');
                             return Container(
                               margin: const EdgeInsets.only(bottom: 10),
                               padding: const EdgeInsets.all(12),
@@ -293,8 +293,9 @@ class _NotificationsBody extends StatelessWidget {
                                             colorValue: r.colorValue,
                                             colorName: r.colorName,
                                             aspectRatio: 1,
-                                            borderRadius:
-                                                BorderRadius.circular(10),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
                                           ),
                                         ),
                                         const SizedBox(width: 12),
@@ -315,7 +316,7 @@ class _NotificationsBody extends StatelessWidget {
                                               ),
                                               const SizedBox(height: 2),
                                               Text(
-                                                '$statusText · ${zone.shortName}',
+                                                '$statusText · ${formatReportPlaceLabel(r, short: true)}',
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: ReFindTypography.body(
@@ -362,8 +363,9 @@ class _NotificationsBody extends StatelessWidget {
                                             color: p.borderStrong,
                                           ),
                                           shape: RoundedRectangleBorder(
-                                            borderRadius:
-                                                BorderRadius.circular(10),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
                                           ),
                                         ),
                                       ),

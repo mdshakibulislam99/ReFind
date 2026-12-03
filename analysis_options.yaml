@@ -1,6 +1,10 @@
 analyzer:
   errors:
     deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - android/**
+    - web/**
 linter:
   rules:
     avoid_print: true

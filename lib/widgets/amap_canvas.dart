@@ -12,6 +12,10 @@ import 'amap_js_view_stub.dart'
 
 export '../models/amap_types.dart';
 
+LatLng _gcj02ToOsm(LatLng point) => AmapGeoService.gcj02ToWgs84(point);
+
+LatLng _osmToGcj02(LatLng point) => AmapGeoService.wgs84ToGcj02(point);
+
 class AMapController {
   final MapController flutterMapController = MapController();
   final AmapJsController jsController = AmapJsController();
@@ -21,7 +25,7 @@ class AMapController {
       jsController.moveTo(center, zoom: zoom);
     } else {
       final targetZoom = zoom ?? flutterMapController.camera.zoom;
-      flutterMapController.move(center, targetZoom);
+      flutterMapController.move(_gcj02ToOsm(center), targetZoom);
     }
   }
 
@@ -53,12 +57,8 @@ class AMapController {
     return AmapGeoService.reverseGeocode(point);
   }
 
-  Future<LatLng?> locateMe() async {
-    if (kIsWeb && AmapConfig.hasWebKey) {
-      final jsPos = await jsController.locateMe();
-      if (jsPos != null) return jsPos;
-    }
-    return AmapGeoService.getCurrentLocation();
+  Future<LatLng?> locateMe({void Function(String message)? onError}) {
+    return AmapGeoService.getCurrentLocation(onError: onError);
   }
 
   void dispose() {
@@ -82,8 +82,7 @@ class _WebSafeAmapTileProvider extends TileProvider {
 /// Real interactive AMap (高德地图) widget.
 /// - On Web with `AMAP_WEB_KEY` configured: loads official AMap Web JS API v2.0
 ///   (`AMap.Map`, `AMap.PlaceSearch`, `AMap.Geocoder`, `AMap.Geolocation`).
-/// - Otherwise (and on mobile): renders live AMap GCJ-02 vector/satellite tile
-///   layers with smooth pan/scroll-zoom, China place search, and live GPS.
+/// - Without the key: uses OpenStreetMap tiles while keeping GPS, pins, and routes.
 class AMapCanvas extends StatefulWidget {
   final LatLng initialCenter;
   final double initialZoom;
@@ -92,6 +91,7 @@ class AMapCanvas extends StatefulWidget {
   final List<LatLng> routePoints;
   final void Function(LatLng point)? onTap;
   final void Function(LatLng point)? onCurrentLocation;
+  final void Function(LatLng point)? onLiveLocation;
   final void Function(String pinId)? onPinTap;
   final void Function(GeoPlaceResult place)? onPlaceSelected;
   final AMapController? controller;
@@ -109,6 +109,7 @@ class AMapCanvas extends StatefulWidget {
     this.routePoints = const [],
     this.onTap,
     this.onCurrentLocation,
+    this.onLiveLocation,
     this.onPinTap,
     this.onPlaceSelected,
     this.controller,
@@ -139,6 +140,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
   LatLng? _userLocation;
   String? _statusMessage;
   Timer? _statusTimer;
+  void Function()? _liveLocationCancel;
 
   AMapController get _ctrl => widget.controller ?? _internalController;
   bool get _useOfficialJsSdk => kIsWeb && AmapConfig.hasWebKey;
@@ -147,10 +149,23 @@ class _AMapCanvasState extends State<AMapCanvas> {
   void initState() {
     super.initState();
     _internalController = AMapController();
+    if (kIsWeb) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _liveLocationCancel = AmapGeoService.watchLiveLocation(
+          onPosition: (position) {
+            if (!mounted) return;
+            setState(() => _userLocation = position);
+            widget.onLiveLocation?.call(position);
+          },
+          onError: _showStatus,
+        );
+      });
+    }
   }
 
   @override
   void dispose() {
+    _liveLocationCancel?.call();
     _statusTimer?.cancel();
     _searchCtrl.dispose();
     _searchFocus.dispose();
@@ -200,7 +215,13 @@ class _AMapCanvasState extends State<AMapCanvas> {
   Future<void> _locateUser() async {
     if (_locating) return;
     setState(() => _locating = true);
-    final pos = await _ctrl.locateMe();
+    String? locationError;
+    final pos = await _ctrl.locateMe(
+      onError: (message) {
+        locationError = message;
+        _showStatus(message);
+      },
+    );
     if (!mounted) return;
     setState(() {
       _locating = false;
@@ -215,7 +236,10 @@ class _AMapCanvasState extends State<AMapCanvas> {
       }
       _showStatus('Centered on your live GPS location.');
     } else {
-      _showStatus('GPS unavailable or blocked — tap the map or search a place.');
+      _showStatus(
+        locationError ??
+            'Location unavailable. Allow browser GPS access and retry.',
+      );
     }
   }
 
@@ -229,7 +253,8 @@ class _AMapCanvasState extends State<AMapCanvas> {
 
     final Widget mapSurface;
     if (_useOfficialJsSdk) {
-      mapSurface = buildOfficialAmapJsView(
+      mapSurface =
+          buildOfficialAmapJsView(
             apiKey: AmapConfig.webKey,
             securityCode: AmapConfig.webSecurityCode,
             initialCenter: widget.initialCenter,
@@ -293,8 +318,9 @@ class _AMapCanvasState extends State<AMapCanvas> {
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 10),
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 10,
+                            ),
                           ),
                         ),
                       ),
@@ -324,7 +350,10 @@ class _AMapCanvasState extends State<AMapCanvas> {
                           iconSize: 18,
                           tooltip: 'Search on AMap',
                           onPressed: _runSearch,
-                          icon: Icon(Icons.arrow_forward_rounded, color: p.brand),
+                          icon: Icon(
+                            Icons.arrow_forward_rounded,
+                            color: p.brand,
+                          ),
                         ),
                       ],
                     ],
@@ -470,8 +499,10 @@ class _AMapCanvasState extends State<AMapCanvas> {
             bottom: 40,
             child: Center(
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
                 decoration: BoxDecoration(
                   color: p.ink.withValues(alpha: 0.9),
                   borderRadius: BorderRadius.circular(10),
@@ -502,12 +533,10 @@ class _AMapCanvasState extends State<AMapCanvas> {
                 border: Border.all(color: p.border),
               ),
               child: Text(
-                _useOfficialJsSdk ? 'AMap JS v2 · 高德地图' : 'AMap · 高德地图',
-                style: ReFindTypography.mono(
-                  context,
-                  size: 10,
-                  color: p.muted,
-                ),
+                _useOfficialJsSdk
+                    ? 'AMap JS v2 · 高德地图'
+                    : 'OpenStreetMap · Add AMap key for official tiles',
+                style: ReFindTypography.mono(context, size: 10, color: p.muted),
               ),
             ),
           ),
@@ -522,7 +551,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
     final markers = <Marker>[
       ...widget.routePoints.asMap().entries.map((entry) {
         return Marker(
-          point: entry.value,
+          point: _gcj02ToOsm(entry.value),
           width: 26,
           height: 26,
           child: Container(
@@ -553,7 +582,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
       ...widget.pins.map((pin) {
         final circleSize = pin.selected ? 40.0 : 32.0;
         return Marker(
-          point: pin.point,
+          point: _gcj02ToOsm(pin.point),
           width: 40.0,
           height: 40.0,
           child: Semantics(
@@ -600,7 +629,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
       }),
       if (_userLocation != null)
         Marker(
-          point: _userLocation!,
+          point: _gcj02ToOsm(_userLocation!),
           width: 28,
           height: 28,
           child: Container(
@@ -625,12 +654,13 @@ class _AMapCanvasState extends State<AMapCanvas> {
     return FlutterMap(
       mapController: _ctrl.flutterMapController,
       options: MapOptions(
-        initialCenter: widget.initialCenter,
+        initialCenter: _gcj02ToOsm(widget.initialCenter),
         initialZoom: widget.initialZoom,
         minZoom: 3.0,
         maxZoom: 18.5,
         interactionOptions: InteractionOptions(
-          flags: InteractiveFlag.drag |
+          flags:
+              InteractiveFlag.drag |
               InteractiveFlag.pinchZoom |
               InteractiveFlag.doubleTapZoom |
               InteractiveFlag.flingAnimation |
@@ -638,23 +668,22 @@ class _AMapCanvasState extends State<AMapCanvas> {
           cursorKeyboardRotationOptions:
               CursorKeyboardRotationOptions.disabled(),
         ),
-        backgroundColor:
-            p.isDark ? const Color(0xFF11151F) : const Color(0xFFECEFF4),
+        backgroundColor: p.isDark
+            ? const Color(0xFF11151F)
+            : const Color(0xFFECEFF4),
         onTap: widget.onTap == null
             ? null
             : (_, point) {
                 if (_searchResults.isNotEmpty) {
                   setState(() => _searchResults = const []);
                 }
-                widget.onTap!(point);
+                widget.onTap!(_osmToGcj02(point));
               },
       ),
       children: [
         if (widget.style == AMapStyle.standard)
           TileLayer(
-            urlTemplate:
-                'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-            subdomains: const ['1', '2', '3', '4'],
+            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             tileProvider: _tileProvider,
             userAgentPackageName: 'com.refind.app',
             maxNativeZoom: 18,
@@ -662,18 +691,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
           )
         else ...[
           TileLayer(
-            urlTemplate:
-                'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
-            subdomains: const ['1', '2', '3', '4'],
-            tileProvider: _tileProvider,
-            userAgentPackageName: 'com.refind.app',
-            maxNativeZoom: 18,
-            evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
-          ),
-          TileLayer(
-            urlTemplate:
-                'https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
-            subdomains: const ['1', '2', '3', '4'],
+            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             tileProvider: _tileProvider,
             userAgentPackageName: 'com.refind.app',
             maxNativeZoom: 18,
@@ -682,7 +700,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
         ],
         if (widget.routePoints.length >= 2)
           _RoutePolylineLayer(
-            points: widget.routePoints,
+            points: widget.routePoints.map(_gcj02ToOsm).toList(),
             color: p.brand,
           ),
         if (markers.isNotEmpty) MarkerLayer(markers: markers),
@@ -695,10 +713,7 @@ class _RoutePolylineLayer extends StatelessWidget {
   final List<LatLng> points;
   final Color color;
 
-  const _RoutePolylineLayer({
-    required this.points,
-    required this.color,
-  });
+  const _RoutePolylineLayer({required this.points, required this.color});
 
   @override
   Widget build(BuildContext context) {
@@ -708,10 +723,7 @@ class _RoutePolylineLayer extends StatelessWidget {
       child: RepaintBoundary(
         child: CustomPaint(
           size: Size.infinite,
-          painter: _RoutePolylinePainter(
-            offsets: offsets,
-            color: color,
-          ),
+          painter: _RoutePolylinePainter(offsets: offsets, color: color),
         ),
       ),
     );
@@ -722,10 +734,7 @@ class _RoutePolylinePainter extends CustomPainter {
   final List<Offset> offsets;
   final Color color;
 
-  const _RoutePolylinePainter({
-    required this.offsets,
-    required this.color,
-  });
+  const _RoutePolylinePainter({required this.offsets, required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -755,7 +764,8 @@ class _RoutePolylinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _RoutePolylinePainter oldDelegate) {
-    if (oldDelegate.color != color || oldDelegate.offsets.length != offsets.length) {
+    if (oldDelegate.color != color ||
+        oldDelegate.offsets.length != offsets.length) {
       return true;
     }
     for (var i = 0; i < offsets.length; i++) {
@@ -808,11 +818,7 @@ class _MapControlButton extends StatelessWidget {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                   )
-                : Icon(
-                    icon,
-                    size: 19,
-                    color: highlight ? p.brand : p.ink,
-                  ),
+                : Icon(icon, size: 19, color: highlight ? p.brand : p.ink),
           ),
         ),
       ),

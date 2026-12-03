@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/refind_models.dart';
+import 'services/supabase_image_search_service.dart';
 import 'screens/campus_map_view.dart';
 import 'screens/discover_view.dart';
 import 'screens/my_cases_view.dart';
@@ -13,10 +14,12 @@ import 'theme/refind_theme.dart';
 import 'widgets/auth_sheet.dart';
 import 'widgets/campus_desks_sheet.dart';
 import 'widgets/case_detail_sheet.dart';
+import 'widgets/item_media.dart';
 import 'widgets/report_modal.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SupabaseImageSearchService.initialize();
 
   // Production error boundaries: prevent uncaught widget/async faults from
   // leaving users on a broken screen.
@@ -149,8 +152,9 @@ class _ReFindShell extends StatelessWidget {
           SnackBar(
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 6),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
             content: Text(
               'Auto-match (${topAlert.score}%): ${created.caseCode} matched "$targetTitle".',
             ),
@@ -167,8 +171,9 @@ class _ReFindShell extends StatelessWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             behavior: SnackBarBehavior.floating,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
             content: Text(
               created.type == ReportType.lost
                   ? '${created.caseCode} posted — auto-matching enabled along your visited route.'
@@ -185,7 +190,78 @@ class _ReFindShell extends StatelessWidget {
   }
 
   void _openDetail(BuildContext context, ItemReport report) {
-    showCaseDetailSheet(context, store: store, reportId: report.id);
+    if (store.findById(report.id) != null) {
+      showCaseDetailSheet(context, store: store, reportId: report.id);
+      return;
+    }
+
+    final p = context.palette;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: p.borderStrong,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            ItemMedia(
+              photo: report.photos.isNotEmpty ? report.photos.first : null,
+              category: report.category,
+              colorValue: report.colorValue,
+              colorName: report.colorName,
+              aspectRatio: 16 / 10,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              report.title,
+              style: ReFindTypography.display(context, size: 20),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${report.caseCode} · ${report.colorName} ${report.category.label}',
+              style: ReFindTypography.body(context, size: 13, color: p.muted),
+            ),
+            if (report.locationNote.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                report.locationNote,
+                style: ReFindTypography.body(context, size: 13),
+              ),
+            ],
+            if (report.description.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                report.description,
+                style: ReFindTypography.body(context, size: 13, color: p.muted),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text(
+              'This is a public cloud listing. Claim and handover actions are available only for reports saved in this device’s account.',
+              style: ReFindTypography.body(context, size: 12, color: p.muted),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _openNotifications(BuildContext context) {
@@ -217,8 +293,9 @@ class _ReFindShell extends StatelessWidget {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
           content: Text('Welcome, ${user.name}!'),
         ),
       );
@@ -395,8 +472,9 @@ class _ReFindShell extends StatelessWidget {
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: p.ink,
                                 side: BorderSide(color: p.borderStrong),
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(11),
                                 ),
@@ -414,8 +492,9 @@ class _ReFindShell extends StatelessWidget {
                               style: FilledButton.styleFrom(
                                 backgroundColor: p.primaryButtonBg,
                                 foregroundColor: p.primaryButtonFg,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 14),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(11),
                                 ),
@@ -597,11 +676,11 @@ class _NotificationsBellButton extends StatelessWidget {
     final p = context.palette;
     return IconButton(
       tooltip: 'Activity & notifications',
-      visualDensity:
-          compact ? VisualDensity.compact : VisualDensity.standard,
+      visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
       padding: compact ? const EdgeInsets.all(6) : const EdgeInsets.all(8),
-      constraints:
-          compact ? const BoxConstraints(minWidth: 36, minHeight: 36) : null,
+      constraints: compact
+          ? const BoxConstraints(minWidth: 36, minHeight: 36)
+          : null,
       onPressed: onPressed,
       icon: Stack(
         clipBehavior: Clip.none,

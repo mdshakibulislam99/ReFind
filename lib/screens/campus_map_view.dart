@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
-import '../services/amap_geo_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import '../widgets/amap_canvas.dart';
@@ -34,6 +33,9 @@ class _CampusMapViewState extends State<CampusMapView> {
   String? _selectedReportId;
   late DateTime _selectedDay;
   bool _locatingStop = false;
+  bool _hasCenteredOnGps = false;
+  LatLng? _lastTrackedPoint;
+  DateTime? _lastTrackedAt;
 
   @override
   void initState() {
@@ -52,6 +54,13 @@ class _CampusMapViewState extends State<CampusMapView> {
   }
 
   void _consumeFocusZoneIfNeeded() {
+    final focusPoint = widget.store.mapFocusPoint;
+    if (focusPoint != null && mounted) {
+      _mapController.moveTo(LatLng(focusPoint.lat, focusPoint.lng), zoom: 16.4);
+      widget.store.clearMapFocusZone();
+      return;
+    }
+
     final zoneId = widget.store.mapFocusZoneId;
     if (zoneId == null || !mounted) return;
     final zone = getCampusZone(zoneId);
@@ -103,12 +112,7 @@ class _CampusMapViewState extends State<CampusMapView> {
     );
   }
 
-  void _logVisitedPoint(
-    LatLng point, {
-    String? presetLabel,
-    String area = '',
-    String source = 'map',
-  }) {
+  void _logVisitedPoint(LatLng point, {DateTime? visitedAt}) {
     final nearest = nearestCampusZone(point.latitude, point.longitude);
     final dist = geoDistanceMeters(
       point.latitude,
@@ -116,25 +120,20 @@ class _CampusMapViewState extends State<CampusMapView> {
       nearest.lat,
       nearest.lng,
     );
-    final initialLabel = presetLabel ??
-        (dist <= 260
-            ? nearest.name
-            : '${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)}');
+    final initialLabel = dist <= 260
+        ? nearest.name
+        : '${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)}';
 
     final stop = widget.store.addVisitedStop(
       label: initialLabel,
-      area: area.isNotEmpty
-          ? area
-          : (source == 'gps'
-              ? 'GPS check-in'
-              : (source == 'search' ? 'Searched place' : 'Pinned on map')),
+      area: 'Live GPS trace',
       lat: point.latitude,
       lng: point.longitude,
-      visitedAt: _timestampForSelectedDay(),
-      source: source,
+      visitedAt: visitedAt ?? _timestampForSelectedDay(),
+      source: 'gps',
     );
 
-    if (presetLabel == null && dist > 260) {
+    if (dist > 260) {
       unawaited(_resolveStopLabel(stop.id, point));
     }
   }
@@ -148,17 +147,22 @@ class _CampusMapViewState extends State<CampusMapView> {
   Future<void> _logCurrentGpsStop() async {
     if (_locatingStop) return;
     setState(() => _locatingStop = true);
-    final pos = await _mapController.locateMe();
+    String? locationError;
+    final pos = await _mapController.locateMe(
+      onError: (message) => locationError = message,
+    );
     if (!mounted) return;
     setState(() => _locatingStop = false);
 
     if (pos != null) {
       _mapController.moveTo(pos, zoom: 16.4);
-      _logVisitedPoint(pos, source: 'gps');
+      _handleGpsCheckIn(pos);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
           content: Text(
             'Logged your GPS location to ${formatDayLabel(_selectedDay)}\'s route.',
           ),
@@ -168,22 +172,16 @@ class _CampusMapViewState extends State<CampusMapView> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: const Text(
-            'GPS unavailable — tap anywhere on the map or search a place to add a stop.',
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          content: Text(
+            locationError ??
+                'Location unavailable. Allow browser GPS access and retry.',
           ),
         ),
       );
     }
-  }
-
-  void _handlePlaceSelected(GeoPlaceResult place) {
-    _logVisitedPoint(
-      place.point,
-      presetLabel: place.name,
-      area: place.subtitle,
-      source: 'search',
-    );
   }
 
   void _focusReport(ItemReport report) {
@@ -202,6 +200,40 @@ class _CampusMapViewState extends State<CampusMapView> {
         return;
       }
     }
+  }
+
+  void _handleLiveLocation(LatLng point) {
+    final now = DateTime.now();
+    if (!_hasCenteredOnGps) {
+      _hasCenteredOnGps = true;
+      final today = DateTime(now.year, now.month, now.day);
+      setState(() => _selectedDay = today);
+      _mapController.moveTo(point, zoom: 16.4);
+    }
+    final previous = _lastTrackedPoint;
+    final previousAt = _lastTrackedAt;
+    if (previous != null) {
+      final meters = geoDistanceMeters(
+        previous.latitude,
+        previous.longitude,
+        point.latitude,
+        point.longitude,
+      );
+      if (meters < 25 &&
+          (previousAt == null || now.difference(previousAt).inSeconds < 60)) {
+        return;
+      }
+    }
+
+    _lastTrackedPoint = point;
+    _lastTrackedAt = now;
+    _logVisitedPoint(point, visitedAt: now);
+  }
+
+  void _handleGpsCheckIn(LatLng point) {
+    final now = DateTime.now();
+    setState(() => _selectedDay = DateTime(now.year, now.month, now.day));
+    _handleLiveLocation(point);
   }
 
   @override
@@ -245,6 +277,11 @@ class _CampusMapViewState extends State<CampusMapView> {
       }
       return true;
     }).toList();
+    final userReports = widget.store.reports.where((r) => r.isMine).toList();
+    final mapFallbackCenter = userReports.isNotEmpty
+        ? LatLng(userReports.first.lat, userReports.first.lng)
+        : const LatLng(0, 0);
+    final hasMapFallback = userReports.isNotEmpty;
 
     ItemReport? selected;
     if (_selectedReportId != null) {
@@ -292,26 +329,28 @@ class _CampusMapViewState extends State<CampusMapView> {
                   controller: _mapController,
                   initialCenter: dayStops.isNotEmpty
                       ? LatLng(dayStops.first.lat, dayStops.first.lng)
-                      : const LatLng(kCampusCenterLat, kCampusCenterLng),
-                  initialZoom: 15.3,
+                      : mapFallbackCenter,
+                  initialZoom: dayStops.isNotEmpty || hasMapFallback
+                      ? 15.3
+                      : 2.5,
                   style: _mapStyle,
                   pins: pins,
                   routePoints: routePoints,
                   enableSearch: true,
                   searchHint: 'Search any place, metro, mall, or street…',
-                  onTap: (pt) => _logVisitedPoint(pt, source: 'map'),
-                  onCurrentLocation: (pt) =>
-                      _logVisitedPoint(pt, source: 'gps'),
+                  onCurrentLocation: _handleGpsCheckIn,
+                  onLiveLocation: _handleLiveLocation,
                   onPinTap: (id) => _focusReportById(id, visibleReports),
-                  onPlaceSelected: _handlePlaceSelected,
                   onToggleStyle: (next) => setState(() => _mapStyle = next),
                 ),
               ),
 
               // Clean Route Summary Bar
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
                 decoration: BoxDecoration(
                   color: p.surface,
                   border: Border(top: BorderSide(color: p.border)),
@@ -326,7 +365,7 @@ class _CampusMapViewState extends State<CampusMapView> {
                         children: [
                           Text(
                             dayStops.isEmpty
-                                ? 'Tap anywhere on AMap or search a place to add stops for $dayLabel'
+                                ? 'Allow GPS access to record your route for $dayLabel'
                                 : dayStops.map((s) => s.label).join(' → '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -734,8 +773,12 @@ class _CampusMapViewState extends State<CampusMapView> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 13, 16, 9),
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  13,
+                                  16,
+                                  9,
+                                ),
                                 child: Text(
                                   'Pinned on AMap (${visibleReports.length})',
                                   style: ReFindTypography.body(
@@ -811,8 +854,9 @@ class _CampusMapViewState extends State<CampusMapView> {
                                             style: ReFindTypography.mono(
                                               context,
                                               size: 11.5,
-                                              color:
-                                                  d <= 450 ? p.brand : p.muted,
+                                              color: d <= 450
+                                                  ? p.brand
+                                                  : p.muted,
                                             ),
                                           ),
                                         ],
@@ -901,7 +945,7 @@ class _VisitedTimelineCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
               child: Text(
-                'No places logged for $dayLabel yet. Tap anywhere on the map, search a location, or tap Check in to record your route.',
+                'No GPS route recorded for $dayLabel yet. Allow location access or tap Check in to add your current location.',
                 style: ReFindTypography.body(
                   context,
                   size: 12.5,

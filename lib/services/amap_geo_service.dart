@@ -31,21 +31,24 @@ class AmapGeoService {
   }
 
   static double _transformLat(double x, double y) {
-    var ret = -100.0 +
+    var ret =
+        -100.0 +
         2.0 * x +
         3.0 * y +
         0.2 * y * y +
         0.1 * x * y +
         0.2 * math.sqrt(x.abs());
-    ret += (20.0 * math.sin(6.0 * x * math.pi) +
+    ret +=
+        (20.0 * math.sin(6.0 * x * math.pi) +
             20.0 * math.sin(2.0 * x * math.pi)) *
         2.0 /
         3.0;
-    ret += (20.0 * math.sin(y * math.pi) +
-            40.0 * math.sin(y / 3.0 * math.pi)) *
+    ret +=
+        (20.0 * math.sin(y * math.pi) + 40.0 * math.sin(y / 3.0 * math.pi)) *
         2.0 /
         3.0;
-    ret += (160.0 * math.sin(y / 12.0 * math.pi) +
+    ret +=
+        (160.0 * math.sin(y / 12.0 * math.pi) +
             320.0 * math.sin(y * math.pi / 30.0)) *
         2.0 /
         3.0;
@@ -53,21 +56,24 @@ class AmapGeoService {
   }
 
   static double _transformLng(double x, double y) {
-    var ret = 300.0 +
+    var ret =
+        300.0 +
         x +
         2.0 * y +
         0.1 * x * x +
         0.1 * x * y +
         0.1 * math.sqrt(x.abs());
-    ret += (20.0 * math.sin(6.0 * x * math.pi) +
+    ret +=
+        (20.0 * math.sin(6.0 * x * math.pi) +
             20.0 * math.sin(2.0 * x * math.pi)) *
         2.0 /
         3.0;
-    ret += (20.0 * math.sin(x * math.pi) +
-            40.0 * math.sin(x / 3.0 * math.pi)) *
+    ret +=
+        (20.0 * math.sin(x * math.pi) + 40.0 * math.sin(x / 3.0 * math.pi)) *
         2.0 /
         3.0;
-    ret += (150.0 * math.sin(x / 12.0 * math.pi) +
+    ret +=
+        (150.0 * math.sin(x / 12.0 * math.pi) +
             300.0 * math.sin(x / 30.0 * math.pi)) *
         2.0 /
         3.0;
@@ -99,49 +105,44 @@ class AmapGeoService {
   }
 
   /// Requests real GPS coordinates from the browser and aligns them to GCJ-02 for AMap.
-  static Future<LatLng?> getCurrentLocation() async {
-    final raw = await requestBrowserGpsPosition();
+  static Future<LatLng?> getCurrentLocation({
+    void Function(String message)? onError,
+  }) async {
+    final raw = await requestBrowserGpsPosition(onError: onError);
     if (raw == null) return null;
     return wgs84ToGcj02(raw);
   }
 
-  /// Searches campus zones plus real-world places across China (converted to GCJ-02).
-  static Future<List<GeoPlaceResult>> searchPlaces(String query) async {
+  static void Function()? watchLiveLocation({
+    required void Function(LatLng position) onPosition,
+    void Function(String message)? onError,
+  }) {
+    return watchBrowserGpsPosition(
+      onPosition: (raw) => onPosition(wgs84ToGcj02(raw)),
+      onError: onError,
+    );
+  }
+
+  /// Searches real-world places globally and converts China results to GCJ-02.
+  static Future<List<GeoPlaceResult>> searchPlaces(
+    String query, {
+    http.Client? client,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
-    final lower = trimmed.toLowerCase();
-
     final results = <GeoPlaceResult>[];
 
-    // 1. Fast local campus landmark matches
-    for (final zone in kCampusZones) {
-      final haystack =
-          '${zone.name} ${zone.shortName} ${zone.description}'.toLowerCase();
-      if (haystack.contains(lower)) {
-        results.add(
-          GeoPlaceResult(
-            name: zone.name,
-            subtitle: zone.description,
-            point: LatLng(zone.lat, zone.lng),
-            campusZoneId: zone.id,
-          ),
-        );
-      }
-    }
-
-    // 2. Live geocoding search across China (Zhejiang / Hangzhou biased, open to all of China)
     try {
       final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
         'q': trimmed,
         'format': 'jsonv2',
         'limit': '6',
-        'countrycodes': 'cn',
         'addressdetails': '1',
       });
-      final response = await http.get(
-        uri,
-        headers: const {'Accept-Language': 'zh-CN,en;q=0.9'},
-      ).timeout(const Duration(seconds: 6));
+      final request =
+          client?.get(uri, headers: const {'Accept-Language': 'en'}) ??
+          http.get(uri, headers: const {'Accept-Language': 'en'});
+      final response = await request.timeout(const Duration(seconds: 6));
 
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
@@ -161,18 +162,12 @@ class AmapGeoService {
                 ? parts.skip(1).take(3).join(', ')
                 : display;
             final gcj = wgs84ToGcj02(LatLng(lat, lng));
-            results.add(
-              GeoPlaceResult(
-                name: title,
-                subtitle: sub,
-                point: gcj,
-              ),
-            );
+            results.add(GeoPlaceResult(name: title, subtitle: sub, point: gcj));
           }
         }
       }
     } catch (_) {
-      // Fall back gracefully to campus zone matches if network search is unreachable
+      // Map taps and GPS remain available if global place search is unreachable.
     }
 
     return results.take(8).toList();
@@ -200,10 +195,9 @@ class AmapGeoService {
         'format': 'jsonv2',
         'zoom': '17',
       });
-      final response = await http.get(
-        uri,
-        headers: const {'Accept-Language': 'zh-CN,en;q=0.9'},
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(uri, headers: const {'Accept-Language': 'zh-CN,en;q=0.9'})
+          .timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
@@ -212,25 +206,27 @@ class AmapGeoService {
           final addr = decoded['address'];
           if (name.isNotEmpty) {
             if (addr is Map<String, dynamic>) {
-              final road = (addr['road'] ?? addr['suburb'] ?? addr['city'] ?? '')
-                  .toString()
-                  .trim();
+              final road =
+                  (addr['road'] ?? addr['suburb'] ?? addr['city'] ?? '')
+                      .toString()
+                      .trim();
               if (road.isNotEmpty && road != name) return '$name · $road';
             }
             return name;
           }
           if (addr is Map<String, dynamic>) {
-            final bits = [
-              addr['amenity'],
-              addr['building'],
-              addr['road'],
-              addr['suburb'] ?? addr['city_district'],
-              addr['city'] ?? addr['town'],
-            ]
-                .where((v) => v != null && v.toString().trim().isNotEmpty)
-                .map((v) => v.toString().trim())
-                .take(2)
-                .toList();
+            final bits =
+                [
+                      addr['amenity'],
+                      addr['building'],
+                      addr['road'],
+                      addr['suburb'] ?? addr['city_district'],
+                      addr['city'] ?? addr['town'],
+                    ]
+                    .where((v) => v != null && v.toString().trim().isNotEmpty)
+                    .map((v) => v.toString().trim())
+                    .take(2)
+                    .toList();
             if (bits.isNotEmpty) return bits.join(', ');
           }
           final display = (decoded['display_name'] ?? '').toString().trim();

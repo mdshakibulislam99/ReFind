@@ -3,14 +3,17 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import '../config/supabase_config.dart';
 import '../config/vision_config.dart';
 import '../models/refind_models.dart';
+import 'supabase_image_search_service.dart';
 import 'visual_feature_engine.dart';
 
 /// Structured Stage-2 visual verification result returned by Zhipu AI
 /// (`glm-4v-flash` / `glm-4.1v-thinking-flash`).
 class ZhipuMatchVerdict {
   final bool isSameItem;
+  final bool hasExplicitDecision;
   final int confidence; // 0..100
   final String verdict;
   final List<String> matchingFeatures;
@@ -20,6 +23,7 @@ class ZhipuMatchVerdict {
 
   const ZhipuMatchVerdict({
     required this.isSameItem,
+    this.hasExplicitDecision = true,
     required this.confidence,
     required this.verdict,
     required this.matchingFeatures,
@@ -27,6 +31,13 @@ class ZhipuMatchVerdict {
     required this.reasoning,
     required this.model,
   });
+}
+
+class ZhipuCandidateMatch {
+  final ItemReport report;
+  final ZhipuMatchVerdict verdict;
+
+  const ZhipuCandidateMatch({required this.report, required this.verdict});
 }
 
 class ZhipuVisionException implements Exception {
@@ -65,6 +76,25 @@ class ZhipuVisionService {
   static Future<Uint8List?> _loadPhotoBytes(ItemPhoto photo) async {
     if (photo.bytes != null && photo.bytes!.isNotEmpty) {
       return photo.bytes;
+    }
+    if (photo.remoteUrl != null && photo.remoteUrl!.isNotEmpty) {
+      final response = await http
+          .get(Uri.parse(photo.remoteUrl!))
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ZhipuVisionException(
+          'Could not load candidate photo (HTTP ${response.statusCode}).',
+        );
+      }
+      if (response.bodyBytes.isEmpty) {
+        throw const ZhipuVisionException('Candidate photo was empty.');
+      }
+      return response.bodyBytes;
+    }
+    if (photo.storagePath != null && photo.storagePath!.isNotEmpty) {
+      return SupabaseImageSearchService.instance.readStoredPhoto(
+        photo.storagePath!,
+      );
     }
     if (photo.assetPath != null && photo.assetPath!.isNotEmpty) {
       try {
@@ -162,11 +192,12 @@ class ZhipuVisionService {
   }
 
   static void _drawLabel(Canvas canvas, String text, Offset offset) {
-    final builder = ui.ParagraphBuilder(
-      ui.ParagraphStyle(fontSize: 13, fontWeight: FontWeight.w700),
-    )
-      ..pushStyle(ui.TextStyle(color: const Color(0xFFFFFFFF)))
-      ..addText(text);
+    final builder =
+        ui.ParagraphBuilder(
+            ui.ParagraphStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          )
+          ..pushStyle(ui.TextStyle(color: const Color(0xFFFFFFFF)))
+          ..addText(text);
     final paragraph = builder.build()
       ..layout(const ui.ParagraphConstraints(width: 360));
     canvas.drawParagraph(paragraph, offset);
@@ -176,10 +207,7 @@ class ZhipuVisionService {
     final srcSize = Size(image.width.toDouble(), image.height.toDouble());
     final fitted = applyBoxFit(BoxFit.contain, srcSize, dst.size);
     final renderDst = Alignment.center.inscribe(fitted.destination, dst);
-    final src = Alignment.center.inscribe(
-      fitted.source,
-      Offset.zero & srcSize,
-    );
+    final src = Alignment.center.inscribe(fitted.source, Offset.zero & srcSize);
     canvas.drawRect(dst, Paint()..color = const Color(0xFF1E242E));
     canvas.drawImageRect(
       image,
@@ -199,7 +227,6 @@ class ZhipuVisionService {
     required String candidateTitle,
     http.Client? client,
     String? proxyUrlOverride,
-    String? apiKeyOverride,
     String? modelOverride,
     Uint8List? preStitchedPngOverride,
   }) async {
@@ -209,12 +236,12 @@ class ZhipuVisionService {
     }
 
     final proxyUrl = (proxyUrlOverride ?? VisionConfig.proxyUrl).trim();
-    final apiKey = (apiKeyOverride ?? VisionConfig.apiKey).trim();
     final model = (modelOverride ?? VisionConfig.model).trim();
+    final useSupabase = proxyUrlOverride == null && SupabaseConfig.isConfigured;
 
-    if (proxyUrl.isEmpty && apiKey.isEmpty) {
+    if (proxyUrl.isEmpty && !useSupabase) {
       throw const ZhipuVisionException(
-        'Zhipu Vision API is not configured yet. Start the proxy or pass ZHIPU_PROXY_URL / ZHIPU_API_KEY via --dart-define.',
+        'Zhipu Vision proxy is not configured. Set up Supabase BigModel secrets or configure ZHIPU_PROXY_URL.',
       );
     }
 
@@ -235,44 +262,45 @@ class ZhipuVisionService {
       }
     }
 
+    if (useSupabase) {
+      try {
+        final response = await SupabaseImageSearchService.instance
+            .verifyComposite(
+              compositePng: compositePng,
+              queryTitle: queryTitle,
+              candidateTitle: candidateTitle,
+            );
+        final verdict = parseVerdictMap(response, model: 'Supabase BigModel');
+        if (preStitchedPngOverride == null) {
+          _cache[cacheKey] = verdict;
+        }
+        return verdict;
+      } on ZhipuVisionException {
+        rethrow;
+      } catch (error) {
+        throw ZhipuVisionException(
+          'Supabase BigModel verification failed. ($error)',
+        );
+      }
+    }
+
     final base64Png = base64Encode(compositePng);
     final httpClient = client ?? http.Client();
     final ownsClient = client == null;
 
     try {
-      final http.Response response;
-      if (proxyUrl.isNotEmpty) {
-        response = await httpClient
-            .post(
-              Uri.parse(proxyUrl),
-              headers: const {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'model': model,
-                'queryTitle': queryTitle,
-                'candidateTitle': candidateTitle,
-                'compositeImageBase64': base64Png,
-              }),
-            )
-            .timeout(const Duration(seconds: 35));
-      } else {
-        response = await httpClient
-            .post(
-              Uri.parse(VisionConfig.directEndpoint),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer $apiKey',
-              },
-              body: jsonEncode(
-                buildDirectRequestPayload(
-                  model: model,
-                  base64Png: base64Png,
-                  queryTitle: queryTitle,
-                  candidateTitle: candidateTitle,
-                ),
-              ),
-            )
-            .timeout(const Duration(seconds: 35));
-      }
+      final response = await httpClient
+          .post(
+            Uri.parse(proxyUrl),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'model': model,
+              'queryTitle': queryTitle,
+              'candidateTitle': candidateTitle,
+              'compositeImageBase64': base64Png,
+            }),
+          )
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw const ZhipuVisionException(
@@ -281,7 +309,7 @@ class ZhipuVisionService {
       }
       if (response.statusCode == 429) {
         throw const ZhipuVisionException(
-          'Free-tier concurrency limit reached on glm-4v-flash. Wait a few seconds and retry.',
+          'BigModel rate limit reached. Wait a few seconds and retry.',
         );
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -307,7 +335,8 @@ class ZhipuVisionService {
           );
         }
         final message =
-            (choices.first as Map<String, dynamic>)['message'] as Map<String, dynamic>?;
+            (choices.first as Map<String, dynamic>)['message']
+                as Map<String, dynamic>?;
         final content = message?['content']?.toString() ?? '';
         verdict = parseVerdictContent(content, model: model);
       } else {
@@ -329,56 +358,77 @@ class ZhipuVisionService {
     }
   }
 
-  /// Builds the official Zhipu BigModel OpenAI-compatible request body using a
-  /// single side-by-side PNG image (`data:image/png;base64,...`) compatible with
-  /// the free `glm-4v-flash` model.
-  static Map<String, dynamic> buildDirectRequestPayload({
-    required String model,
-    required String base64Png,
+  /// Checks each report's photos sequentially and stops at its first positive
+  /// verdict. Returns only AI-confirmed reports in descending model confidence.
+  /// Any request or parsing failure is thrown so callers can distinguish
+  /// failure from a successful no-match scan.
+  static Future<List<ZhipuCandidateMatch>> searchCandidates({
+    required ItemPhoto queryPhoto,
+    required List<ItemReport> candidates,
     required String queryTitle,
-    required String candidateTitle,
-  }) {
-    final prompt = '''
-You are a lost-and-found visual forensic verifier.
-The single image shows TWO items side-by-side:
-- LEFT: Query item ("$queryTitle")
-- RIGHT: Candidate item ("$candidateTitle")
+    http.Client? client,
+    String? proxyUrlOverride,
+    String? modelOverride,
+    Uint8List? preStitchedPngOverride,
+    void Function(int completed, int total)? onProgress,
+    bool Function()? shouldCancel,
+  }) async {
+    final proxyUrl = (proxyUrlOverride ?? VisionConfig.proxyUrl).trim();
+    if (proxyUrl.isEmpty && !SupabaseConfig.isConfigured) {
+      throw const ZhipuVisionException(
+        'Zhipu Vision proxy is not configured. Set up Supabase BigModel secrets or configure ZHIPU_PROXY_URL.',
+      );
+    }
 
-Compare the LEFT and RIGHT physical objects carefully (brand, logo, shape, material, color, cap/zipper hardware, stickers, scratches, printed text). Ignore background tables and lighting differences.
+    final photoCandidates = candidates
+        .where((candidate) => candidate.photos.isNotEmpty)
+        .toList();
+    final httpClient = client ?? http.Client();
+    final ownsClient = client == null;
+    final matches = <ZhipuCandidateMatch>[];
 
-Return ONLY valid JSON with these exact keys:
-{
-  "is_same_item": true or false,
-  "confidence": integer 0 to 100,
-  "verdict": "Exact Match" | "Likely Match" | "Uncertain" | "Different Item",
-  "matching_features": ["short visual match detail", "..."],
-  "differences": ["short visual difference", "..."],
-  "reasoning": "1-2 concise sentences explaining why they match or differ."
-}
-''';
+    try {
+      for (var i = 0; i < photoCandidates.length; i++) {
+        if (shouldCancel?.call() == true) return matches;
+        final candidate = photoCandidates[i];
+        ZhipuMatchVerdict? positiveVerdict;
+        for (final candidatePhoto in candidate.photos) {
+          if (shouldCancel?.call() == true) return matches;
+          final verdict = await verifyMatch(
+            queryPhoto: queryPhoto,
+            candidatePhoto: candidatePhoto,
+            queryTitle: queryTitle,
+            candidateTitle: 'Open report photo',
+            client: httpClient,
+            proxyUrlOverride: proxyUrlOverride,
+            modelOverride: modelOverride,
+            preStitchedPngOverride: preStitchedPngOverride,
+          );
+          if (!verdict.hasExplicitDecision) {
+            throw const ZhipuVisionException(
+              'BigModel did not return a structured item-match decision.',
+            );
+          }
+          if (verdict.isSameItem) {
+            positiveVerdict = verdict;
+            break;
+          }
+        }
+        if (positiveVerdict != null) {
+          matches.add(
+            ZhipuCandidateMatch(report: candidate, verdict: positiveVerdict),
+          );
+        }
+        onProgress?.call(i + 1, photoCandidates.length);
+      }
+    } finally {
+      if (ownsClient) httpClient.close();
+    }
 
-    return {
-      'model': model,
-      'temperature': 0.1,
-      'max_tokens': 512,
-      'messages': [
-        {
-          'role': 'user',
-          'content': [
-            {
-              'type': 'image_url',
-              'image_url': {
-                'url': 'data:image/png;base64,$base64Png',
-              },
-            },
-            {
-              'type': 'text',
-              'text': prompt,
-            },
-          ],
-        },
-      ],
-    };
+    matches.sort(
+      (a, b) => b.verdict.confidence.compareTo(a.verdict.confidence),
+    );
+    return matches;
   }
 
   /// Extracts and parses structured JSON from model text output (supports raw
@@ -389,14 +439,18 @@ Return ONLY valid JSON with these exact keys:
   }) {
     var cleaned = rawContent.trim();
     // Strip chain-of-thought tags from glm-4.1v-thinking-flash
-    cleaned = cleaned.replaceAll(
-      RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
-      '',
-    ).trim();
+    cleaned = cleaned
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+          '',
+        )
+        .trim();
 
     // Strip markdown fences if present
-    final fenceMatch = RegExp(r'```(?:json)?\s*([\s\S]*?)```', caseSensitive: false)
-        .firstMatch(cleaned);
+    final fenceMatch = RegExp(
+      r'```(?:json)?\s*([\s\S]*?)```',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
     if (fenceMatch != null) {
       cleaned = fenceMatch.group(1)!.trim();
     }
@@ -419,6 +473,7 @@ Return ONLY valid JSON with these exact keys:
 
     return ZhipuMatchVerdict(
       isSameItem: false,
+      hasExplicitDecision: false,
       confidence: 50,
       verdict: 'Uncertain',
       matchingFeatures: const [],
@@ -439,16 +494,32 @@ Return ONLY valid JSON with these exact keys:
         ? rawConf.round().clamp(0, 100)
         : (int.tryParse(rawConf?.toString() ?? '') ?? 50).clamp(0, 100);
 
-    final isSame = map['is_same_item'] == true ||
-        map['isSameItem'] == true ||
-        confidence >= 75;
-
+    final rawIsSame = map.containsKey('is_same_item')
+        ? map['is_same_item']
+        : map['isSameItem'];
+    final bool? explicitIsSame = rawIsSame is bool ? rawIsSame : null;
     final rawVerdict = (map['verdict'] ?? '').toString().trim();
-    final verdict = rawVerdict.isNotEmpty
-        ? rawVerdict
-        : (confidence >= 82
-            ? 'Exact Match'
-            : (confidence >= 60 ? 'Likely Match' : 'Different Item'));
+    final normalizedVerdict = rawVerdict.toLowerCase();
+    final saysSame =
+        normalizedVerdict == 'exact match' ||
+        normalizedVerdict == 'likely match';
+    final saysDifferent = normalizedVerdict == 'different item';
+    final isSame =
+        explicitIsSame == true &&
+        !saysDifferent &&
+        (rawVerdict.isEmpty || saysSame);
+    final fallbackVerdict = explicitIsSame == null
+        ? 'Uncertain'
+        : (isSame
+              ? (confidence >= 90 ? 'Exact Match' : 'Likely Match')
+              : (confidence >= 55 ? 'Uncertain' : 'Different Item'));
+    final verdict = explicitIsSame == null && saysSame
+        ? 'Uncertain'
+        : (explicitIsSame == false && saysSame
+              ? 'Different Item'
+              : (explicitIsSame == true && saysDifferent
+                    ? 'Uncertain'
+                    : (rawVerdict.isNotEmpty ? rawVerdict : fallbackVerdict)));
 
     List<String> parseList(dynamic value) {
       if (value is! List) return const [];
@@ -459,12 +530,15 @@ Return ONLY valid JSON with these exact keys:
           .toList();
     }
 
-    final matching = parseList(map['matching_features'] ?? map['matchingFeatures']);
+    final matching = parseList(
+      map['matching_features'] ?? map['matchingFeatures'],
+    );
     final diffs = parseList(map['differences']);
     final reasoning = (map['reasoning'] ?? '').toString().trim();
 
     return ZhipuMatchVerdict(
       isSameItem: isSame,
+      hasExplicitDecision: explicitIsSame != null,
       confidence: confidence,
       verdict: verdict,
       matchingFeatures: matching,

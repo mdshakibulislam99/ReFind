@@ -49,6 +49,18 @@ class ItemMedia extends StatelessWidget {
           colorName: colorName,
         ),
       );
+    } else if (photo?.remoteUrl != null) {
+      content = Image.network(
+        photo!.remoteUrl!,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (_, _, _) => _SchematicFallback(
+          category: category,
+          colorValue: colorValue,
+          colorName: colorName,
+        ),
+      );
     } else {
       content = _SchematicFallback(
         category: category,
@@ -61,10 +73,7 @@ class ItemMedia extends StatelessWidget {
       borderRadius: borderRadius ?? BorderRadius.zero,
       child: AspectRatio(
         aspectRatio: aspectRatio,
-        child: Container(
-          color: p.subtle,
-          child: content,
-        ),
+        child: Container(color: p.subtle, child: content),
       ),
     );
   }
@@ -244,9 +253,21 @@ class _CategoryVectorPainter extends CustomPainter {
         canvas.drawCircle(Offset(w * 0.38, h * 0.38), w * 0.16, fill);
         canvas.drawCircle(Offset(w * 0.38, h * 0.38), w * 0.16, stroke);
         canvas.drawCircle(Offset(w * 0.38, h * 0.38), w * 0.05, stroke);
-        canvas.drawLine(Offset(w * 0.49, h * 0.49), Offset(w * 0.80, h * 0.80), stroke);
-        canvas.drawLine(Offset(w * 0.68, h * 0.68), Offset(w * 0.76, h * 0.60), stroke);
-        canvas.drawLine(Offset(w * 0.60, h * 0.60), Offset(w * 0.67, h * 0.53), stroke);
+        canvas.drawLine(
+          Offset(w * 0.49, h * 0.49),
+          Offset(w * 0.80, h * 0.80),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.68, h * 0.68),
+          Offset(w * 0.76, h * 0.60),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.60, h * 0.60),
+          Offset(w * 0.67, h * 0.53),
+          stroke,
+        );
       case ItemCategory.umbrellas:
         final canopy = Path()
           ..moveTo(w * 0.16, h * 0.52)
@@ -273,7 +294,11 @@ class _CategoryVectorPainter extends CustomPainter {
         );
         canvas.drawRRect(rect, fill);
         canvas.drawRRect(rect, stroke);
-        canvas.drawLine(Offset(w * 0.16, h * 0.40), Offset(w * 0.84, h * 0.40), stroke);
+        canvas.drawLine(
+          Offset(w * 0.16, h * 0.40),
+          Offset(w * 0.84, h * 0.40),
+          stroke,
+        );
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromLTWH(w * 0.60, h * 0.48, w * 0.24, h * 0.14),
@@ -288,12 +313,21 @@ class _CategoryVectorPainter extends CustomPainter {
         );
         canvas.drawRRect(box, fill);
         canvas.drawRRect(box, stroke);
-        canvas.drawLine(Offset(w * 0.38, h * 0.50), Offset(w * 0.62, h * 0.50), stroke);
-        canvas.drawLine(Offset(w * 0.50, h * 0.38), Offset(w * 0.50, h * 0.62), stroke);
+        canvas.drawLine(
+          Offset(w * 0.38, h * 0.50),
+          Offset(w * 0.62, h * 0.50),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.50, h * 0.38),
+          Offset(w * 0.50, h * 0.62),
+          stroke,
+        );
     }
   }
 
   @override
   bool shouldRepaint(covariant _CategoryVectorPainter oldDelegate) =>
-      oldDelegate.category != category || oldDelegate.strokeColor != strokeColor;
+      oldDelegate.category != category ||
+      oldDelegate.strokeColor != strokeColor;
 }

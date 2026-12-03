@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../services/visual_feature_engine.dart';
+import '../services/supabase_image_search_service.dart';
 import '../services/zhipu_vision_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
+import '../widgets/amap_canvas.dart';
 import '../widgets/item_media.dart';
 
 enum _CustomSearchScope {
@@ -18,6 +21,8 @@ enum _CustomSearchScope {
   final String label;
   const _CustomSearchScope(this.label);
 }
+
+enum _PhotoAiSearchStatus { idle, awaitingArea, running, complete, failed }
 
 enum _HubFilter {
   all('All'),
@@ -59,7 +64,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   VisualSignature? _customSignature;
   ItemCategory? _customCategory;
   String _customColorName = 'Navy';
-  String _customBuildingId = 'central-library';
+  LatLng? _customSearchPoint;
+  String? _customSearchAreaLabel;
+  int _customAreaRadiusMeters = 800;
   String _customRouteDayKey = '__today__';
   _CustomSearchScope _customScope = _CustomSearchScope.all;
 
@@ -70,6 +77,18 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   String? _verifyingPairKey;
   String? _verifyError;
   String? _verifyErrorPairKey;
+  _PhotoAiSearchStatus _photoAiSearchStatus = _PhotoAiSearchStatus.idle;
+  Map<String, ZhipuMatchVerdict> _photoAiResults = {};
+  List<String> _photoAiMatchedIds = [];
+  List<ItemReport> _photoAiRemoteReports = [];
+  Map<String, String> _photoAiResultGroups = {};
+  Map<String, dynamic>? _photoAiQueryProfile;
+  bool _photoAiUsedSupabaseIndex = false;
+  String? _photoAiSearchError;
+  int _photoAiSearchChecked = 0;
+  int _photoAiSearchTotal = 0;
+  int _photoAiSkippedNoPhoto = 0;
+  int _photoAiSearchGeneration = 0;
 
   @override
   void initState() {
@@ -174,9 +193,35 @@ class _VisualMatchViewState extends State<VisualMatchView> {
         _selectedReportId = null;
         _focusedCandidateId = null;
         _extracting = true;
+        _photoAiSearchStatus = _customSearchPoint == null
+            ? _PhotoAiSearchStatus.awaitingArea
+            : _PhotoAiSearchStatus.running;
+        _photoAiResults = {};
+        _photoAiMatchedIds = [];
+        _photoAiRemoteReports = [];
+        _photoAiResultGroups = {};
+        _photoAiQueryProfile = null;
+        _photoAiUsedSupabaseIndex = false;
+        _photoAiSearchError = null;
+        _photoAiSearchChecked = 0;
+        _photoAiSearchTotal = 0;
+        _photoAiSkippedNoPhoto = 0;
       });
 
       final photo = ItemPhoto.memory(bytes, label: file.name);
+      final searchGeneration = ++_photoAiSearchGeneration;
+      final searchReports = _openReportsForPhotoSearch();
+      if (_customSearchPoint == null) {
+        unawaited(_openPhotoRefineSheet(widget.store.visitedDays));
+      } else {
+        unawaited(
+          _runAiPhotoSearch(
+            queryPhoto: photo,
+            candidates: searchReports,
+            generation: searchGeneration,
+          ),
+        );
+      }
       final sig = await VisualFeatureEngine.extractFromPhoto(photo);
       await _ensureReportSignatures();
       if (!mounted) return;
@@ -202,6 +247,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   void _startReportMatch(ItemReport report, {String? focusCandidateId}) {
     widget.store.clearMatchTarget();
     setState(() {
+      _clearPhotoAiSearch();
       _customPhotoBytes = null;
       _customSignature = null;
       _selectedReportId = report.id;
@@ -214,12 +260,184 @@ class _VisualMatchViewState extends State<VisualMatchView> {
   void _exitComparison() {
     widget.store.clearMatchTarget();
     setState(() {
+      _clearPhotoAiSearch();
       _customPhotoBytes = null;
       _customSignature = null;
       _selectedReportId = null;
       _focusedCandidateId = null;
       _showSignalBreakdown = false;
     });
+  }
+
+  void _clearPhotoAiSearch({bool clearQueryProfile = true}) {
+    _photoAiSearchGeneration++;
+    _photoAiSearchStatus = _PhotoAiSearchStatus.idle;
+    _photoAiResults = {};
+    _photoAiMatchedIds = [];
+    _photoAiRemoteReports = [];
+    _photoAiResultGroups = {};
+    if (clearQueryProfile) _photoAiQueryProfile = null;
+    _photoAiUsedSupabaseIndex = false;
+    _photoAiSearchError = null;
+    _photoAiSearchChecked = 0;
+    _photoAiSearchTotal = 0;
+    _photoAiSkippedNoPhoto = 0;
+  }
+
+  DateTime? _customRouteSearchDay() {
+    if (_customRouteDayKey == '__none__') return null;
+    final visitedDays = widget.store.visitedDays;
+    if (_customRouteDayKey == '__today__') {
+      return visitedDays.isNotEmpty ? visitedDays.first : DateTime.now();
+    }
+    for (final day in visitedDays) {
+      if (formatDayKey(day) == _customRouteDayKey) return day;
+    }
+    return null;
+  }
+
+  LatLng? _contextualSearchMapCenter() {
+    final routeDay = _customRouteSearchDay();
+    if (routeDay != null) {
+      final stops = widget.store.stopsForDay(routeDay);
+      if (stops.isNotEmpty) {
+        final lastStop = stops.last;
+        return LatLng(lastStop.lat, lastStop.lng);
+      }
+    }
+
+    for (final report in widget.store.reports) {
+      if (report.isMine) return LatLng(report.lat, report.lng);
+    }
+    return null;
+  }
+
+  List<ItemReport> _openReportsForPhotoSearch() {
+    return widget.store.reports.where((report) {
+      if (report.status != ReportStatus.open || report.flagged) return false;
+      return switch (_customScope) {
+        _CustomSearchScope.all => true,
+        _CustomSearchScope.found => report.type == ReportType.found,
+        _CustomSearchScope.lost => report.type == ReportType.lost,
+      };
+    }).toList();
+  }
+
+  Future<void> _runAiPhotoSearch({
+    required ItemPhoto queryPhoto,
+    required List<ItemReport> candidates,
+    required int generation,
+  }) async {
+    if (!mounted || generation != _photoAiSearchGeneration) return;
+    setState(() {
+      _photoAiSearchStatus = _PhotoAiSearchStatus.running;
+      _photoAiSearchTotal = 0;
+      _photoAiSkippedNoPhoto = 0;
+    });
+
+    try {
+      var photoCandidates = candidates
+          .where((candidate) => candidate.photos.isNotEmpty)
+          .toList();
+      var skippedNoPhoto = candidates.length - photoCandidates.length;
+      var usedSupabaseIndex = false;
+      var resultGroups = <String, String>{};
+
+      if (SupabaseImageSearchService.instance.isConfigured) {
+        final queryBytes = queryPhoto.bytes;
+        if (queryBytes == null || queryBytes.isEmpty) {
+          throw const FormatException('Search photo has no image bytes.');
+        }
+        final searchPoint = _customSearchPoint;
+        if (searchPoint == null) {
+          throw const FormatException('Choose a search area on the map first.');
+        }
+        final routeDay = _customRouteSearchDay();
+        final routeStops = routeDay == null
+            ? const <VisitedRouteStop>[]
+            : widget.store.stopsForDay(routeDay);
+        final cloudResults = await SupabaseImageSearchService.instance
+            .searchPhoto(
+              photoBytes: queryBytes,
+              lat: searchPoint.latitude,
+              lng: searchPoint.longitude,
+              areaRadiusMeters: _customAreaRadiusMeters,
+              routeStops: routeStops,
+              reportType: _customScope.name,
+              queryProfile: _photoAiQueryProfile,
+            );
+        final cloudCandidates = [
+          ...cloudResults.nearby,
+          ...cloudResults.outsideAreaSuggestions,
+        ];
+        photoCandidates = cloudCandidates
+            .where((candidate) => candidate.report.photos.isNotEmpty)
+            .map((candidate) => candidate.report)
+            .toList();
+        skippedNoPhoto = cloudCandidates.length - photoCandidates.length;
+        resultGroups = {
+          for (final candidate in cloudCandidates)
+            candidate.report.id: candidate.resultGroup,
+        };
+        usedSupabaseIndex = true;
+        if (!mounted || generation != _photoAiSearchGeneration) return;
+        setState(() {
+          _photoAiRemoteReports = photoCandidates;
+          _photoAiResultGroups = resultGroups;
+          _photoAiQueryProfile = cloudResults.queryProfile;
+          _photoAiUsedSupabaseIndex = true;
+          _photoAiSearchTotal = cloudResults.checkedReports;
+          _photoAiSkippedNoPhoto = skippedNoPhoto;
+        });
+      } else {
+        if (!mounted || generation != _photoAiSearchGeneration) return;
+        setState(() {
+          _photoAiSearchTotal = photoCandidates.length;
+          _photoAiSkippedNoPhoto = skippedNoPhoto;
+        });
+      }
+
+      final matches = await ZhipuVisionService.searchCandidates(
+        queryPhoto: queryPhoto,
+        candidates: photoCandidates,
+        queryTitle: 'Uploaded item photo',
+        onProgress: (completed, _) {
+          if (!mounted || generation != _photoAiSearchGeneration) return;
+          setState(() => _photoAiSearchChecked = completed);
+        },
+        shouldCancel: () => !mounted || generation != _photoAiSearchGeneration,
+      );
+      if (!mounted || generation != _photoAiSearchGeneration) return;
+      final orderedMatches = [...matches]
+        ..sort((a, b) {
+          final groupA = resultGroups[a.report.id] == 'outside_area' ? 1 : 0;
+          final groupB = resultGroups[b.report.id] == 'outside_area' ? 1 : 0;
+          if (usedSupabaseIndex && groupA != groupB) {
+            return groupA.compareTo(groupB);
+          }
+          return b.verdict.confidence.compareTo(a.verdict.confidence);
+        });
+      final matchedIds = orderedMatches
+          .map((match) => match.report.id)
+          .toList();
+      setState(() {
+        _photoAiResults = {
+          for (final match in orderedMatches) match.report.id: match.verdict,
+        };
+        _photoAiMatchedIds = matchedIds;
+        _photoAiSearchChecked = photoCandidates.length;
+        _photoAiSearchStatus = _PhotoAiSearchStatus.complete;
+        _photoAiSearchError = null;
+        _focusedCandidateId = matchedIds.isEmpty ? null : matchedIds.first;
+      });
+    } catch (error) {
+      if (!mounted || generation != _photoAiSearchGeneration) return;
+      setState(() {
+        _photoAiSearchStatus = _PhotoAiSearchStatus.failed;
+        _photoAiSearchError = error.toString();
+        _focusedCandidateId = null;
+      });
+    }
   }
 
   void _focusCandidate(String candidateId, {bool scrollToCard = false}) {
@@ -303,7 +521,8 @@ class _VisualMatchViewState extends State<VisualMatchView> {
       setState(() {
         _verifyingPairKey = null;
         _verifyErrorPairKey = pairKey;
-        _verifyError = 'Could not complete AI photo check right now. Try again.';
+        _verifyError =
+            'Could not complete AI photo check right now. Try again.';
       });
     }
   }
@@ -351,7 +570,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Pick any open report to compare against campus listings.',
+                  'Pick any open report to compare against other listings.',
                   style: ReFindTypography.body(
                     context,
                     size: 13,
@@ -404,7 +623,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      '${r.isMine ? 'Yours · ' : ''}${r.type == ReportType.lost ? 'Lost' : 'Found'} · ${getCampusZone(r.buildingId).shortName}',
+                                      '${r.isMine ? 'Yours · ' : ''}${r.type == ReportType.lost ? 'Lost' : 'Found'} · ${formatReportPlaceLabel(r, short: true)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: ReFindTypography.body(
@@ -438,6 +657,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
 
     if (picked != null && mounted) {
       setState(() {
+        _clearPhotoAiSearch();
         _customPhotoBytes = null;
         _customSignature = null;
         _selectedReportId = picked;
@@ -454,7 +674,11 @@ class _VisualMatchViewState extends State<VisualMatchView> {
     var tempCategory = _customCategory;
     var tempColor = _customColorName;
     var tempRouteKey = _customRouteDayKey;
-    var tempBuildingId = _customBuildingId;
+    var tempSearchPoint = _customSearchPoint;
+    var tempSearchAreaLabel = _customSearchAreaLabel;
+    var tempRadius = _customAreaRadiusMeters;
+    final mapController = AMapController();
+    final contextualCenter = _contextualSearchMapCenter();
 
     final applied = await showModalBottomSheet<bool>(
       context: context,
@@ -465,6 +689,24 @@ class _VisualMatchViewState extends State<VisualMatchView> {
       ),
       builder: (context) => StatefulBuilder(
         builder: (context, setSheetState) {
+          void selectSearchPoint(LatLng point, {String? label}) {
+            setSheetState(() {
+              tempSearchPoint = point;
+              tempSearchAreaLabel =
+                  label ??
+                  '${point.latitude.toStringAsFixed(4)}, ${point.longitude.toStringAsFixed(4)}';
+            });
+            if (label == null) {
+              unawaited(
+                mapController.reverseGeocode(point).then((resolvedLabel) {
+                  if (tempSearchPoint == point) {
+                    setSheetState(() => tempSearchAreaLabel = resolvedLabel);
+                  }
+                }),
+              );
+            }
+          }
+
           return DraggableScrollableSheet(
             expand: false,
             initialChildSize: 0.72,
@@ -500,10 +742,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                             setSheetState(() {
                               tempScope = _CustomSearchScope.all;
                               tempCategory = null;
-                              tempColor = _customSignature?.detectedColorName ??
-                                  'Navy';
+                              tempColor =
+                                  _customSignature?.detectedColorName ?? 'Navy';
                               tempRouteKey = '__today__';
-                              tempBuildingId = 'central-library';
                             });
                           },
                           child: const Text('Reset'),
@@ -515,6 +756,90 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                       child: ListView(
                         controller: scrollCtrl,
                         children: [
+                          Text(
+                            'Search area',
+                            style: ReFindTypography.body(
+                              context,
+                              size: 13,
+                              weight: FontWeight.w600,
+                              color: p.muted,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            tempSearchAreaLabel ??
+                                'Search a place, tap the map, or use GPS to choose where the item was lost or found.',
+                            style: ReFindTypography.body(
+                              context,
+                              size: 12.5,
+                              color: p.muted,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: 240,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(14),
+                              child: AMapCanvas(
+                                controller: mapController,
+                                initialCenter:
+                                    tempSearchPoint ??
+                                    contextualCenter ??
+                                    const LatLng(0, 0),
+                                initialZoom: tempSearchPoint != null
+                                    ? 15.5
+                                    : (contextualCenter != null ? 12 : 2.5),
+                                enableSearch: true,
+                                searchHint:
+                                    'Search any city, address, or landmark…',
+                                onTap: (point) => selectSearchPoint(point),
+                                onCurrentLocation: (point) => selectSearchPoint(
+                                  point,
+                                  label: 'My location',
+                                ),
+                                onPlaceSelected: (place) => selectSearchPoint(
+                                  place.point,
+                                  label: place.name,
+                                ),
+                                pins: tempSearchPoint == null
+                                    ? const []
+                                    : [
+                                        AMapPin(
+                                          id: 'photo-search-area',
+                                          point: tempSearchPoint!,
+                                          color: p.brand,
+                                          label:
+                                              tempSearchAreaLabel ??
+                                              'Search area',
+                                          glyph: 'A',
+                                          selected: true,
+                                        ),
+                                      ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'Nearby search radius · ${tempRadius >= 1000 ? '${(tempRadius / 1000).toStringAsFixed(1)} km' : '${tempRadius} m'}',
+                            style: ReFindTypography.body(
+                              context,
+                              size: 13,
+                              weight: FontWeight.w600,
+                              color: p.muted,
+                            ),
+                          ),
+                          Slider(
+                            min: 100,
+                            max: 10000,
+                            divisions: 99,
+                            value: tempRadius.toDouble(),
+                            label: tempRadius >= 1000
+                                ? '${(tempRadius / 1000).toStringAsFixed(1)} km'
+                                : '${tempRadius} m',
+                            onChanged: (value) =>
+                                setSheetState(() => tempRadius = value.round()),
+                          ),
+                          const SizedBox(height: 12),
                           Text(
                             'Look through',
                             style: ReFindTypography.body(
@@ -619,16 +944,17 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                               ...visitedDays.map((d) {
                                 final key = formatDayKey(d);
                                 final isToday =
-                                    visitedDays.isNotEmpty && d == visitedDays.first;
-                                final active = tempRouteKey == key ||
+                                    visitedDays.isNotEmpty &&
+                                    d == visitedDays.first;
+                                final active =
+                                    tempRouteKey == key ||
                                     (tempRouteKey == '__today__' && isToday);
                                 return _SelectableTile(
                                   label:
                                       '${formatDayLabel(d)} (${widget.store.stopsForDay(d).length} stops)',
                                   active: active,
-                                  onTap: () => setSheetState(
-                                    () => tempRouteKey = key,
-                                  ),
+                                  onTap: () =>
+                                      setSheetState(() => tempRouteKey = key),
                                 );
                               }),
                               _SelectableTile(
@@ -640,30 +966,6 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 18),
-                          Text(
-                            'Near campus location',
-                            style: ReFindTypography.body(
-                              context,
-                              size: 13,
-                              weight: FontWeight.w600,
-                              color: p.muted,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: kCampusZones.map((z) {
-                              return _SelectableTile(
-                                label: z.shortName,
-                                active: tempBuildingId == z.id,
-                                onTap: () => setSheetState(
-                                  () => tempBuildingId = z.id,
-                                ),
-                              );
-                            }).toList(),
-                          ),
                         ],
                       ),
                     ),
@@ -672,7 +974,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                       width: double.infinity,
                       height: 48,
                       child: FilledButton(
-                        onPressed: () => Navigator.of(context).pop(true),
+                        onPressed: tempSearchPoint == null
+                            ? null
+                            : () => Navigator.of(context).pop(true),
                         style: FilledButton.styleFrom(
                           backgroundColor: p.primaryButtonBg,
                           foregroundColor: p.primaryButtonFg,
@@ -699,6 +1003,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
         },
       ),
     );
+    mapController.dispose();
 
     if (applied == true && mounted) {
       setState(() {
@@ -706,9 +1011,23 @@ class _VisualMatchViewState extends State<VisualMatchView> {
         _customCategory = tempCategory;
         _customColorName = tempColor;
         _customRouteDayKey = tempRouteKey;
-        _customBuildingId = tempBuildingId;
+        _customSearchPoint = tempSearchPoint;
+        _customSearchAreaLabel = tempSearchAreaLabel;
+        _customAreaRadiusMeters = tempRadius;
         _focusedCandidateId = null;
       });
+      final photoBytes = _customPhotoBytes;
+      if (photoBytes != null) {
+        setState(() => _clearPhotoAiSearch(clearQueryProfile: false));
+        final searchGeneration = ++_photoAiSearchGeneration;
+        unawaited(
+          _runAiPhotoSearch(
+            queryPhoto: ItemPhoto.memory(photoBytes),
+            candidates: _openReportsForPhotoSearch(),
+            generation: searchGeneration,
+          ),
+        );
+      }
     }
   }
 
@@ -777,9 +1096,8 @@ class _VisualMatchViewState extends State<VisualMatchView> {
           if (r.type != ReportType.found) return false;
       }
       if (searchQuery.isEmpty) return true;
-      final z = getCampusZone(r.buildingId);
       final hay =
-          '${r.title} ${r.brand} ${r.colorName} ${r.category.label} ${r.locationNote} ${z.name} ${r.caseCode}'
+          '${r.title} ${r.brand} ${r.colorName} ${r.category.label} ${formatReportPlaceLabel(r)} ${r.caseCode}'
               .toLowerCase();
       return hay.contains(searchQuery);
     }).toList();
@@ -792,13 +1110,10 @@ class _VisualMatchViewState extends State<VisualMatchView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Visual Match',
-          style: ReFindTypography.pageTitle(context),
-        ),
+        Text('Visual Match', style: ReFindTypography.pageTitle(context)),
         const SizedBox(height: 4),
         Text(
-          'Match by photo or compare one of your open reports.',
+          'Uploading sends your photo and open report photos to BigModel. Local rankings are used only if AI search fails.',
           style: ReFindTypography.body(context, size: 14, color: p.muted),
         ),
         const SizedBox(height: 16),
@@ -847,7 +1162,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Matches item color, shape & your visited route',
+                          'BigModel checks open report photos first',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: ReFindTypography.body(
@@ -982,128 +1297,124 @@ class _VisualMatchViewState extends State<VisualMatchView> {
             ),
             clipBehavior: Clip.antiAlias,
             child: Column(
-              children: List.generate(
-                validAlerts.take(3).length,
-                (i) {
-                  final alert = validAlerts[i];
-                  final lost = widget.store.findById(alert.lostReportId)!;
-                  final found = widget.store.findById(alert.foundReportId)!;
-                  return InkWell(
-                    onTap: () {
-                      widget.store.jumpToMatchPair(lost.id, found.id);
-                      _startReportMatch(lost, focusCandidateId: found.id);
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-                      decoration: BoxDecoration(
-                        color: alert.isRead
-                            ? Colors.transparent
-                            : p.found.withValues(alpha: 0.05),
-                        border: i > 0
-                            ? Border(top: BorderSide(color: p.border))
-                            : null,
-                      ),
-                      child: Row(
-                        children: [
-                          // Paired thumbnail stack
-                          SizedBox(
-                            width: 68,
-                            height: 44,
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                Positioned(
-                                  left: 0,
-                                  top: 2,
-                                  width: 40,
-                                  height: 40,
-                                  child: ItemMedia(
-                                    photo: lost.photos.isNotEmpty
-                                        ? lost.photos.first
-                                        : null,
-                                    category: lost.category,
-                                    colorValue: lost.colorValue,
-                                    colorName: lost.colorName,
-                                    aspectRatio: 1,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                                Positioned(
-                                  left: 26,
-                                  top: 2,
-                                  width: 40,
-                                  height: 40,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(11),
-                                      border: Border.all(
-                                        color: p.surface,
-                                        width: 2,
-                                      ),
-                                    ),
-                                    child: ItemMedia(
-                                      photo: found.photos.isNotEmpty
-                                          ? found.photos.first
-                                          : null,
-                                      category: found.category,
-                                      colorValue: found.colorValue,
-                                      colorName: found.colorName,
-                                      aspectRatio: 1,
-                                      borderRadius: BorderRadius.circular(9),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${alert.score}% match · ${found.title}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: ReFindTypography.body(
-                                    context,
-                                    size: 13.5,
-                                    weight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'For "${lost.title}" · ${alert.reason}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: ReFindTypography.body(
-                                    context,
-                                    size: 12,
-                                    color: p.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () =>
-                                widget.store.dismissAlert(alert.id),
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
-                            ),
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: 18,
-                              color: p.muted,
-                            ),
-                          ),
-                        ],
-                      ),
+              children: List.generate(validAlerts.take(3).length, (i) {
+                final alert = validAlerts[i];
+                final lost = widget.store.findById(alert.lostReportId)!;
+                final found = widget.store.findById(alert.foundReportId)!;
+                return InkWell(
+                  onTap: () {
+                    widget.store.jumpToMatchPair(lost.id, found.id);
+                    _startReportMatch(lost, focusCandidateId: found.id);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                    decoration: BoxDecoration(
+                      color: alert.isRead
+                          ? Colors.transparent
+                          : p.found.withValues(alpha: 0.05),
+                      border: i > 0
+                          ? Border(top: BorderSide(color: p.border))
+                          : null,
                     ),
-                  );
-                },
-              ),
+                    child: Row(
+                      children: [
+                        // Paired thumbnail stack
+                        SizedBox(
+                          width: 68,
+                          height: 44,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                left: 0,
+                                top: 2,
+                                width: 40,
+                                height: 40,
+                                child: ItemMedia(
+                                  photo: lost.photos.isNotEmpty
+                                      ? lost.photos.first
+                                      : null,
+                                  category: lost.category,
+                                  colorValue: lost.colorValue,
+                                  colorName: lost.colorName,
+                                  aspectRatio: 1,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              Positioned(
+                                left: 26,
+                                top: 2,
+                                width: 40,
+                                height: 40,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(
+                                      color: p.surface,
+                                      width: 2,
+                                    ),
+                                  ),
+                                  child: ItemMedia(
+                                    photo: found.photos.isNotEmpty
+                                        ? found.photos.first
+                                        : null,
+                                    category: found.category,
+                                    colorValue: found.colorValue,
+                                    colorName: found.colorName,
+                                    aspectRatio: 1,
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${alert.score}% match · ${found.title}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ReFindTypography.body(
+                                  context,
+                                  size: 13.5,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'For "${lost.title}" · ${alert.reason}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ReFindTypography.body(
+                                  context,
+                                  size: 12,
+                                  color: p.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => widget.store.dismissAlert(alert.id),
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: p.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
             ),
           ),
         ],
@@ -1122,11 +1433,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
             ),
             Text(
               'Tap to match',
-              style: ReFindTypography.body(
-                context,
-                size: 12,
-                color: p.muted,
-              ),
+              style: ReFindTypography.body(context, size: 12, color: p.muted),
             ),
           ],
         ),
@@ -1183,11 +1490,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
             ),
             child: Text(
               'No open reports match that filter. Try clearing the search or upload a photo above.',
-              style: ReFindTypography.body(
-                context,
-                size: 13.5,
-                color: p.muted,
-              ),
+              style: ReFindTypography.body(context, size: 13.5, color: p.muted),
             ),
           )
         else
@@ -1202,7 +1505,6 @@ class _VisualMatchViewState extends State<VisualMatchView> {
             child: Column(
               children: List.generate(filteredReports.length, (i) {
                 final item = filteredReports[i];
-                final itemZone = getCampusZone(item.buildingId);
                 final isFound = item.type == ReportType.found;
 
                 return InkWell(
@@ -1260,7 +1562,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${itemZone.shortName} · ${item.colorName} ${item.category.label}',
+                                '${formatReportPlaceLabel(item, short: true)} · ${item.colorName} ${item.category.label}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: ReFindTypography.body(
@@ -1311,23 +1613,32 @@ class _VisualMatchViewState extends State<VisualMatchView> {
     required bool isCustom,
   }) {
     final p = context.palette;
+    final customPoint = _customSearchPoint;
     final zone = isCustom
-        ? getCampusZone(_customBuildingId)
+        ? (customPoint == null
+              ? kCampusZones.first
+              : nearestCampusZone(customPoint.latitude, customPoint.longitude))
         : (activeReport != null
-            ? getCampusZone(activeReport.buildingId)
-            : kCampusZones.first);
+              ? getCampusZone(activeReport.buildingId)
+              : kCampusZones.first);
+    final queryPlaceLabel = isCustom
+        ? (_customSearchAreaLabel ?? 'Selected area')
+        : (activeReport == null
+              ? 'Selected area'
+              : formatReportPlaceLabel(activeReport, short: true));
 
     final ReportType effectiveQueryType = isCustom
         ? (_customScope == _CustomSearchScope.lost
-            ? ReportType.found
-            : ReportType.lost)
+              ? ReportType.found
+              : ReportType.lost)
         : (activeReport?.type ?? ReportType.lost);
 
     final visitedDays = widget.store.visitedDays;
     DateTime? selectedCustomDay;
     if (_customRouteDayKey == '__today__') {
-      selectedCustomDay =
-          visitedDays.isNotEmpty ? visitedDays.first : DateTime.now();
+      selectedCustomDay = visitedDays.isNotEmpty
+          ? visitedDays.first
+          : DateTime.now();
     } else if (_customRouteDayKey != '__none__') {
       for (final d in visitedDays) {
         if (formatDayKey(d) == _customRouteDayKey) {
@@ -1339,56 +1650,104 @@ class _VisualMatchViewState extends State<VisualMatchView> {
 
     final List<VisitedRouteStop> activeVisitedRoute = isCustom
         ? (selectedCustomDay != null
-            ? widget.store.stopsForDay(selectedCustomDay)
-            : const [])
+              ? widget.store.stopsForDay(selectedCustomDay)
+              : const [])
         : (activeReport != null
-            ? widget.store.stopsForDay(activeReport.occurredAt)
-            : const []);
+              ? widget.store.stopsForDay(activeReport.occurredAt)
+              : const []);
 
     final querySpec = isCustom
-        ? MatchQuerySpec(
-            queryType: effectiveQueryType,
-            title: _customCategory != null
-                ? '$_customColorName ${_customCategory!.label} photo'
-                : '$_customColorName item photo',
-            category: _customCategory,
-            colorName: _customColorName,
-            buildingId: zone.id,
-            x: zone.x,
-            y: zone.y,
-            lat: zone.lat,
-            lng: zone.lng,
-            occurredAt: selectedCustomDay ??
-                DateTime.now().subtract(const Duration(hours: 2)),
-            visitedRoute: activeVisitedRoute,
-            queryPhoto: ItemPhoto.memory(_customPhotoBytes),
-          )
+        ? (customPoint == null
+              ? null
+              : MatchQuerySpec(
+                  queryType: effectiveQueryType,
+                  title: _customCategory != null
+                      ? '$_customColorName ${_customCategory!.label} photo'
+                      : '$_customColorName item photo',
+                  category: _customCategory,
+                  colorName: _customColorName,
+                  buildingId: zone.id,
+                  x: zone.x,
+                  y: zone.y,
+                  lat: customPoint.latitude,
+                  lng: customPoint.longitude,
+                  occurredAt:
+                      selectedCustomDay ??
+                      DateTime.now().subtract(const Duration(hours: 2)),
+                  visitedRoute: activeVisitedRoute,
+                  queryPhoto: ItemPhoto.memory(_customPhotoBytes),
+                ))
         : (activeReport != null
-            ? MatchQuerySpec.fromReport(
-                activeReport,
-                visitedRoute: activeVisitedRoute,
-              )
-            : null);
+              ? MatchQuerySpec.fromReport(
+                  activeReport,
+                  visitedRoute: activeVisitedRoute,
+                )
+              : null);
 
     final VisualSignature? querySignature = isCustom
         ? _customSignature
         : (activeReport != null ? _reportSignatures[activeReport.id] : null);
 
-    final candidates = querySpec == null
-        ? const <MatchCandidate>[]
-        : MatchEngine.rankCandidates(
-            query: querySpec,
-            allReports: widget.store.reports,
-            combinedMode: _combinedMode,
-            searchAllTypes: isCustom && _customScope == _CustomSearchScope.all,
-            querySignature: querySignature,
-            candidateSignatures: _reportSignatures,
-          );
+    final aiSearchRunning =
+        isCustom && _photoAiSearchStatus == _PhotoAiSearchStatus.running;
+    final aiSearchAwaitingArea =
+        isCustom && _photoAiSearchStatus == _PhotoAiSearchStatus.awaitingArea;
+    final aiSearchComplete =
+        isCustom && _photoAiSearchStatus == _PhotoAiSearchStatus.complete;
+    final aiSearchFailed =
+        isCustom && _photoAiSearchStatus == _PhotoAiSearchStatus.failed;
+    final shouldShowLocalRanking =
+        !isCustom ||
+        aiSearchFailed ||
+        (!SupabaseImageSearchService.instance.isConfigured &&
+            _photoAiSearchStatus == _PhotoAiSearchStatus.idle);
+    var candidates = <MatchCandidate>[];
+    if (querySpec != null && shouldShowLocalRanking) {
+      candidates = MatchEngine.rankCandidates(
+        query: querySpec,
+        allReports: widget.store.reports,
+        combinedMode: _combinedMode,
+        searchAllTypes: isCustom && _customScope == _CustomSearchScope.all,
+        querySignature: querySignature,
+        candidateSignatures: _reportSignatures,
+      );
+    } else if (querySpec != null && aiSearchComplete) {
+      final allPhotoReports = <String, ItemReport>{
+        for (final report in openReports) report.id: report,
+        for (final report in _photoAiRemoteReports) report.id: report,
+      }.values;
+      final aiMatchedReports = allPhotoReports.where((report) {
+        if (report.status != ReportStatus.open || report.flagged) return false;
+        if (_photoAiResults[report.id]?.isSameItem != true) return false;
+        return switch (_customScope) {
+          _CustomSearchScope.all => true,
+          _CustomSearchScope.found => report.type == ReportType.found,
+          _CustomSearchScope.lost => report.type == ReportType.lost,
+        };
+      }).toList();
+      final rankedAiMatches = MatchEngine.rankCandidates(
+        query: querySpec,
+        allReports: aiMatchedReports,
+        combinedMode: _combinedMode,
+        searchAllTypes: true,
+        querySignature: querySignature,
+        candidateSignatures: _reportSignatures,
+      );
+      final candidatesById = {
+        for (final candidate in rankedAiMatches) candidate.report.id: candidate,
+      };
+      candidates = _photoAiMatchedIds
+          .map((id) => candidatesById[id])
+          .whereType<MatchCandidate>()
+          .toList();
+    }
 
     MatchCandidate? focused;
     var focusedRank = 1;
     if (candidates.isNotEmpty) {
-      final idx = candidates.indexWhere((c) => c.report.id == _focusedCandidateId);
+      final idx = candidates.indexWhere(
+        (c) => c.report.id == _focusedCandidateId,
+      );
       if (idx >= 0) {
         focused = candidates[idx];
         focusedRank = idx + 1;
@@ -1400,8 +1759,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
 
     final activeFilterCount = isCustom
         ? (_customScope != _CustomSearchScope.all ? 1 : 0) +
-            (_customCategory != null ? 1 : 0) +
-            (_customRouteDayKey == '__none__' ? 1 : 0)
+              (_customCategory != null ? 1 : 0) +
+              (_customRouteDayKey == '__none__' ? 1 : 0) +
+              (_customSearchPoint != null ? 1 : 0)
         : 0;
 
     return Column(
@@ -1490,7 +1850,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                 child: ItemMedia(
                   photo: querySpec?.queryPhoto,
                   category: querySpec?.category ?? ItemCategory.accessories,
-                  colorValue: findNamedColor(querySpec?.colorName ?? 'Navy').color,
+                  colorValue: findNamedColor(
+                    querySpec?.colorName ?? 'Navy',
+                  ).color,
                   colorName: querySpec?.colorName ?? 'Navy',
                   aspectRatio: 1,
                   borderRadius: BorderRadius.circular(10),
@@ -1516,8 +1878,8 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                     const SizedBox(height: 2),
                     Text(
                       isCustom
-                          ? '${_customScope.label} · ${_customCategory?.label ?? 'Any category'} · ${selectedCustomDay != null ? formatDayLabel(selectedCustomDay) : 'Any route'}'
-                          : '${activeReport!.type == ReportType.lost ? 'Lost' : 'Found'} · ${zone.shortName} · ${activeVisitedRoute.isNotEmpty ? '${activeVisitedRoute.length} route stops' : 'Direct area'}',
+                          ? '${_customScope.label} · ${_customCategory?.label ?? 'Any category'} · ${_customSearchAreaLabel ?? 'Choose area'}'
+                          : '${activeReport!.type == ReportType.lost ? 'Lost' : 'Found'} · ${formatReportPlaceLabel(activeReport, short: true)} · ${activeVisitedRoute.isNotEmpty ? '${activeVisitedRoute.length} route stops' : 'Direct area'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: ReFindTypography.body(
@@ -1583,9 +1945,14 @@ class _VisualMatchViewState extends State<VisualMatchView> {
               itemBuilder: (context, idx) {
                 final cand = candidates[idx];
                 final selected = focused?.report.id == cand.report.id;
-                final s = _combinedMode
-                    ? cand.breakdown.combinedScore
-                    : cand.breakdown.contextScore;
+                final aiVerdict = aiSearchComplete
+                    ? _photoAiResults[cand.report.id]
+                    : null;
+                final s = aiSearchComplete
+                    ? (aiVerdict?.confidence ?? 0)
+                    : (_combinedMode
+                          ? cand.breakdown.combinedScore
+                          : cand.breakdown.contextScore);
                 return InkWell(
                   onTap: () => _focusCandidate(cand.report.id),
                   borderRadius: BorderRadius.circular(13),
@@ -1593,7 +1960,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                     width: 150,
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: selected ? p.brand.withValues(alpha: 0.10) : p.surface,
+                      color: selected
+                          ? p.brand.withValues(alpha: 0.10)
+                          : p.surface,
                       borderRadius: BorderRadius.circular(13),
                       border: Border.all(
                         color: selected ? p.brand : p.border,
@@ -1622,7 +1991,9 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '#${idx + 1} · $s%',
+                                aiSearchComplete
+                                    ? '#${idx + 1} · AI $s%'
+                                    : '#${idx + 1} · $s%',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: ReFindTypography.mono(
@@ -1654,6 +2025,64 @@ class _VisualMatchViewState extends State<VisualMatchView> {
           ),
         ],
 
+        if (aiSearchAwaitingArea) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: p.brand.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: p.border),
+            ),
+            child: Text(
+              'Choose any search area on the map to compare nearby reports and global suggestions. GPS is used only when you tap the location button.',
+              style: ReFindTypography.body(context, size: 12.5, color: p.ink),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (aiSearchFailed) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: p.amber.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: p.amber.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+              'BigModel search failed; showing local fallback rankings instead. ${_photoAiSearchError ?? ''}',
+              style: ReFindTypography.body(context, size: 12.5, color: p.ink),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (aiSearchComplete &&
+            candidates.isNotEmpty &&
+            _photoAiSkippedNoPhoto > 0) ...[
+          Text(
+            '$_photoAiSkippedNoPhoto open reports had no photo and could not be checked by AI.',
+            style: ReFindTypography.body(context, size: 12, color: p.muted),
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (aiSearchComplete && _photoAiUsedSupabaseIndex) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: p.brand.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: p.border),
+            ),
+            child: Text(
+              '${_photoAiMatchedIds.where((id) => _photoAiResultGroups[id] == 'nearby').length} nearby/route matches · ${_photoAiMatchedIds.where((id) => _photoAiResultGroups[id] == 'outside_area').length} outside-area suggestions. The indexed shortlist is not exhaustive.',
+              style: ReFindTypography.body(context, size: 12, color: p.muted),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+
         const SizedBox(height: 14),
 
         // Hero Side-by-Side Comparison Card
@@ -1666,23 +2095,34 @@ class _VisualMatchViewState extends State<VisualMatchView> {
               final cPhoto = focused.report.photos.isNotEmpty
                   ? focused.report.photos.first
                   : null;
-              final cachedVerdict = _aiVerdicts[pairKey] ??
-                  ZhipuVisionService.getCached(qPhoto, cPhoto);
+              final cachedVerdict = aiSearchComplete
+                  ? _photoAiResults[focused.report.id]
+                  : (aiSearchFailed
+                        ? null
+                        : (_aiVerdicts[pairKey] ??
+                              ZhipuVisionService.getCached(qPhoto, cPhoto)));
               return _ComparisonCard(
                 querySpec: querySpec,
-                queryZone: zone,
+                queryPlaceLabel: queryPlaceLabel,
                 candidate: focused,
                 candidateRank: focusedRank,
                 combinedMode: _combinedMode,
+                isAiFirstResult: aiSearchComplete,
                 showSignalBreakdown: _showSignalBreakdown,
+                aiConfigured: ZhipuVisionService.isConfigured,
                 onToggleSignalBreakdown: () => setState(
                   () => _showSignalBreakdown = !_showSignalBreakdown,
                 ),
                 aiVerdict: cachedVerdict,
                 isVerifyingAi: _verifyingPairKey == pairKey,
-                aiVerifyError:
-                    _verifyErrorPairKey == pairKey ? _verifyError : null,
-                onDeepVerify: (qPhoto != null &&
+                aiVerifyError: _verifyErrorPairKey == pairKey
+                    ? _verifyError
+                    : null,
+                isPublicCloudListing: _photoAiRemoteReports.any(
+                  (report) => report.id == focused!.report.id,
+                ),
+                onDeepVerify:
+                    (qPhoto != null &&
                         cPhoto != null &&
                         ZhipuVisionService.isConfigured)
                     ? () => _runDeepVerify(querySpec, focused!.report)
@@ -1701,177 +2141,239 @@ class _VisualMatchViewState extends State<VisualMatchView> {
               border: Border.all(color: p.border),
             ),
             child: Text(
-              'No open reports match your current filters. Try widening the category or route.',
-              style: ReFindTypography.body(
-                context,
-                size: 13.5,
-                color: p.muted,
-              ),
+              aiSearchAwaitingArea
+                  ? 'Select an area on the map to start the AI search.'
+                  : aiSearchRunning
+                  ? _photoAiUsedSupabaseIndex
+                        ? 'BigModel is checking the indexed shortlist ($_photoAiSearchChecked of $_photoAiSearchTotal reports)…'
+                        : 'BigModel is checking $_photoAiSearchTotal open reports with photos. Checked $_photoAiSearchChecked of $_photoAiSearchTotal…'
+                  : aiSearchComplete
+                  ? _photoAiSearchTotal == 0
+                        ? _photoAiUsedSupabaseIndex
+                              ? 'No indexed report candidates were retrieved for the selected area or global suggestions. Existing local reports are not included until indexed.'
+                              : 'Nothing found. There were no open report photos available for AI comparison.${_photoAiSkippedNoPhoto > 0 ? ' ${_photoAiSkippedNoPhoto} open reports had no photo and could not be checked.' : ''}'
+                        : _photoAiMatchedIds.isNotEmpty
+                        ? 'AI found matches, but none are included in the current report-type filter. Try “All open”.'
+                        : _photoAiUsedSupabaseIndex
+                        ? 'No confirmed match among the $_photoAiSearchTotal indexed shortlist reports checked. This search is not exhaustive; some reports may not be indexed or may not rank in the shortlist.'
+                        : 'Nothing found. BigModel checked $_photoAiSearchTotal open reports with photos and found no match.${_photoAiSkippedNoPhoto > 0 ? ' ${_photoAiSkippedNoPhoto} open reports had no photo and could not be checked.' : ''}'
+                  : 'No open reports match your current filters. Try widening the category or route.',
+              style: ReFindTypography.body(context, size: 13.5, color: p.muted),
             ),
           ),
 
         const SizedBox(height: 22),
 
         // Ranked Candidate List + Contextual Scoring Mode Toggle
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Top matches',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: ReFindTypography.display(context, size: 17.5),
-              ),
-            ),
-            Text(
-              '${candidates.length} ranked',
-              style: ReFindTypography.body(
-                context,
-                size: 12.5,
-                color: p.muted,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: p.subtle,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Row(
+        if (!aiSearchRunning &&
+            !aiSearchAwaitingArea &&
+            !(aiSearchComplete && candidates.isEmpty)) ...[
+          Row(
             children: [
               Expanded(
-                child: _SegmentItem(
-                  label: 'Visual + Route',
-                  active: _combinedMode,
-                  onTap: () => setState(() => _combinedMode = true),
+                child: Text(
+                  aiSearchComplete
+                      ? 'AI matches'
+                      : aiSearchFailed
+                      ? 'Local fallback rankings'
+                      : 'Top matches',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ReFindTypography.display(context, size: 17.5),
                 ),
               ),
-              Expanded(
-                child: _SegmentItem(
-                  label: 'Details Only',
-                  active: !_combinedMode,
-                  onTap: () => setState(() => _combinedMode = false),
+              Text(
+                '${candidates.length} ${aiSearchComplete ? 'found' : 'ranked'}',
+                style: ReFindTypography.body(
+                  context,
+                  size: 12.5,
+                  color: p.muted,
                 ),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 10),
+          const SizedBox(height: 10),
 
-        if (candidates.isEmpty)
-          const SizedBox.shrink()
-        else
-          Container(
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: p.border),
-              boxShadow: p.cardShadow,
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: List.generate(candidates.length, (i) {
-                final cand = candidates[i];
-                final isFocused = focused?.report.id == cand.report.id;
-                final score = _combinedMode
-                    ? cand.breakdown.combinedScore
-                    : cand.breakdown.contextScore;
-                final scoreColor =
-                    score >= 80 ? p.found : (score >= 60 ? p.brand : p.muted);
-
-                return InkWell(
-                  onTap: () =>
-                      _focusCandidate(cand.report.id, scrollToCard: true),
-                  child: Container(
-                    padding: const EdgeInsets.all(13),
-                    decoration: BoxDecoration(
-                      color: isFocused
-                          ? p.brand.withValues(alpha: 0.06)
-                          : Colors.transparent,
-                      border: i > 0
-                          ? Border(top: BorderSide(color: p.border))
-                          : null,
+          if (!aiSearchComplete)
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: p.subtle,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _SegmentItem(
+                      label: 'Visual + Route',
+                      active: _combinedMode,
+                      onTap: () => setState(() => _combinedMode = true),
                     ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 50,
-                          child: ItemMedia(
-                            photo: cand.report.photos.isNotEmpty
-                                ? cand.report.photos.first
-                                : null,
-                            category: cand.report.category,
-                            colorValue: cand.report.colorValue,
-                            colorName: cand.report.colorName,
-                            aspectRatio: 1,
-                            borderRadius: BorderRadius.circular(10),
+                  ),
+                  Expanded(
+                    child: _SegmentItem(
+                      label: 'Details Only',
+                      active: !_combinedMode,
+                      onTap: () => setState(() => _combinedMode = false),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 10),
+
+          if (candidates.isEmpty)
+            const SizedBox.shrink()
+          else
+            Container(
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: p.border),
+                boxShadow: p.cardShadow,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: List.generate(candidates.length, (i) {
+                  final cand = candidates[i];
+                  final isFocused = focused?.report.id == cand.report.id;
+                  final resultGroup = _photoAiResultGroups[cand.report.id];
+                  final previousGroup = i == 0
+                      ? null
+                      : _photoAiResultGroups[candidates[i - 1].report.id];
+                  final showGroupHeading =
+                      aiSearchComplete &&
+                      _photoAiUsedSupabaseIndex &&
+                      resultGroup != null &&
+                      resultGroup != previousGroup;
+                  final aiVerdict = aiSearchComplete
+                      ? _photoAiResults[cand.report.id]
+                      : null;
+                  final score = aiSearchComplete
+                      ? (aiVerdict?.confidence ?? 0)
+                      : (_combinedMode
+                            ? cand.breakdown.combinedScore
+                            : cand.breakdown.contextScore);
+                  final scoreColor = aiSearchComplete
+                      ? p.found
+                      : (score >= 80
+                            ? p.found
+                            : (score >= 60 ? p.brand : p.muted));
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (showGroupHeading)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(13, 12, 13, 4),
+                          child: Text(
+                            resultGroup == 'outside_area'
+                                ? 'SIMILAR ITEMS OUTSIDE YOUR AREA'
+                                : 'NEAR YOUR LOST AREA OR VISITED ROUTE',
+                            style: ReFindTypography.mono(
+                              context,
+                              size: 10,
+                              weight: FontWeight.w700,
+                              color: p.muted,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                      InkWell(
+                        onTap: () =>
+                            _focusCandidate(cand.report.id, scrollToCard: true),
+                        child: Container(
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: isFocused
+                                ? p.brand.withValues(alpha: 0.06)
+                                : Colors.transparent,
+                            border: i > 0
+                                ? Border(top: BorderSide(color: p.border))
+                                : null,
+                          ),
+                          child: Row(
                             children: [
-                              Text(
-                                cand.report.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: ReFindTypography.body(
-                                  context,
-                                  size: 14,
-                                  weight: FontWeight.w600,
+                              SizedBox(
+                                width: 50,
+                                child: ItemMedia(
+                                  photo: cand.report.photos.isNotEmpty
+                                      ? cand.report.photos.first
+                                      : null,
+                                  category: cand.report.category,
+                                  colorValue: cand.report.colorValue,
+                                  colorName: cand.report.colorName,
+                                  aspectRatio: 1,
+                                  borderRadius: BorderRadius.circular(10),
                                 ),
                               ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '${cand.breakdown.pixelMatched ? 'Visual ${cand.breakdown.visualScore}%' : 'Details'} · ${cand.breakdown.matchedAlongRoute ? '${cand.breakdown.routeDistanceMeters}m from route' : '${formatReportPlaceLabel(cand.report, short: true)} · ${cand.breakdown.distanceMeters}m'}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: ReFindTypography.body(
-                                  context,
-                                  size: 12,
-                                  color: cand.breakdown.matchedAlongRoute
-                                      ? p.brand
-                                      : p.muted,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      cand.report.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 14,
+                                        weight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      aiSearchComplete
+                                          ? 'BigModel · ${aiVerdict?.verdict ?? 'Possible match'}'
+                                          : '${cand.breakdown.pixelMatched ? 'Visual ${cand.breakdown.visualScore}%' : 'Details'} · ${cand.breakdown.matchedAlongRoute ? '${cand.breakdown.routeDistanceMeters}m from route' : '${formatReportPlaceLabel(cand.report, short: true)} · ${cand.breakdown.distanceMeters}m'}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 12,
+                                        color:
+                                            aiSearchComplete ||
+                                                cand.breakdown.matchedAlongRoute
+                                            ? p.brand
+                                            : p.muted,
+                                      ),
+                                    ),
+                                  ],
                                 ),
+                              ),
+                              const SizedBox(width: 10),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '$score%',
+                                    style: ReFindTypography.mono(
+                                      context,
+                                      size: 15,
+                                      weight: FontWeight.w700,
+                                      color: scoreColor,
+                                    ),
+                                  ),
+                                  Text(
+                                    '#${i + 1}',
+                                    style: ReFindTypography.mono(
+                                      context,
+                                      size: 11,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              '$score%',
-                              style: ReFindTypography.mono(
-                                context,
-                                size: 15,
-                                weight: FontWeight.w700,
-                                color: scoreColor,
-                              ),
-                            ),
-                            Text(
-                              '#${i + 1}',
-                              style: ReFindTypography.mono(
-                                context,
-                                size: 11,
-                                color: p.muted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }),
+                      ),
+                    ],
+                  );
+                }),
+              ),
             ),
-          ),
+        ],
 
         const SizedBox(height: 18),
 
@@ -2014,29 +2516,35 @@ class _VisualMatchViewState extends State<VisualMatchView> {
 
 class _ComparisonCard extends StatelessWidget {
   final MatchQuerySpec querySpec;
-  final CampusZone queryZone;
+  final String queryPlaceLabel;
   final MatchCandidate candidate;
   final int candidateRank;
   final bool combinedMode;
+  final bool isAiFirstResult;
   final bool showSignalBreakdown;
+  final bool aiConfigured;
   final VoidCallback onToggleSignalBreakdown;
   final ZhipuMatchVerdict? aiVerdict;
   final bool isVerifyingAi;
   final String? aiVerifyError;
+  final bool isPublicCloudListing;
   final VoidCallback? onDeepVerify;
   final VoidCallback onVerifyClaim;
 
   const _ComparisonCard({
     required this.querySpec,
-    required this.queryZone,
+    required this.queryPlaceLabel,
     required this.candidate,
     required this.candidateRank,
     required this.combinedMode,
+    required this.isAiFirstResult,
     required this.showSignalBreakdown,
+    required this.aiConfigured,
     required this.onToggleSignalBreakdown,
     required this.aiVerdict,
     required this.isVerifyingAi,
     required this.aiVerifyError,
+    this.isPublicCloudListing = false,
     required this.onDeepVerify,
     required this.onVerifyClaim,
   });
@@ -2045,12 +2553,15 @@ class _ComparisonCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final bd = candidate.breakdown;
-    final score = combinedMode ? bd.combinedScore : bd.contextScore;
-    final ringColor = score >= 80 ? p.found : (score >= 60 ? p.brand : p.amber);
-    final candZone = getCampusZone(candidate.report.buildingId);
-    final verdictWord = score >= 85
-        ? 'Strong match'
-        : (score >= 65 ? 'Likely match' : 'Possible match');
+    final score = isAiFirstResult
+        ? (aiVerdict?.confidence ?? 0)
+        : (combinedMode ? bd.combinedScore : bd.contextScore);
+    final ringColor = isAiFirstResult
+        ? p.found
+        : (score >= 80 ? p.found : (score >= 60 ? p.brand : p.amber));
+    final verdictWord = isAiFirstResult
+        ? 'BigModel · ${aiVerdict?.verdict ?? 'Possible match'}'
+        : (bd.pixelMatched ? 'Visual similarity ranking' : 'Context ranking');
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -2083,7 +2594,7 @@ class _ComparisonCard extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            'Yours · ${queryZone.shortName}',
+                            'Yours · $queryPlaceLabel',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
@@ -2121,7 +2632,7 @@ class _ComparisonCard extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            '#$candidateRank · ${candZone.shortName}',
+                            '#$candidateRank · ${formatReportPlaceLabel(candidate.report, short: true)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
@@ -2199,7 +2710,7 @@ class _ComparisonCard extends StatelessWidget {
             ],
           ),
 
-          if (bd.matchedAlongRoute) ...[
+          if (!isAiFirstResult && bd.matchedAlongRoute) ...[
             const SizedBox(height: 12),
             Container(
               width: double.infinity,
@@ -2230,25 +2741,40 @@ class _ComparisonCard extends StatelessWidget {
             ),
           ],
 
-          const SizedBox(height: 12),
-          Text(
-            bd.visualReasoning,
-            style: ReFindTypography.body(
-              context,
-              size: 13,
-              color: p.muted,
+          if (!isAiFirstResult) ...[
+            const SizedBox(height: 12),
+            Text(
+              bd.visualReasoning,
+              style: ReFindTypography.body(context, size: 13, color: p.muted),
             ),
-          ),
+          ],
+          if (!aiConfigured && aiVerdict == null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: p.subtle,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                'BigModel photo search is unavailable. Add ZHIPU_API_KEY to your local .env and launch with `dart run tool/run_dev.dart`. These local rankings are a fallback, not AI confidence.',
+                style: ReFindTypography.body(context, size: 12, color: p.muted),
+              ),
+            ),
+          ],
 
           // Progressive Disclosure: Pixel & Feature Signal Breakdown
-          if (combinedMode && bd.pixelMatched) ...[
+          if (!isAiFirstResult && combinedMode && bd.pixelMatched) ...[
             const SizedBox(height: 12),
             InkWell(
               onTap: onToggleSignalBreakdown,
               borderRadius: BorderRadius.circular(12),
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: p.subtle,
                   borderRadius: BorderRadius.circular(12),
@@ -2325,11 +2851,7 @@ class _ComparisonCard extends StatelessWidget {
               ),
               child: Text(
                 aiVerifyError!,
-                style: ReFindTypography.body(
-                  context,
-                  size: 12,
-                  color: p.muted,
-                ),
+                style: ReFindTypography.body(context, size: 12, color: p.muted),
               ),
             ),
           ],
@@ -2392,7 +2914,9 @@ class _ComparisonCard extends StatelessWidget {
                 ),
               ),
               child: Text(
-                'Verify ownership & claim',
+                isPublicCloudListing
+                    ? 'View public listing'
+                    : 'Verify ownership & claim',
                 style: ReFindTypography.body(
                   context,
                   size: 14,
@@ -2461,32 +2985,20 @@ class _AiVerdictPanel extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             verdict.reasoning,
-            style: ReFindTypography.body(
-              context,
-              size: 12.5,
-              color: p.ink,
-            ),
+            style: ReFindTypography.body(context, size: 12.5, color: p.ink),
           ),
           if (verdict.matchingFeatures.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
               'Matched: ${verdict.matchingFeatures.join(' · ')}',
-              style: ReFindTypography.body(
-                context,
-                size: 11.5,
-                color: p.found,
-              ),
+              style: ReFindTypography.body(context, size: 11.5, color: p.found),
             ),
           ],
           if (verdict.differences.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
               'Differences: ${verdict.differences.join(' · ')}',
-              style: ReFindTypography.body(
-                context,
-                size: 11.5,
-                color: p.muted,
-              ),
+              style: ReFindTypography.body(context, size: 11.5, color: p.muted),
             ),
           ],
         ],
@@ -2544,11 +3056,7 @@ class _MetricBar extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: ReFindTypography.body(
-                context,
-                size: 11.5,
-                color: p.muted,
-              ),
+              style: ReFindTypography.body(context, size: 11.5, color: p.muted),
             ),
           ),
         ),
@@ -2792,7 +3300,12 @@ class _BenchmarkBarPainter extends CustomPainter {
     }
   }
 
-  void _drawText(Canvas canvas, String text, Offset centerTop, TextStyle style) {
+  void _drawText(
+    Canvas canvas,
+    String text,
+    Offset centerTop,
+    TextStyle style,
+  ) {
     final tp = TextPainter(
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,

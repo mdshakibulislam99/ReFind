@@ -58,7 +58,8 @@ class VisualSignature {
 /// Detailed pixel-to-pixel comparison result between two [VisualSignature]s.
 class PixelMatchBreakdown {
   final int overallScore; // 0..100
-  final int colorScore; // 0..100 (Bhattacharyya + cosine on HSV/achromatic hist)
+  final int
+  colorScore; // 0..100 (Bhattacharyya + cosine on HSV/achromatic hist)
   final int shapeScore; // 0..100 (Sobel HOG cosine similarity)
   final int structureScore; // 0..100 (dHash + aHash flip-invariant similarity)
   final int spatialScore; // 0..100 (4x4 spatial color layout similarity)
@@ -92,12 +93,19 @@ class VisualFeatureEngine {
   static const int _totalColorBins =
       _hueBins * _satBins * _valBins + _achromaticBins; // 76
 
-  static final Map<String, VisualSignature> _cache = <String, VisualSignature>{};
+  static final Map<String, VisualSignature> _cache =
+      <String, VisualSignature>{};
 
   /// Computes a fast deterministic key for an [ItemPhoto].
   static String photoKey(ItemPhoto photo) {
     if (photo.assetPath != null && photo.assetPath!.isNotEmpty) {
       return 'asset:${photo.assetPath}';
+    }
+    if (photo.remoteUrl != null && photo.remoteUrl!.isNotEmpty) {
+      return 'remote:${photo.remoteUrl}';
+    }
+    if (photo.storagePath != null && photo.storagePath!.isNotEmpty) {
+      return 'storage:${photo.storagePath}';
     }
     final b = photo.bytes;
     if (b == null || b.isEmpty) return 'empty';
@@ -163,8 +171,9 @@ class VisualFeatureEngine {
       );
       final frame = await codec.getNextFrame();
       image = frame.image;
-      final byteData =
-          await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final byteData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
       if (byteData == null) return null;
 
       final rgba = byteData.buffer.asUint8List(
@@ -366,8 +375,9 @@ class VisualFeatureEngine {
         hog[i] *= inv;
       }
     }
-    final edgeDensity =
-        gradCount > 0 ? (totalGradMag / (gradCount * 255.0)).clamp(0.0, 1.0) : 0.0;
+    final edgeDensity = gradCount > 0
+        ? (totalGradMag / (gradCount * 255.0)).clamp(0.0, 1.0)
+        : 0.0;
 
     // 3. Perceptual dHash (9x8) + aHash (8x8) for original & flipped
     final grid9x8 = _downsampleLuma(luma, width, height, 9, 8);
@@ -380,7 +390,12 @@ class VisualFeatureEngine {
 
     // 4. 4x4 Spatial Color Layout Grid (original & horizontally flipped)
     final spatial = _computeSpatialGrid(rgba, width, height, flipX: false);
-    final spatialFlipped = _computeSpatialGrid(rgba, width, height, flipX: true);
+    final spatialFlipped = _computeSpatialGrid(
+      rgba,
+      width,
+      height,
+      flipX: true,
+    );
 
     return VisualSignature(
       key: key,
@@ -408,7 +423,9 @@ class VisualFeatureEngine {
     // 1. Color similarity: Bhattacharyya coefficient + cosine on 76-bin histogram
     double bhatta = 0;
     for (var i = 0; i < _totalColorBins; i++) {
-      bhatta += math.sqrt(query.colorHistogram[i] * candidate.colorHistogram[i]);
+      bhatta += math.sqrt(
+        query.colorHistogram[i] * candidate.colorHistogram[i],
+      );
     }
     final colorCos = _cosineSimilarity(
       query.colorHistogram,
@@ -417,27 +434,33 @@ class VisualFeatureEngine {
     final rawColor = (0.65 * bhatta + 0.35 * colorCos).clamp(0.0, 1.0);
 
     // 2. Shape/edge similarity: 32-dim Sobel HOG cosine similarity
-    final rawShape = _cosineSimilarity(query.hogVector, candidate.hogVector)
-        .clamp(0.0, 1.0);
+    final rawShape = _cosineSimilarity(
+      query.hogVector,
+      candidate.hogVector,
+    ).clamp(0.0, 1.0);
 
     // 3. Perceptual hash structure similarity (orientation flip-invariant)
     final dSimOrig = _hashSimilarity(query.dHash, candidate.dHash);
     final dSimFlip = _hashSimilarity(query.dHash, candidate.dHashFlipped);
     final aSimOrig = _hashSimilarity(query.aHash, candidate.aHash);
     final aSimFlip = _hashSimilarity(query.aHash, candidate.aHashFlipped);
-    final rawStructure = (0.55 * math.max(dSimOrig, dSimFlip) +
-            0.45 * math.max(aSimOrig, aSimFlip))
-        .clamp(0.0, 1.0);
+    final rawStructure =
+        (0.55 * math.max(dSimOrig, dSimFlip) +
+                0.45 * math.max(aSimOrig, aSimFlip))
+            .clamp(0.0, 1.0);
 
     // 4. 4x4 Spatial layout similarity (orientation flip-invariant)
     final spOrig = _spatialSimilarity(query.spatialGrid, candidate.spatialGrid);
-    final spFlip =
-        _spatialSimilarity(query.spatialGrid, candidate.spatialGridFlipped);
+    final spFlip = _spatialSimilarity(
+      query.spatialGrid,
+      candidate.spatialGridFlipped,
+    );
     final rawSpatial = math.max(spOrig, spFlip).clamp(0.0, 1.0);
 
     // Weighted fusion with calibration curve so identical/near-identical photos
     // score 85-99% and unrelated items score 15-52%.
-    final linear = 0.38 * rawColor +
+    final linear =
+        0.38 * rawColor +
         0.32 * rawShape +
         0.15 * rawStructure +
         0.15 * rawSpatial;
@@ -456,16 +479,16 @@ class VisualFeatureEngine {
     final String explanation;
     if (overall >= 82) {
       explanation =
-          'Strong pixel match: color distribution ($colorPct%), edge geometry ($shapePct%), and spatial layout ($spatialPct%) align closely.';
+          'High image similarity: color distribution ($colorPct%), edge geometry ($shapePct%), and spatial layout ($spatialPct%) align closely. This does not confirm item identity.';
     } else if (overall >= 62) {
       explanation =
-          'Moderate visual correspondence: $colorPct% color similarity and $shapePct% shape alignment; confirm private details before handover.';
+          'Moderate image similarity: $colorPct% color similarity and $shapePct% shape alignment. Confirm item identity using private details.';
     } else if (colorPct >= 65 && shapePct < 55) {
       explanation =
-          'Similar color tones ($colorPct%), but edge geometry ($shapePct%) and spatial structure ($spatialPct%) indicate a different object.';
+          'Similar color tones ($colorPct%), but edge geometry ($shapePct%) and spatial structure ($spatialPct%) are weak.';
     } else if (shapePct >= 70 && colorPct < 45) {
       explanation =
-          'Similar silhouette ($shapePct% shape match), but surface color profile ($colorPct%) differs substantially.';
+          'Similar silhouette ($shapePct% shape similarity), but surface color profile ($colorPct%) differs substantially.';
     } else {
       explanation =
           'Low pixel correspondence across color ($colorPct%), edge shape ($shapePct%), and layout ($spatialPct%).';
@@ -495,7 +518,10 @@ class VisualFeatureEngine {
 
     // Achromatic pixels (black, charcoal, silver, white) go to dedicated bins
     if (sat < 0.14 || val < 0.13) {
-      final aIdx = (val * _achromaticBins).floor().clamp(0, _achromaticBins - 1);
+      final aIdx = (val * _achromaticBins).floor().clamp(
+        0,
+        _achromaticBins - 1,
+      );
       return _hueBins * _satBins * _valBins + aIdx;
     }
 
@@ -512,10 +538,14 @@ class VisualFeatureEngine {
     }
 
     final hBin = ((hue / 360.0) * _hueBins).floor().clamp(0, _hueBins - 1);
-    final sBin =
-        (((sat - 0.14) / 0.86) * _satBins).floor().clamp(0, _satBins - 1);
-    final vBin =
-        (((val - 0.13) / 0.87) * _valBins).floor().clamp(0, _valBins - 1);
+    final sBin = (((sat - 0.14) / 0.86) * _satBins).floor().clamp(
+      0,
+      _satBins - 1,
+    );
+    final vBin = (((val - 0.13) / 0.87) * _valBins).floor().clamp(
+      0,
+      _valBins - 1,
+    );
     return (hBin * _satBins + sBin) * _valBins + vBin;
   }
 

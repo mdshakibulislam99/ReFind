@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../services/supabase_image_search_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import 'handover_pass_sheet.dart';
@@ -32,10 +34,7 @@ class _CaseDetailBody extends StatefulWidget {
   final ReFindStore store;
   final String reportId;
 
-  const _CaseDetailBody({
-    required this.store,
-    required this.reportId,
-  });
+  const _CaseDetailBody({required this.store, required this.reportId});
 
   @override
   State<_CaseDetailBody> createState() => _CaseDetailBodyState();
@@ -66,11 +65,11 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
     );
   }
 
-  Future<void> _copySummary(ItemReport report, CampusZone zone) async {
+  Future<void> _copySummary(ItemReport report) async {
     final summary =
         '[${report.caseCode}] ${report.type == ReportType.lost ? 'LOST' : 'FOUND'}: '
         '${report.title} (${report.category.label}, ${report.colorName})\n'
-        'Location: ${zone.name} — ${report.locationNote}\n'
+        'Location: ${formatReportPlaceLabel(report)}\n'
         'Coordinates: ${report.lat.toStringAsFixed(5)}, ${report.lng.toStringAsFixed(5)}';
     await Clipboard.setData(ClipboardData(text: summary));
     _showToast('Case summary copied to clipboard.');
@@ -82,7 +81,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
       builder: (ctx) => AlertDialog(
         title: const Text('Delete report?'),
         content: Text(
-          'Remove ${report.caseCode} (${report.title}) from the campus feed? This cannot be undone.',
+          'Remove ${report.caseCode} (${report.title}) from ReFind? This cannot be undone.',
         ),
         actions: [
           TextButton(
@@ -101,16 +100,27 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
       ),
     );
     if (confirmed == true && mounted) {
+      String? cloudError;
+      try {
+        await SupabaseImageSearchService.instance.deleteReport(report.id);
+      } catch (error) {
+        cloudError = error.toString();
+      }
+      if (!mounted) return;
       widget.store.deleteReport(report.id);
       Navigator.of(context).pop();
-      _showToast('${report.caseCode} removed.');
+      _showToast(
+        cloudError == null
+            ? '${report.caseCode} removed.'
+            : '${report.caseCode} removed locally, but cloud deletion failed: $cloudError',
+      );
     }
   }
 
-  Future<void> _confirmResolve(ItemReport report, CampusZone zone) async {
+  Future<void> _confirmResolve(ItemReport report) async {
     final noteCtrl = TextEditingController(
       text:
-          'Ownership verified and safely returned at ${zone.safeHandoverDesk ?? zone.name}.',
+          'Ownership verified and safely returned at ${suggestedHandoverLocation(report)}.',
     );
     final confirmed = await showDialog<bool>(
       context: context,
@@ -127,9 +137,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
             TextField(
               controller: noteCtrl,
               maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Handover note',
-              ),
+              decoration: const InputDecoration(labelText: 'Handover note'),
             ),
           ],
         ),
@@ -153,14 +161,32 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
     noteCtrl.dispose();
     if (confirmed == true && mounted) {
       widget.store.resolveReport(report.id, resolutionNote: note);
+      await _syncCloudReport(report.id);
+      if (!mounted) return;
       _showToast('${report.caseCode} marked reunited.');
+    }
+  }
+
+  Future<void> _syncCloudReport(String reportId) async {
+    if (!SupabaseImageSearchService.instance.isConfigured) return;
+    final report = widget.store.findById(reportId);
+    if (report == null) return;
+    try {
+      final indexed = await SupabaseImageSearchService.instance.indexReport(
+        report,
+      );
+      widget.store.persistReportPhotoPaths(indexed.id, indexed.photos);
+    } catch (error) {
+      if (mounted) {
+        _showToast('Saved locally, but cloud indexing failed: $error');
+      }
     }
   }
 
   Future<void> _openFlagDialog(ItemReport report) async {
     final reasons = [
       'Duplicate or spam listing',
-      'Incorrect campus location',
+      'Incorrect location',
       'Inappropriate or unsafe content',
     ];
     String selected = reasons.first;
@@ -212,6 +238,8 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
 
     if (confirmed == true && mounted) {
       widget.store.flagReport(report.id, reason: selected);
+      await _syncCloudReport(report.id);
+      if (!mounted) return;
       Navigator.of(context).pop();
       _showToast('Listing flagged and hidden from your feed.');
     }
@@ -242,11 +270,16 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
         final isReunited = report.status == ReportStatus.reunited;
         final unlocked =
             report.isMine || report.verifiedByCurrentUser || isReunited;
-        final safeDesks = kCampusZones
-            .where((z) => z.safeHandoverDesk != null)
-            .map((z) => z.safeHandoverDesk!)
-            .take(4)
-            .toList();
+        final isInKnownCampusArea =
+            geoDistanceMeters(report.lat, report.lng, zone.lat, zone.lng) <=
+            1000;
+        final safeDesks = isInKnownCampusArea
+            ? kCampusZones
+                  .where((z) => z.safeHandoverDesk != null)
+                  .map((z) => z.safeHandoverDesk!)
+                  .take(4)
+                  .toList()
+            : const <String>[];
 
         return Padding(
           padding: EdgeInsets.only(
@@ -280,8 +313,8 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                         color: isReunited
                             ? p.reunited
                             : (report.type == ReportType.lost
-                                ? p.lost
-                                : p.found),
+                                  ? p.lost
+                                  : p.found),
                       ),
                     ),
                     Expanded(
@@ -325,7 +358,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                       icon: Icon(Icons.more_horiz_rounded, color: p.muted),
                       onSelected: (action) {
                         if (action == 'copy') {
-                          _copySummary(report, zone);
+                          _copySummary(report);
                         } else if (action == 'edit') {
                           _editReport(report);
                         } else if (action == 'delete') {
@@ -491,9 +524,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                           children: [
                             _SpecRow(
                               icon: Icons.place_outlined,
-                              label: 'Location (GCJ-02)',
+                              label: 'Location',
                               value:
-                                  '${zone.name} · ${report.locationNote} (${report.lat.toStringAsFixed(4)}, ${report.lng.toStringAsFixed(4)})',
+                                  '${formatReportPlaceLabel(report)} (${report.lat.toStringAsFixed(4)}, ${report.lng.toStringAsFixed(4)})',
                             ),
                             Divider(height: 1, color: p.border),
                             _SpecRow(
@@ -549,8 +582,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                 child: SizedBox(
                                   height: 44,
                                   child: FilledButton(
-                                    onPressed: () =>
-                                        _confirmResolve(report, zone),
+                                    onPressed: () => _confirmResolve(report),
                                     style: FilledButton.styleFrom(
                                       backgroundColor: p.reunited,
                                       foregroundColor: Colors.white,
@@ -591,6 +623,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                 OutlinedButton.icon(
                                   onPressed: () {
                                     widget.store.reopenReport(report.id);
+                                    unawaited(_syncCloudReport(report.id));
                                     _showToast('${report.caseCode} reopened.');
                                   },
                                   icon: const Icon(
@@ -640,7 +673,8 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                         ? Icons.verified_rounded
                                         : Icons.pending_actions_rounded,
                                     size: 18,
-                                    color: report.claimStatus ==
+                                    color:
+                                        report.claimStatus ==
                                             ClaimStatus.approved
                                         ? p.found
                                         : p.brand,
@@ -649,13 +683,14 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                   Expanded(
                                     child: Text(
                                       report.claimStatus == ClaimStatus.approved
-                                          ? 'Claim approved · Ready for desk handover'
+                                          ? 'Claim approved · Ready for safe handover'
                                           : 'Verification submitted · Pending confirmation',
                                       style: ReFindTypography.body(
                                         context,
                                         size: 13,
                                         weight: FontWeight.w700,
-                                        color: report.claimStatus ==
+                                        color:
+                                            report.claimStatus ==
                                                 ClaimStatus.approved
                                             ? p.found
                                             : p.brand,
@@ -749,8 +784,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                         height: 38,
                                         child: FilledButton(
                                           onPressed: () {
-                                            widget.store
-                                                .approveClaim(report.id);
+                                            widget.store.approveClaim(
+                                              report.id,
+                                            );
                                             _showToast(
                                               'Claim approved with pickup code.',
                                             );
@@ -896,7 +932,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Meet at a staffed campus info desk.',
+                          'Meet at ${suggestedHandoverLocation(report)}.',
                           style: ReFindTypography.body(
                             context,
                             size: 12.5,
@@ -909,7 +945,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                           Padding(
                             padding: const EdgeInsets.only(bottom: 12),
                             child: Text(
-                              'No messages yet. Pick a campus desk below and say hi.',
+                              'No messages yet. Suggest a safe public meetup place and say hi.',
                               style: ReFindTypography.body(
                                 context,
                                 size: 13,
@@ -926,8 +962,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                   ? Alignment.centerRight
                                   : Alignment.centerLeft,
                               child: Container(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 320),
+                                constraints: const BoxConstraints(
+                                  maxWidth: 320,
+                                ),
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 14,
@@ -948,8 +985,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                           size: 10,
                                           weight: FontWeight.w700,
                                           color: isMe
-                                              ? Colors.white
-                                                  .withValues(alpha: 0.8)
+                                              ? Colors.white.withValues(
+                                                  alpha: 0.8,
+                                                )
                                               : p.brand,
                                         ),
                                       ),
@@ -972,8 +1010,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                           size: 11.5,
                                           weight: FontWeight.w600,
                                           color: isMe
-                                              ? Colors.white
-                                                  .withValues(alpha: 0.85)
+                                              ? Colors.white.withValues(
+                                                  alpha: 0.85,
+                                                )
                                               : p.found,
                                         ),
                                       ),
@@ -985,8 +1024,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                         context,
                                         size: 10.5,
                                         color: isMe
-                                            ? Colors.white
-                                                .withValues(alpha: 0.72)
+                                            ? Colors.white.withValues(
+                                                alpha: 0.72,
+                                              )
                                             : p.muted,
                                       ),
                                     ),
@@ -997,43 +1037,52 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                           }),
 
                         if (!isReunited) ...[
-                          const SizedBox(height: 8),
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: safeDesks.map((desk) {
-                                final active = _selectedDesk == desk;
-                                return Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: InkWell(
-                                    onTap: () => setState(() =>
-                                        _selectedDesk = active ? null : desk),
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 11,
-                                        vertical: 7,
+                          if (safeDesks.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: safeDesks.map((desk) {
+                                  final active = _selectedDesk == desk;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: InkWell(
+                                      onTap: () => setState(
+                                        () => _selectedDesk = active
+                                            ? null
+                                            : desk,
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: active ? p.brand : p.subtle,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Text(
-                                        desk,
-                                        style: ReFindTypography.body(
-                                          context,
-                                          size: 12,
-                                          weight: FontWeight.w500,
-                                          color: active ? Colors.white : p.ink,
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 7,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: active ? p.brand : p.subtle,
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          desk,
+                                          style: ReFindTypography.body(
+                                            context,
+                                            size: 12,
+                                            weight: FontWeight.w500,
+                                            color: active
+                                                ? Colors.white
+                                                : p.ink,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              }).toList(),
+                                  );
+                                }).toList(),
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 10),
+                            const SizedBox(height: 10),
+                          ],
                           Row(
                             children: [
                               Expanded(
@@ -1078,8 +1127,10 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                       borderRadius: BorderRadius.circular(13),
                                     ),
                                   ),
-                                  child:
-                                      const Icon(Icons.send_rounded, size: 19),
+                                  child: const Icon(
+                                    Icons.send_rounded,
+                                    size: 19,
+                                  ),
                                 ),
                               ),
                             ],

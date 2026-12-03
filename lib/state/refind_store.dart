@@ -37,11 +37,13 @@ class ReFindStore extends ChangeNotifier {
   String? _matchTargetReportId;
   String? _matchFocusedCandidateId;
   String? _mapFocusZoneId;
+  double? _mapFocusLat;
+  double? _mapFocusLng;
   bool _darkMode = false;
   UserProfile _user = _defaultUser;
 
   ReFindStore({LocalStorageService? storage})
-      : _storage = storage ?? LocalStorageService.platform() {
+    : _storage = storage ?? LocalStorageService.platform() {
     _hydrate();
   }
 
@@ -64,16 +66,23 @@ class ReFindStore extends ChangeNotifier {
   String? get matchTargetReportId => _matchTargetReportId;
   String? get matchFocusedCandidateId => _matchFocusedCandidateId;
   String? get mapFocusZoneId => _mapFocusZoneId;
+  ({double lat, double lng})? get mapFocusPoint {
+    final lat = _mapFocusLat;
+    final lng = _mapFocusLng;
+    return lat == null || lng == null ? null : (lat: lat, lng: lng);
+  }
+
   bool get darkMode => _darkMode;
   UserProfile get user => _user;
 
-  /// Unique local calendar days that have visited stops (newest first),
-  /// always including Today so users can log stops for today immediately.
+  /// Unique local calendar days with GPS-tracked stops (newest first),
+  /// always including Today so tracking can start immediately.
   List<DateTime> get visitedDays {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final byKey = <String, DateTime>{formatDayKey(today): today};
     for (final stop in _visitedStops) {
+      if (stop.source != 'gps') continue;
       final local = stop.visitedAt.toLocal();
       final day = DateTime(local.year, local.month, local.day);
       byKey[formatDayKey(day)] = day;
@@ -85,10 +94,11 @@ class ReFindStore extends ChangeNotifier {
   /// Chronological visited stops for a given calendar day (oldest to newest).
   List<VisitedRouteStop> stopsForDay(DateTime day) {
     final key = formatDayKey(day);
-    final matching = _visitedStops
-        .where((s) => formatDayKey(s.visitedAt) == key)
-        .toList()
-      ..sort((a, b) => a.visitedAt.compareTo(b.visitedAt));
+    final matching =
+        _visitedStops
+            .where((s) => s.source == 'gps' && formatDayKey(s.visitedAt) == key)
+            .toList()
+          ..sort((a, b) => a.visitedAt.compareTo(b.visitedAt));
     return matching;
   }
 
@@ -118,8 +128,10 @@ class ReFindStore extends ChangeNotifier {
       final prox = computeRouteProximity(r.lat, r.lng, stops);
       if (prox == null || prox.distanceMeters > maxMeters) continue;
 
-      final distScore = (1.0 - (prox.distanceMeters / (maxMeters + 50)))
-          .clamp(0.0, 1.0);
+      final distScore = (1.0 - (prox.distanceMeters / (maxMeters + 50))).clamp(
+        0.0,
+        1.0,
+      );
       var timeBonus = 0.0;
       if (prox.nearestStopTime != null) {
         final deltaHours =
@@ -130,8 +142,9 @@ class ReFindStore extends ChangeNotifier {
           timeBonus = 0.10;
         }
       }
-      final confidence =
-          ((0.68 * distScore + 0.14 + timeBonus) * 100).round().clamp(45, 98);
+      final confidence = ((0.68 * distScore + 0.14 + timeBonus) * 100)
+          .round()
+          .clamp(45, 98);
       suggestions.add(
         RouteFoundSuggestion(
           report: r,
@@ -187,6 +200,11 @@ class ReFindStore extends ChangeNotifier {
     return null;
   }
 
+  bool _isLegacyDemoRoute(String id) =>
+      id.startsWith('stop-today-') ||
+      id.startsWith('stop-yest-') ||
+      id.startsWith('stop-2d-');
+
   void _hydrate() {
     final raw = _storage.read(_storageKey);
     if (raw != null && raw.isNotEmpty) {
@@ -195,14 +213,33 @@ class ReFindStore extends ChangeNotifier {
         if (decoded is Map<String, dynamic> &&
             decoded['version'] == _schemaVersion) {
           final rawReports = decoded['reports'];
+          var relocatedDemoReports = false;
           if (rawReports is List) {
             final parsed = rawReports
                 .whereType<Map<String, dynamic>>()
                 .map(ItemReport.fromJson)
                 .toList();
+            final seededReportsById = {
+              for (final report in buildInitialReports()) report.id: report,
+            };
+            final migratedReports = parsed.map((report) {
+              final seed = seededReportsById[report.id];
+              if (seed == null ||
+                  report.lat < 30.29 ||
+                  report.lat > 30.32 ||
+                  report.lng < 120.07 ||
+                  report.lng > 120.10) {
+                return report;
+              }
+              if (report.lat != seed.lat || report.lng != seed.lng) {
+                relocatedDemoReports = true;
+                return report.copyWith(lat: seed.lat, lng: seed.lng);
+              }
+              return report;
+            }).toList();
             _reports
               ..clear()
-              ..addAll(parsed);
+              ..addAll(migratedReports);
           }
           final rawAlerts = decoded['autoMatchAlerts'];
           if (rawAlerts is List) {
@@ -232,14 +269,19 @@ class ReFindStore extends ChangeNotifier {
               ..addAll(parsedAccounts);
           }
           final rawStops = decoded['visitedStops'];
+          var removedDemoRoute = false;
           if (rawStops is List) {
             final parsedStops = rawStops
                 .whereType<Map<String, dynamic>>()
                 .map(VisitedRouteStop.fromJson)
                 .toList();
+            final actualStops = parsedStops
+                .where((stop) => !_isLegacyDemoRoute(stop.id))
+                .toList();
+            removedDemoRoute = actualStops.length != parsedStops.length;
             _visitedStops
               ..clear()
-              ..addAll(parsedStops);
+              ..addAll(actualStops);
           } else {
             _visitedStops
               ..clear()
@@ -252,6 +294,7 @@ class ReFindStore extends ChangeNotifier {
           if (rawUser is Map<String, dynamic>) {
             _user = UserProfile.fromJson(rawUser);
           }
+          if (removedDemoRoute || relocatedDemoReports) _persist();
           return;
         }
       } catch (_) {
@@ -350,8 +393,9 @@ class ReFindStore extends ChangeNotifier {
         user: null,
       );
     }
-    final alreadyExists =
-        _accounts.any((a) => a.email.toLowerCase() == cleanEmail);
+    final alreadyExists = _accounts.any(
+      (a) => a.email.toLowerCase() == cleanEmail,
+    );
     if (alreadyExists) {
       return (
         ok: false,
@@ -406,11 +450,7 @@ class ReFindStore extends ChangeNotifier {
           saltBase64: match.saltBase64,
           expectedHashBase64: match.passwordHashBase64,
         )) {
-      return (
-        ok: false,
-        error: 'Incorrect email or password.',
-        user: null,
-      );
+      return (ok: false, error: 'Incorrect email or password.', user: null);
     }
 
     _user = match.toUserProfile(matchAlerts: true);
@@ -447,6 +487,8 @@ class ReFindStore extends ChangeNotifier {
     _matchTargetReportId = null;
     _matchFocusedCandidateId = null;
     _mapFocusZoneId = null;
+    _mapFocusLat = null;
+    _mapFocusLng = null;
     _user = _defaultUser;
     _persist();
     notifyListeners();
@@ -460,8 +502,9 @@ class ReFindStore extends ChangeNotifier {
     DateTime? visitedAt,
     String source = 'map',
   }) {
-    final cleanLabel =
-        label.trim().isEmpty ? '${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}' : label.trim();
+    final cleanLabel = label.trim().isEmpty
+        ? '${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}'
+        : label.trim();
     final stop = VisitedRouteStop(
       id: 'stop-${DateTime.now().microsecondsSinceEpoch}',
       label: cleanLabel,
@@ -522,12 +565,24 @@ class ReFindStore extends ChangeNotifier {
 
   void jumpToMapZone(String zoneId) {
     _mapFocusZoneId = zoneId;
+    _mapFocusLat = null;
+    _mapFocusLng = null;
+    _activeTab = NavTab.map;
+    notifyListeners();
+  }
+
+  void jumpToMapLocation(double lat, double lng) {
+    _mapFocusZoneId = null;
+    _mapFocusLat = lat;
+    _mapFocusLng = lng;
     _activeTab = NavTab.map;
     notifyListeners();
   }
 
   void clearMapFocusZone() {
     _mapFocusZoneId = null;
+    _mapFocusLat = null;
+    _mapFocusLng = null;
   }
 
   void jumpToMatch(ItemReport report) {
@@ -555,7 +610,8 @@ class ReFindStore extends ChangeNotifier {
   }
 
   void clearMatchTarget() {
-    if (_matchTargetReportId == null && _matchFocusedCandidateId == null) return;
+    if (_matchTargetReportId == null && _matchFocusedCandidateId == null)
+      return;
     _matchTargetReportId = null;
     _matchFocusedCandidateId = null;
     notifyListeners();
@@ -639,11 +695,15 @@ class ReFindStore extends ChangeNotifier {
       brand: brand.trim().isEmpty ? 'Unbranded' : brand.trim(),
       description: description.trim(),
       photos: List<ItemPhoto>.from(photos),
-      visualTags:
-          MatchEngine.inferVisualTags(category, color.name, '$title $description'),
+      visualTags: MatchEngine.inferVisualTags(
+        category,
+        color.name,
+        '$title $description',
+      ),
       buildingId: zone.id,
-      locationNote:
-          locationNote.trim().isEmpty ? zone.name : locationNote.trim(),
+      locationNote: locationNote.trim().isEmpty
+          ? '${resolvedLat.toStringAsFixed(5)}, ${resolvedLng.toStringAsFixed(5)}'
+          : locationNote.trim(),
       x: (zone.x + jitterX).clamp(35, 565),
       y: (zone.y + jitterY).clamp(35, 385),
       lat: resolvedLat,
@@ -678,11 +738,10 @@ class ReFindStore extends ChangeNotifier {
   }) {
     if (report.status != ReportStatus.open || report.flagged) return const [];
 
-    final pairs = <({
-      ItemReport lost,
-      ItemReport found,
-      MatchScoreBreakdown breakdown,
-    })>[];
+    final pairs =
+        <
+          ({ItemReport lost, ItemReport found, MatchScoreBreakdown breakdown})
+        >[];
 
     if (report.type == ReportType.lost) {
       final dayStops = stopsForDay(report.occurredAt);
@@ -694,7 +753,11 @@ class ReFindStore extends ChangeNotifier {
         candidateSignatures: candidateSignatures,
       );
       for (final cand in ranked) {
-        pairs.add((lost: report, found: cand.report, breakdown: cand.breakdown));
+        pairs.add((
+          lost: report,
+          found: cand.report,
+          breakdown: cand.breakdown,
+        ));
       }
     } else {
       // A newly added Found item: evaluate against every open Lost report
@@ -720,9 +783,11 @@ class ReFindStore extends ChangeNotifier {
           candidateSignatures: foundSigs,
         );
         if (ranked.isNotEmpty) {
-          pairs.add(
-            (lost: lost, found: report, breakdown: ranked.first.breakdown),
-          );
+          pairs.add((
+            lost: lost,
+            found: report,
+            breakdown: ranked.first.breakdown,
+          ));
         }
       }
     }
@@ -790,7 +855,9 @@ class ReFindStore extends ChangeNotifier {
   /// image pixels.
   Future<void> _refineAutoMatchWithPixels(ItemReport report) async {
     if (report.photos.isEmpty) return;
-    final qSig = await VisualFeatureEngine.extractFromPhoto(report.photos.first);
+    final qSig = await VisualFeatureEngine.extractFromPhoto(
+      report.photos.first,
+    );
     if (qSig == null) return;
 
     final opposite = _reports.where(
@@ -850,11 +917,15 @@ class ReFindStore extends ChangeNotifier {
       brand: brand.trim().isEmpty ? 'Unbranded' : brand.trim(),
       description: description.trim(),
       photos: List<ItemPhoto>.from(photos),
-      visualTags:
-          MatchEngine.inferVisualTags(category, color.name, '$title $description'),
+      visualTags: MatchEngine.inferVisualTags(
+        category,
+        color.name,
+        '$title $description',
+      ),
       buildingId: zone.id,
-      locationNote:
-          locationNote.trim().isEmpty ? zone.name : locationNote.trim(),
+      locationNote: locationNote.trim().isEmpty
+          ? '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}'
+          : locationNote.trim(),
       x: zone.x,
       y: zone.y,
       lat: lat,
@@ -870,6 +941,14 @@ class ReFindStore extends ChangeNotifier {
     _persist();
     notifyListeners();
     return updated;
+  }
+
+  void persistReportPhotoPaths(String reportId, List<ItemPhoto> photos) {
+    final idx = _reports.indexWhere((report) => report.id == reportId);
+    if (idx == -1) return;
+    _reports[idx] = _reports[idx].copyWith(photos: photos);
+    _persist();
+    notifyListeners();
   }
 
   bool deleteReport(String reportId) {
@@ -915,14 +994,15 @@ class ReFindStore extends ChangeNotifier {
       text: text.trim(),
       timestamp: DateTime.now(),
       isVerificationAnswer: isVerificationAnswer,
-      suggestedMeetup:
-          suggestedMeetup?.trim().isEmpty == true ? null : suggestedMeetup,
+      suggestedMeetup: suggestedMeetup?.trim().isEmpty == true
+          ? null
+          : suggestedMeetup,
     );
 
     final nextClaimStatus = isVerificationAnswer
         ? (existing.claimStatus == ClaimStatus.approved
-            ? ClaimStatus.approved
-            : ClaimStatus.pending)
+              ? ClaimStatus.approved
+              : ClaimStatus.pending)
         : existing.claimStatus;
     final nextCode = isVerificationAnswer && existing.handoverCode == null
         ? _generateHandoverCode(existing.caseCode)
@@ -930,8 +1010,9 @@ class ReFindStore extends ChangeNotifier {
 
     _reports[idx] = existing.copyWith(
       messages: [...existing.messages, msg],
-      verifiedByCurrentUser:
-          isVerificationAnswer ? true : existing.verifiedByCurrentUser,
+      verifiedByCurrentUser: isVerificationAnswer
+          ? true
+          : existing.verifiedByCurrentUser,
       claimStatus: nextClaimStatus,
       handoverCode: nextCode,
     );
@@ -944,17 +1025,18 @@ class ReFindStore extends ChangeNotifier {
     if (idx == -1) return;
 
     final existing = _reports[idx];
-    final code = existing.handoverCode ?? _generateHandoverCode(existing.caseCode);
-    final zone = getCampusZone(existing.buildingId);
-    final desk = zone.safeHandoverDesk ?? zone.name;
+    final code =
+        existing.handoverCode ?? _generateHandoverCode(existing.caseCode);
+    final handoverLocation = suggestedHandoverLocation(existing);
 
     final confirmMsg = HandoverMessage(
       id: 'msg-${DateTime.now().microsecondsSinceEpoch}',
       senderName: _user.name,
       senderId: _user.studentId,
-      text: 'Ownership confirmed. Show handover code $code at $desk.',
+      text:
+          'Ownership confirmed. Show handover code $code at $handoverLocation.',
       timestamp: DateTime.now(),
-      suggestedMeetup: desk,
+      suggestedMeetup: handoverLocation,
     );
 
     _reports[idx] = existing.copyWith(
@@ -976,7 +1058,8 @@ class ReFindStore extends ChangeNotifier {
       id: 'msg-${DateTime.now().microsecondsSinceEpoch}',
       senderName: _user.name,
       senderId: _user.studentId,
-      text: 'The verification detail did not match. Please double-check and provide another distinguishing mark.',
+      text:
+          'The verification detail did not match. Please double-check and provide another distinguishing mark.',
       timestamp: DateTime.now(),
     );
 
@@ -1029,7 +1112,9 @@ class ReFindStore extends ChangeNotifier {
     final existing = _reports[idx];
     _reports[idx] = existing.copyWith(
       flagged: true,
-      flagReason: reason.trim().isEmpty ? 'Flagged by campus member' : reason.trim(),
+      flagReason: reason.trim().isEmpty
+          ? 'Flagged by community member'
+          : reason.trim(),
     );
     _persist();
     notifyListeners();

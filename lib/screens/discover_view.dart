@@ -169,7 +169,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                     children: [
                       _BuildingOptionRow(
                         name: 'All areas',
-                        subtitle: 'Show listings across city & campus',
+                        subtitle: 'Show listings in every area',
                         selected: _buildingFilter == null,
                         onTap: () => Navigator.of(context).pop('__all__'),
                       ),
@@ -212,16 +212,22 @@ class _DiscoverViewState extends State<DiscoverView> {
         .where((r) => !r.flagged || r.isMine)
         .toList();
     final openLostCount = reports
-        .where((r) => r.type == ReportType.lost && r.status == ReportStatus.open)
+        .where(
+          (r) => r.type == ReportType.lost && r.status == ReportStatus.open,
+        )
         .length;
     final openFoundCount = reports
-        .where((r) => r.type == ReportType.found && r.status == ReportStatus.open)
+        .where(
+          (r) => r.type == ReportType.found && r.status == ReportStatus.open,
+        )
         .length;
-    final reunitedCount =
-        reports.where((r) => r.status == ReportStatus.reunited).length;
+    final reunitedCount = reports
+        .where((r) => r.status == ReportStatus.reunited)
+        .length;
     final filtered = _filtered;
     final topMatch = _findTopMatch();
-    final hasFilters = _searchCtrl.text.trim().isNotEmpty ||
+    final hasFilters =
+        _searchCtrl.text.trim().isNotEmpty ||
         _statusFilter != _StatusFilter.all ||
         _categoryFilter != null ||
         _buildingFilter != null;
@@ -268,8 +274,9 @@ class _DiscoverViewState extends State<DiscoverView> {
                               focusedBorder: InputBorder.none,
                               filled: false,
                               isDense: true,
-                              contentPadding:
-                                  const EdgeInsets.symmetric(vertical: 10),
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 10,
+                              ),
                             ),
                           ),
                         ),
@@ -626,8 +633,10 @@ class _DiscoverViewState extends State<DiscoverView> {
             if (filtered.isEmpty)
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 40,
+                ),
                 decoration: BoxDecoration(
                   color: p.surface,
                   borderRadius: BorderRadius.circular(16),
@@ -941,11 +950,7 @@ class _MobileItemCard extends StatelessWidget {
                     // Location + Subtle Actions
                     Row(
                       children: [
-                        Icon(
-                          Icons.place_outlined,
-                          size: 14.5,
-                          color: p.muted,
-                        ),
+                        Icon(Icons.place_outlined, size: 14.5, color: p.muted),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(

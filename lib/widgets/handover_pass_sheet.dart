@@ -2,12 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../services/supabase_image_search_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import 'item_media.dart';
 
-/// Full-screen / modal Handover Verification Pass that owner and finder show
-/// face-to-face at a staffed Campus Safe Handover Desk.
+/// Handover Verification Pass that the owner and finder can review together.
 Future<void> showHandoverPassSheet(
   BuildContext context, {
   required ReFindStore store,
@@ -29,10 +29,7 @@ class _HandoverPassContent extends StatelessWidget {
   final ReFindStore store;
   final String reportId;
 
-  const _HandoverPassContent({
-    required this.store,
-    required this.reportId,
-  });
+  const _HandoverPassContent({required this.store, required this.reportId});
 
   @override
   Widget build(BuildContext context) {
@@ -43,16 +40,20 @@ class _HandoverPassContent extends StatelessWidget {
         if (report == null) return const SizedBox.shrink();
 
         final p = context.palette;
-        final zone = getCampusZone(report.buildingId);
-        final deskName = zone.safeHandoverDesk ?? '${zone.name} Front Desk';
-        final code = report.handoverCode ?? 'HND-${report.caseCode.split('-').last}-0000';
+        final handoverLocation = suggestedHandoverLocation(report);
+        final code =
+            report.handoverCode ??
+            'HND-${report.caseCode.split('-').last}-0000';
         final isApproved = report.claimStatus == ClaimStatus.approved;
         final isReunited = report.status == ReportStatus.reunited;
-        final statusColor =
-            isReunited ? p.reunited : (isApproved ? p.found : p.amber);
+        final statusColor = isReunited
+            ? p.reunited
+            : (isApproved ? p.found : p.amber);
         final statusLabel = isReunited
             ? 'Returned & Closed'
-            : (isApproved ? 'Approved for Pickup' : 'Pending Owner Confirmation');
+            : (isApproved
+                  ? 'Approved for Pickup'
+                  : 'Pending Owner Confirmation');
 
         return SafeArea(
           child: SingleChildScrollView(
@@ -144,7 +145,7 @@ class _HandoverPassContent extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Show this code in person at $deskName',
+                        'Show this code in person at $handoverLocation',
                         textAlign: TextAlign.center,
                         style: ReFindTypography.body(
                           context,
@@ -216,7 +217,7 @@ class _HandoverPassContent extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '$deskName · ${zone.name}',
+                            formatReportPlaceLabel(report),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
@@ -244,14 +245,16 @@ class _HandoverPassContent extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
-                _CheckLine(text: 'Meet at the staffed campus desk ($deskName).'),
+                _CheckLine(text: 'Meet at $handoverLocation.'),
                 const SizedBox(height: 6),
                 const _CheckLine(
-                  text: 'Match the pickup code and student ID before handing over.',
+                  text:
+                      'Match the pickup code and student ID before handing over.',
                 ),
                 const SizedBox(height: 6),
                 const _CheckLine(
-                  text: 'Tap Confirm Returned below so both sides get a clean receipt.',
+                  text:
+                      'Tap Confirm Returned below so both sides get a clean receipt.',
                 ),
 
                 const SizedBox(height: 18),
@@ -264,7 +267,7 @@ class _HandoverPassContent extends StatelessWidget {
                         child: OutlinedButton(
                           onPressed: () {
                             Navigator.of(context).pop();
-                            store.jumpToMapZone(zone.id);
+                            store.jumpToMapLocation(report.lat, report.lng);
                           },
                           style: OutlinedButton.styleFrom(
                             foregroundColor: p.ink,
@@ -273,7 +276,7 @@ class _HandoverPassContent extends StatelessWidget {
                               borderRadius: BorderRadius.circular(12),
                             ),
                           ),
-                          child: const Text('Desk on AMap'),
+                          child: const Text('Report location on map'),
                         ),
                       ),
                     ),
@@ -283,13 +286,40 @@ class _HandoverPassContent extends StatelessWidget {
                         child: SizedBox(
                           height: 46,
                           child: FilledButton(
-                            onPressed: () {
+                            onPressed: () async {
                               store.resolveReport(
                                 report.id,
                                 resolutionNote:
-                                    'Verified with pickup code $code at $deskName.',
+                                    'Verified with pickup code $code at $handoverLocation.',
                               );
-                              Navigator.of(context).pop();
+                              final updated = store.findById(report.id);
+                              if (updated != null &&
+                                  SupabaseImageSearchService
+                                      .instance
+                                      .isConfigured) {
+                                try {
+                                  final indexed =
+                                      await SupabaseImageSearchService.instance
+                                          .indexReport(updated);
+                                  store.persistReportPhotoPaths(
+                                    indexed.id,
+                                    indexed.photos,
+                                  );
+                                } catch (error) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Returned locally, but cloud indexing failed: $error',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                }
+                              }
+                              if (context.mounted) {
+                                Navigator.of(context).pop();
+                              }
                             },
                             style: FilledButton.styleFrom(
                               backgroundColor: p.reunited,
@@ -326,7 +356,11 @@ class _CheckLine extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.only(top: 2),
-          child: Icon(Icons.check_circle_outline_rounded, size: 16, color: p.found),
+          child: Icon(
+            Icons.check_circle_outline_rounded,
+            size: 16,
+            color: p.found,
+          ),
         ),
         const SizedBox(width: 8),
         Expanded(

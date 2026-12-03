@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
+import '../services/supabase_image_search_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import '../widgets/auth_sheet.dart';
@@ -109,7 +111,10 @@ class _MyCasesViewState extends State<MyCasesView> {
     final nextEmail = _emailCtrl.text.trim();
 
     if (nextName.length < 2) {
-      setState(() => _profileError = 'Please enter your full name (at least 2 characters).');
+      setState(
+        () => _profileError =
+            'Please enter your full name (at least 2 characters).',
+      );
       return;
     }
     if (nextId.length < 3) {
@@ -117,7 +122,9 @@ class _MyCasesViewState extends State<MyCasesView> {
       return;
     }
     if (!_emailRegex.hasMatch(nextEmail)) {
-      setState(() => _profileError = 'Please enter a valid campus email address.');
+      setState(
+        () => _profileError = 'Please enter a valid campus email address.',
+      );
       return;
     }
 
@@ -181,6 +188,22 @@ class _MyCasesViewState extends State<MyCasesView> {
     }
   }
 
+  Future<void> _syncCloudReport(String reportId) async {
+    if (!SupabaseImageSearchService.instance.isConfigured) return;
+    final report = widget.store.findById(reportId);
+    if (report == null) return;
+    try {
+      final indexed = await SupabaseImageSearchService.instance.indexReport(
+        report,
+      );
+      widget.store.persistReportPhotoPaths(indexed.id, indexed.photos);
+    } catch (error) {
+      if (mounted) {
+        _showToast('Saved locally, but cloud indexing failed: $error');
+      }
+    }
+  }
+
   Future<void> _confirmDeleteReport(ItemReport report) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -206,8 +229,19 @@ class _MyCasesViewState extends State<MyCasesView> {
       ),
     );
     if (confirmed == true) {
+      String? cloudError;
+      try {
+        await SupabaseImageSearchService.instance.deleteReport(report.id);
+      } catch (error) {
+        cloudError = error.toString();
+      }
+      if (!mounted) return;
       widget.store.deleteReport(report.id);
-      _showToast('${report.caseCode} deleted.');
+      _showToast(
+        cloudError == null
+            ? '${report.caseCode} deleted.'
+            : '${report.caseCode} deleted locally, but cloud deletion failed: $cloudError',
+      );
     }
   }
 
@@ -217,7 +251,7 @@ class _MyCasesViewState extends State<MyCasesView> {
       builder: (ctx) => AlertDialog(
         title: const Text('Reset sample data?'),
         content: const Text(
-          'This restores the default campus listings and clears locally saved changes on this device.',
+          'This restores the default demo listings and clears locally saved changes on this device.',
         ),
         actions: [
           TextButton(
@@ -241,7 +275,7 @@ class _MyCasesViewState extends State<MyCasesView> {
       _nameCtrl.text = u.name;
       _idCtrl.text = u.studentId;
       _emailCtrl.text = u.email;
-      _showToast('Campus dataset restored.');
+      _showToast('Demo listings restored.');
     }
   }
 
@@ -375,8 +409,9 @@ class _MyCasesViewState extends State<MyCasesView> {
                             style: FilledButton.styleFrom(
                               backgroundColor: p.primaryButtonBg,
                               foregroundColor: p.primaryButtonFg,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(11),
                               ),
@@ -400,8 +435,9 @@ class _MyCasesViewState extends State<MyCasesView> {
                             style: OutlinedButton.styleFrom(
                               foregroundColor: p.ink,
                               side: BorderSide(color: p.borderStrong),
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(11),
                               ),
@@ -445,14 +481,17 @@ class _MyCasesViewState extends State<MyCasesView> {
                     const SizedBox(height: 10),
                     TextField(
                       controller: _idCtrl,
-                      decoration: const InputDecoration(labelText: 'Student ID'),
+                      decoration: const InputDecoration(
+                        labelText: 'Student ID',
+                      ),
                     ),
                     const SizedBox(height: 10),
                     TextField(
                       controller: _emailCtrl,
                       keyboardType: TextInputType.emailAddress,
-                      decoration:
-                          const InputDecoration(labelText: 'Campus email'),
+                      decoration: const InputDecoration(
+                        labelText: 'Campus email',
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -596,10 +635,8 @@ class _MyCasesViewState extends State<MyCasesView> {
                       return const SizedBox.shrink();
                     }
                     return InkWell(
-                      onTap: () => widget.store.jumpToMatchPair(
-                        lost.id,
-                        found.id,
-                      ),
+                      onTap: () =>
+                          widget.store.jumpToMatchPair(lost.id, found.id),
                       child: Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -690,7 +727,6 @@ class _MyCasesViewState extends State<MyCasesView> {
                 child: Column(
                   children: List.generate(savedReports.length, (i) {
                     final item = savedReports[i];
-                    final zone = getCampusZone(item.buildingId);
                     return InkWell(
                       onTap: () => widget.onOpenDetail(item),
                       child: Container(
@@ -732,7 +768,7 @@ class _MyCasesViewState extends State<MyCasesView> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    '${item.type == ReportType.lost ? 'Lost' : 'Found'} · ${zone.shortName} · ${item.caseCode}',
+                                    '${item.type == ReportType.lost ? 'Lost' : 'Found'} · ${formatReportPlaceLabel(item, short: true)} · ${item.caseCode}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: ReFindTypography.body(
@@ -803,9 +839,13 @@ class _MyCasesViewState extends State<MyCasesView> {
                     topScore: _topMatchScoreFor(r),
                     onInspect: () => widget.onOpenDetail(r),
                     onMatch: () => widget.store.jumpToMatch(r),
-                    onResolve: () => widget.store.resolveReport(r.id),
+                    onResolve: () {
+                      widget.store.resolveReport(r.id);
+                      unawaited(_syncCloudReport(r.id));
+                    },
                     onReopen: () {
                       widget.store.reopenReport(r.id);
+                      unawaited(_syncCloudReport(r.id));
                       _showToast('${r.caseCode} reopened.');
                     },
                     onEdit: () => _editReport(r),
@@ -851,8 +891,9 @@ class _MyCasesViewState extends State<MyCasesView> {
                 child: Column(
                   children: List.generate(threads.length, (i) {
                     final r = threads[i];
-                    final lastMsg =
-                        r.messages.isNotEmpty ? r.messages.last : null;
+                    final lastMsg = r.messages.isNotEmpty
+                        ? r.messages.last
+                        : null;
                     return InkWell(
                       onTap: () => widget.onOpenDetail(r),
                       child: Container(
@@ -940,10 +981,7 @@ class _MyCasesViewState extends State<MyCasesView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'My Cases',
-              style: ReFindTypography.pageTitle(context),
-            ),
+            Text('My Cases', style: ReFindTypography.pageTitle(context)),
             const SizedBox(height: 6),
             Text(
               'Track your reports, handovers, and account settings.',
@@ -1049,10 +1087,8 @@ class _CaseStatusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final zone = getCampusZone(report.buildingId);
     final isReunited = report.status == ReportStatus.reunited;
-    final step =
-        isReunited ? 3 : (topScore != null && topScore! >= 75 ? 2 : 1);
+    final step = isReunited ? 3 : (topScore != null && topScore! >= 75 ? 2 : 1);
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1100,8 +1136,8 @@ class _CaseStatusCard extends StatelessWidget {
                                 color: isReunited
                                     ? p.reunited
                                     : (report.type == ReportType.lost
-                                        ? p.lost
-                                        : p.found),
+                                          ? p.lost
+                                          : p.found),
                               ),
                             ),
                             const SizedBox(height: 2),
@@ -1115,7 +1151,7 @@ class _CaseStatusCard extends StatelessWidget {
                               ),
                             ),
                             Text(
-                              zone.name,
+                              formatReportPlaceLabel(report),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: ReFindTypography.body(

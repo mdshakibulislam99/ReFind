@@ -22,9 +22,23 @@ Future<void> main() async {
   }
 
   final apiKey = readEnv('ZHIPU_API_KEY');
-  final defaultModel = readEnv('ZHIPU_VISION_MODEL', 'glm-4v-flash');
+  final configuredModel = readEnv('ZHIPU_VISION_MODEL', 'glm-4v-flash');
   final port = int.tryParse(readEnv('PORT', '8787')) ?? 8787;
-  final allowedOrigin = readEnv('ALLOWED_ORIGIN', '*');
+  final bindHost = readEnv('HOST', '127.0.0.1');
+  final allowedOrigins =
+      readEnv('ALLOWED_ORIGIN', 'http://localhost,http://127.0.0.1')
+          .split(',')
+          .map((origin) => origin.trim())
+          .where((origin) => origin.isNotEmpty)
+          .toList();
+  const allowedModels = {
+    'glm-4v-flash',
+    'glm-4.1v-thinking-flash',
+    'glm-4v-plus',
+  };
+  final defaultModel = allowedModels.contains(configuredModel)
+      ? configuredModel
+      : 'glm-4v-flash';
 
   if (apiKey.isEmpty) {
     stderr.writeln(
@@ -35,9 +49,9 @@ Future<void> main() async {
     return;
   }
 
-  final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
+  final server = await HttpServer.bind(bindHost, port);
   stdout.writeln(
-    'ReFind Zhipu Vision Proxy listening on http://0.0.0.0:$port '
+    'ReFind Zhipu Vision Proxy listening on $bindHost:$port '
     '(default model: $defaultModel)',
   );
 
@@ -45,7 +59,14 @@ Future<void> main() async {
     ..connectionTimeout = const Duration(seconds: 20);
 
   await for (final req in server) {
-    _applyCors(req.response, allowedOrigin);
+    final origin = req.headers.value('origin');
+    if (origin != null && !_isOriginAllowed(origin, allowedOrigins)) {
+      _sendJson(req.response, HttpStatus.forbidden, {
+        'error': 'Origin is not allowed by the vision proxy.',
+      });
+      continue;
+    }
+    _applyCors(req.response, origin);
 
     if (req.method == 'OPTIONS') {
       req.response.statusCode = HttpStatus.noContent;
@@ -78,11 +99,13 @@ Future<void> main() async {
         continue;
       }
 
-      final base64Image = (body['compositeImageBase64'] ?? '').toString().trim();
-      final queryTitle =
-          (body['queryTitle'] ?? 'Query item').toString().trim();
-      final candidateTitle =
-          (body['candidateTitle'] ?? 'Candidate item').toString().trim();
+      final base64Image = (body['compositeImageBase64'] ?? '')
+          .toString()
+          .trim();
+      final queryTitle = (body['queryTitle'] ?? 'Query item').toString().trim();
+      final candidateTitle = (body['candidateTitle'] ?? 'Candidate item')
+          .toString()
+          .trim();
       final model = (body['model'] ?? defaultModel).toString().trim();
 
       if (base64Image.isEmpty) {
@@ -92,15 +115,10 @@ Future<void> main() async {
         continue;
       }
 
-      const allowedModels = {
-        'glm-4v-flash',
-        'glm-4.1v-thinking-flash',
-        'glm-4v-plus',
-      };
-      final safeModel =
-          allowedModels.contains(model) ? model : defaultModel;
+      final safeModel = allowedModels.contains(model) ? model : defaultModel;
 
-      final prompt = '''
+      final prompt =
+          '''
 You are a lost-and-found visual forensic verifier.
 The single image shows TWO items side-by-side:
 - LEFT: Query item ("$queryTitle")
@@ -135,22 +153,22 @@ Return ONLY valid JSON with these exact keys:
               'content': [
                 {
                   'type': 'image_url',
-                  'image_url': {
-                    'url': 'data:image/png;base64,$base64Image',
-                  },
+                  'image_url': {'url': 'data:image/png;base64,$base64Image'},
                 },
-                {
-                  'type': 'text',
-                  'text': prompt,
-                },
+                {'type': 'text', 'text': prompt},
               ],
             },
           ],
         }),
       );
 
-      final upstreamRes = await upstreamReq.close();
-      final upstreamBody = await utf8.decoder.bind(upstreamRes).join();
+      final upstreamRes = await upstreamReq.close().timeout(
+        const Duration(seconds: 35),
+      );
+      final upstreamBody = await utf8.decoder
+          .bind(upstreamRes)
+          .join()
+          .timeout(const Duration(seconds: 35));
 
       req.response.statusCode = upstreamRes.statusCode;
       req.response.headers.contentType = ContentType.json;
@@ -178,10 +196,32 @@ Future<List<int>> _readBoundedBody(
   return chunks;
 }
 
-void _applyCors(HttpResponse res, String origin) {
+bool _isOriginAllowed(String origin, List<String> allowedOrigins) {
+  for (final allowed in allowedOrigins) {
+    if (allowed == '*') return true;
+    if (allowed == origin) return true;
+
+    final allowedUri = Uri.tryParse(allowed);
+    final originUri = Uri.tryParse(origin);
+    if (allowedUri == null || originUri == null) continue;
+    if (!allowedUri.hasPort &&
+        allowedUri.scheme == originUri.scheme &&
+        allowedUri.host.isNotEmpty &&
+        allowedUri.host == originUri.host &&
+        allowedUri.userInfo.isEmpty &&
+        originUri.userInfo.isEmpty) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void _applyCors(HttpResponse res, String? origin) {
+  if (origin == null || origin.isEmpty) return;
   res.headers.set('Access-Control-Allow-Origin', origin);
   res.headers.set('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
   res.headers.set('Access-Control-Allow-Headers', 'Content-Type');
+  res.headers.set(HttpHeaders.varyHeader, 'Origin');
 }
 
 void _sendJson(HttpResponse res, int statusCode, Map<String, dynamic> data) {
@@ -210,4 +250,3 @@ Map<String, String> _loadDotEnv() {
   }
   return map;
 }
-

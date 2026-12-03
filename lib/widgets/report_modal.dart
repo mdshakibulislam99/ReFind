@@ -6,6 +6,7 @@ import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../services/amap_geo_service.dart';
 import '../services/visual_feature_engine.dart';
+import '../services/supabase_image_search_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import 'amap_canvas.dart';
@@ -59,13 +60,11 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
   NamedColor _color = kItemColors.first;
   bool _userPickedColor = false;
   String _buildingId = 'central-library';
-  LatLng _pickedLatLng = LatLng(
-    getCampusZone('central-library').lat,
-    getCampusZone('central-library').lng,
-  );
+  LatLng _pickedLatLng = const LatLng(0, 0);
+  bool _hasPickedLocation = false;
   final AMapController _pickerMapController = AMapController();
   AMapStyle _pickerMapStyle = AMapStyle.standard;
-  String _pickedPlaceLabel = getCampusZone('central-library').name;
+  String _pickedPlaceLabel = 'Choose a location';
   int _hoursAgo = 2;
   DateTime? _preservedOccurredAt;
 
@@ -89,7 +88,8 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
       _color = findNamedColor(edit.colorName);
       _buildingId = edit.buildingId;
       _pickedLatLng = LatLng(edit.lat, edit.lng);
-      _pickedPlaceLabel = getCampusZone(edit.buildingId).name;
+      _hasPickedLocation = true;
+      _pickedPlaceLabel = formatReportPlaceLabel(edit);
       _preservedOccurredAt = edit.occurredAt;
       final elapsedHours = DateTime.now().difference(edit.occurredAt).inHours;
       if (elapsedHours <= 1) {
@@ -125,21 +125,34 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
 
   void _pickPoint(LatLng pt, {String? knownLabel}) {
     final nearest = nearestCampusZone(pt.latitude, pt.longitude);
-    final dist =
-        geoDistanceMeters(pt.latitude, pt.longitude, nearest.lat, nearest.lng);
+    final dist = geoDistanceMeters(
+      pt.latitude,
+      pt.longitude,
+      nearest.lat,
+      nearest.lng,
+    );
     setState(() {
       _pickedLatLng = pt;
+      _hasPickedLocation = true;
       _buildingId = nearest.id;
-      _pickedPlaceLabel = knownLabel ??
+      _pickedPlaceLabel =
+          knownLabel ??
           (dist <= 260
               ? nearest.name
               : '${pt.latitude.toStringAsFixed(4)}, ${pt.longitude.toStringAsFixed(4)}');
     });
-    if (knownLabel != null && _locationNoteCtrl.text.trim().isEmpty) {
-      _locationNoteCtrl.text = knownLabel;
-    } else if (knownLabel == null && dist > 260) {
+    if (knownLabel == null && dist > 260) {
       unawaited(_resolvePickedAddress(pt));
     }
+  }
+
+  String get _resolvedLocationNote {
+    final place = _pickedPlaceLabel.trim();
+    final detail = _locationNoteCtrl.text.trim();
+    if (detail.isEmpty) return place;
+    if (place.isEmpty || place == 'Choose a location') return detail;
+    if (detail == place || detail.startsWith('$place · ')) return detail;
+    return '$place · $detail';
   }
 
   Future<void> _resolvePickedAddress(LatLng pt) async {
@@ -151,7 +164,10 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
   }
 
   void _handleSearchSelect(GeoPlaceResult place) {
-    _pickPoint(place.point, knownLabel: place.name);
+    final label = place.subtitle.isEmpty
+        ? place.name
+        : '${place.name}, ${place.subtitle}';
+    _pickPoint(place.point, knownLabel: label);
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
@@ -170,7 +186,8 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
       if (!mounted) return;
       if (bytes.length > _maxPhotoBytes) {
         setState(
-          () => _error = 'Photo is too large (max 6 MB). Choose a smaller image.',
+          () =>
+              _error = 'Photo is too large (max 6 MB). Choose a smaller image.',
         );
         return;
       }
@@ -196,7 +213,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
     }
   }
 
-  void _next() {
+  Future<void> _next() async {
     if (_submitting) return;
     setState(() => _error = null);
 
@@ -209,17 +226,21 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         return;
       }
       if (title.length > 120) {
-        setState(
-          () => _error = 'Item title must be 120 characters or fewer.',
-        );
+        setState(() => _error = 'Item title must be 120 characters or fewer.');
         return;
       }
       if (_descCtrl.text.trim().length > 600) {
-        setState(
-          () => _error = 'Description must be 600 characters or fewer.',
-        );
+        setState(() => _error = 'Description must be 600 characters or fewer.');
         return;
       }
+    }
+
+    if (_step == 1 && !_hasPickedLocation) {
+      setState(
+        () => _error =
+            'Choose a location by searching, tapping the map, or using the location button.',
+      );
+      return;
     }
 
     if (_step < 2) {
@@ -239,9 +260,10 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
     setState(() => _submitting = true);
 
     final description = _descCtrl.text.trim().isEmpty
-        ? '${_color.name} ${_category.label.toLowerCase()} near ${getCampusZone(_buildingId).name}.'
+        ? '${_color.name} ${_category.label.toLowerCase()} near $_pickedPlaceLabel.'
         : _descCtrl.text.trim();
-    final occurredAt = _preservedOccurredAt ??
+    final occurredAt =
+        _preservedOccurredAt ??
         DateTime.now().subtract(Duration(hours: _hoursAgo));
 
     ItemReport? result;
@@ -256,7 +278,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         description: description,
         photos: List<ItemPhoto>.from(_photos),
         buildingId: _buildingId,
-        locationNote: _locationNoteCtrl.text,
+        locationNote: _resolvedLocationNote,
         occurredAt: occurredAt,
         verificationQuestion: verifyText,
         lat: _pickedLatLng.latitude,
@@ -272,12 +294,35 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         description: description,
         photos: List<ItemPhoto>.from(_photos),
         buildingId: _buildingId,
-        locationNote: _locationNoteCtrl.text,
+        locationNote: _resolvedLocationNote,
         occurredAt: occurredAt,
         verificationQuestion: verifyText,
         lat: _pickedLatLng.latitude,
         lng: _pickedLatLng.longitude,
       );
+    }
+
+    if (result != null && SupabaseImageSearchService.instance.isConfigured) {
+      try {
+        result = await SupabaseImageSearchService.instance.indexReport(
+          result,
+          onPhotosUploaded: (uploaded) {
+            result = uploaded;
+            widget.store.persistReportPhotoPaths(uploaded.id, uploaded.photos);
+          },
+        );
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(
+                'Saved on this device, but cloud photo indexing failed: $error',
+              ),
+            ),
+          );
+        }
+      }
     }
 
     if (mounted) {
@@ -417,9 +462,9 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                           onPressed: _submitting
                               ? null
                               : () => setState(() {
-                                    _error = null;
-                                    _step -= 1;
-                                  }),
+                                  _error = null;
+                                  _step -= 1;
+                                }),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: p.ink,
                             side: BorderSide(color: p.borderStrong),
@@ -444,17 +489,47 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                               borderRadius: BorderRadius.circular(13),
                             ),
                           ),
-                          child: Text(
-                            _step < 2
-                                ? 'Continue'
-                                : (_isEditing ? 'Save changes' : 'Post report'),
-                            style: ReFindTypography.body(
-                              context,
-                              size: 14.5,
-                              weight: FontWeight.w600,
-                              color: p.primaryButtonFg,
-                            ),
-                          ),
+                          child: _submitting
+                              ? Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: p.primaryButtonFg,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 9),
+                                    Text(
+                                      SupabaseImageSearchService
+                                              .instance
+                                              .isConfigured
+                                          ? 'Saving and indexing photos…'
+                                          : 'Saving report…',
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 13,
+                                        weight: FontWeight.w600,
+                                        color: p.primaryButtonFg,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : Text(
+                                  _step < 2
+                                      ? 'Continue'
+                                      : (_isEditing
+                                            ? 'Save changes'
+                                            : 'Post report'),
+                                  style: ReFindTypography.body(
+                                    context,
+                                    size: 14.5,
+                                    weight: FontWeight.w600,
+                                    color: p.primaryButtonFg,
+                                  ),
+                                ),
                         ),
                       ),
                     ),
@@ -549,11 +624,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(11),
-                      child: SizedBox(
-                        width: 74,
-                        height: 74,
-                        child: preview,
-                      ),
+                      child: SizedBox(width: 74, height: 74, child: preview),
                     ),
                     Positioned(
                       right: 4,
@@ -612,8 +683,10 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
               onTap: () => setState(() => _category = cat),
               borderRadius: BorderRadius.circular(10),
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: active ? p.ink : p.subtle,
                   borderRadius: BorderRadius.circular(10),
@@ -708,7 +781,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Search a place, use GPS, or tap on AMap to pin where it was ${_type == ReportType.lost ? 'last seen' : 'found'}',
+          'Search any place or tap the map to pin where it was ${_type == ReportType.lost ? 'last seen' : 'found'}. Use GPS only when you tap the location button.',
           style: ReFindTypography.body(context, size: 13.5, color: p.muted),
         ),
         const SizedBox(height: 10),
@@ -723,23 +796,27 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
           child: AMapCanvas(
             controller: _pickerMapController,
             initialCenter: _pickedLatLng,
-            initialZoom: 16.0,
+            initialZoom: _hasPickedLocation ? 16.0 : 2.5,
             style: _pickerMapStyle,
             enableSearch: true,
-            searchHint: 'Search any place, street, or landmark…',
+            searchHint: 'Search any city, address, or landmark…',
             onToggleStyle: (next) => setState(() => _pickerMapStyle = next),
             onPlaceSelected: _handleSearchSelect,
             onTap: _pickPoint,
-            pins: [
-              AMapPin(
-                id: 'picked-point',
-                point: _pickedLatLng,
-                color: _type == ReportType.lost ? p.lost : p.found,
-                label: _pickedPlaceLabel,
-                glyph: _type == ReportType.lost ? '!' : '✓',
-                selected: true,
-              ),
-            ],
+            onCurrentLocation: (point) =>
+                _pickPoint(point, knownLabel: 'My location'),
+            pins: _hasPickedLocation
+                ? [
+                    AMapPin(
+                      id: 'picked-point',
+                      point: _pickedLatLng,
+                      color: _type == ReportType.lost ? p.lost : p.found,
+                      label: _pickedPlaceLabel,
+                      glyph: _type == ReportType.lost ? '!' : '✓',
+                      selected: true,
+                    ),
+                  ]
+                : const [],
           ),
         ),
         const SizedBox(height: 10),
@@ -757,8 +834,8 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
           controller: _locationNoteCtrl,
           maxLength: 140,
           decoration: const InputDecoration(
-            labelText: 'Floor, room, or bench',
-            hintText: 'e.g. 2nd floor east tables',
+            labelText: 'Location details',
+            hintText: 'Building, floor, room, landmark, etc.',
             counterText: '',
           ),
         ),
@@ -775,44 +852,48 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: [
-            (1, 'Within 1h'),
-            (2, '2h ago'),
-            (6, 'Earlier today'),
-            (24, 'Yesterday'),
-          ].map((e) {
-            final active = _hoursAgo == e.$1;
-            return InkWell(
-              onTap: () => setState(() {
-                _hoursAgo = e.$1;
-                _preservedOccurredAt = null;
-              }),
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: active ? p.ink : p.subtle,
+          children:
+              [
+                (1, 'Within 1h'),
+                (2, '2h ago'),
+                (6, 'Earlier today'),
+                (24, 'Yesterday'),
+              ].map((e) {
+                final active = _hoursAgo == e.$1;
+                return InkWell(
+                  onTap: () => setState(() {
+                    _hoursAgo = e.$1;
+                    _preservedOccurredAt = null;
+                  }),
                   borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  e.$2,
-                  style: ReFindTypography.body(
-                    context,
-                    size: 12.5,
-                    weight: FontWeight.w600,
-                    color: active ? p.canvas : p.ink,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: active ? p.ink : p.subtle,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      e.$2,
+                      style: ReFindTypography.body(
+                        context,
+                        size: 12.5,
+                        weight: FontWeight.w600,
+                        color: active ? p.canvas : p.ink,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            );
-          }).toList(),
+                );
+              }).toList(),
         ),
         if (_type == ReportType.lost) ...[
           const SizedBox(height: 14),
           Builder(
             builder: (context) {
-              final targetDate = _preservedOccurredAt ??
+              final targetDate =
+                  _preservedOccurredAt ??
                   DateTime.now().subtract(Duration(hours: _hoursAgo));
               final dayStops = widget.store.stopsForDay(targetDate);
               final dayName = formatDayLabel(targetDate);
@@ -885,16 +966,15 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
               onTap: () => setState(() => _verifyCtrl.text = q),
               borderRadius: BorderRadius.circular(10),
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 7,
+                ),
                 decoration: BoxDecoration(
                   color: p.subtle,
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Text(
-                  q,
-                  style: ReFindTypography.body(context, size: 12),
-                ),
+                child: Text(q, style: ReFindTypography.body(context, size: 12)),
               ),
             );
           }).toList(),
@@ -914,7 +994,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Your email and ID stay private. Handovers are guided to staffed public desks like ${getCampusZone(_buildingId).safeHandoverDesk ?? 'nearby info desks'}.',
+                  'For safety, arrange handover in a public, staffed place agreed by both people. Your contact details stay private.',
                   style: ReFindTypography.body(
                     context,
                     size: 12.5,
