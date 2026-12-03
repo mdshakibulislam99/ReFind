@@ -551,20 +551,22 @@ class _AMapCanvasState extends State<AMapCanvas> {
         );
       }),
       ...widget.pins.map((pin) {
-        final size = pin.selected ? 40.0 : 32.0;
+        final circleSize = pin.selected ? 40.0 : 32.0;
         return Marker(
           point: pin.point,
-          width: size,
-          height: size,
+          width: 40.0,
+          height: 40.0,
           child: Semantics(
             label: pin.label,
             button: true,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: () => widget.onPinTap?.call(pin.id),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => widget.onPinTap?.call(pin.id),
+              child: Center(
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 160),
+                  width: circleSize,
+                  height: circleSize,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: pin.color,
@@ -655,6 +657,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
             subdomains: const ['1', '2', '3', '4'],
             tileProvider: _tileProvider,
             userAgentPackageName: 'com.refind.app',
+            maxNativeZoom: 18,
             evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
           )
         else ...[
@@ -664,6 +667,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
             subdomains: const ['1', '2', '3', '4'],
             tileProvider: _tileProvider,
             userAgentPackageName: 'com.refind.app',
+            maxNativeZoom: 18,
             evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
           ),
           TileLayer(
@@ -672,6 +676,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
             subdomains: const ['1', '2', '3', '4'],
             tileProvider: _tileProvider,
             userAgentPackageName: 'com.refind.app',
+            maxNativeZoom: 18,
             evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
           ),
         ],
@@ -781,36 +786,33 @@ class _MapControlButton extends StatelessWidget {
     return Semantics(
       label: tooltip,
       button: true,
-      child: Tooltip(
-        message: tooltip,
-        child: Material(
-          color: p.surface.withValues(alpha: 0.96),
-          elevation: 2,
-          shadowColor: Colors.black.withValues(alpha: 0.14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(11),
-            side: BorderSide(color: highlight ? p.brand : p.border),
-          ),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(11),
-            child: SizedBox(
-              width: 38,
-              height: 38,
-              child: loading
-                  ? const Center(
-                      child: SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  : Icon(
-                      icon,
-                      size: 19,
-                      color: highlight ? p.brand : p.ink,
+      child: Material(
+        color: p.surface.withValues(alpha: 0.96),
+        elevation: 2,
+        shadowColor: Colors.black.withValues(alpha: 0.14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+          side: BorderSide(color: highlight ? p.brand : p.border),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(11),
+          child: SizedBox(
+            width: 38,
+            height: 38,
+            child: loading
+                ? const Center(
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
                     ),
-            ),
+                  )
+                : Icon(
+                    icon,
+                    size: 19,
+                    color: highlight ? p.brand : p.ink,
+                  ),
           ),
         ),
       ),

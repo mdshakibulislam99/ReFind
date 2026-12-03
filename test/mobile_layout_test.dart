@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:refind/main.dart';
@@ -52,11 +53,59 @@ void main() {
 
     await tester.tap(find.text('Match').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Matte navy insulated water bottle').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Verify ownership & claim'), findsOneWidget);
 
     await tester.tap(find.text('Map').last);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Cases').last);
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('Desktop mouse hover, map zoom, pan, and pin taps do not trigger MouseTracker or map assertions',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const ReFindApp());
+    await tester.pumpAndSettle();
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: const Offset(200, 200));
+    await tester.pumpAndSettle();
+
+    // Switch to Map & Routes and hover/pan/zoom on AMapCanvas
+    await tester.tap(find.text('Map & Routes').first);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await gesture.moveTo(const Offset(420, 320));
+    await tester.pump();
+    await gesture.moveTo(const Offset(500, 360));
+    await tester.pumpAndSettle();
+
+    // Tap Zoom in & Zoom out controls
+    await tester.tap(find.byIcon(Icons.add_rounded).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.remove_rounded).last);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Switch to Visual Match and hover across cards
+    await tester.tap(find.text('Visual Match').first);
+    await tester.pumpAndSettle();
+    await gesture.moveTo(const Offset(360, 420));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Matte navy insulated water bottle').first);
+    await tester.pumpAndSettle();
+    await gesture.moveTo(const Offset(540, 460));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await gesture.removePointer();
   });
 }

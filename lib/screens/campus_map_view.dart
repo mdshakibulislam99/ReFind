@@ -1119,16 +1119,17 @@ class _RouteFoundSuggestionsCard extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 5),
-                            Row(
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 4,
                               children: [
                                 InkWell(
                                   onTap: () => onInspect(s.report),
                                   borderRadius: BorderRadius.circular(6),
                                   child: Padding(
-                                    padding: const EdgeInsets.only(
-                                      right: 10,
-                                      top: 2,
-                                      bottom: 2,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 2,
                                     ),
                                     child: Text(
                                       'Inspect',

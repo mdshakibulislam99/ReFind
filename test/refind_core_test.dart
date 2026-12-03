@@ -567,7 +567,7 @@ void main() {
       expect(reloadedStore.alertsForReport(lostWallet.id).first.isRead, isTrue);
     });
 
-    testWidgets('Match page displays all open items list by default with instant photo search and auto-match banner', (tester) async {
+    testWidgets('Match page displays photo search, suggested match pairs, and 1-tap compare list by default', (tester) async {
       tester.view.physicalSize = const Size(400, 840);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -608,14 +608,11 @@ void main() {
       await tester.tap(find.text('Match').last);
       await tester.pumpAndSettle();
 
-      // Default Match view shows instant photo search (no report required),
-      // auto-match alert section, AND the full browsable list of all open items.
-      expect(find.text('Upload any photo to search instantly'), findsOneWidget);
-      expect(find.text('All open items'), findsOneWidget);
-      expect(
-        find.textContaining('Auto-matched for your lost reports'),
-        findsOneWidget,
-      );
+      // Default Match Hub shows photo search studio, suggested auto-match pair,
+      // and 1-tap compare report list.
+      expect(find.text('Search with a photo'), findsOneWidget);
+      expect(find.text('Suggested matches'), findsOneWidget);
+      expect(find.text('Compare a report'), findsOneWidget);
       expect(find.text('Found burgundy leather wallet'), findsWidgets);
     });
   });
@@ -689,7 +686,7 @@ void main() {
 
   group('Visual Match Rendering & Comparison Mode (Desktop & Mobile)', () {
     testWidgets(
-      'Visual Match renders cleanly in browse and comparison modes at desktop 1440x900',
+      'Visual Match renders cleanly in hub and comparison modes at desktop 1440x900',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -705,21 +702,31 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('Upload photo'), findsOneWidget);
-        expect(find.text('All open items'), findsOneWidget);
+        expect(find.text('Compare a report'), findsOneWidget);
 
-        // Enter comparison mode (triggers isComparing == true & compact All button)
-        await tester.tap(find.byTooltip('Find visual matches').first);
+        // Tap first report directly to enter comparison studio
+        await tester.tap(find.text('Matte navy insulated water bottle').first);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('Top matches'), findsOneWidget);
         expect(find.text('Verify ownership & claim'), findsOneWidget);
-        expect(find.text('All'), findsOneWidget);
+        expect(find.text('Visual + Route'), findsOneWidget);
+        expect(find.text('Details Only'), findsOneWidget);
 
-        // Tap All reset button back to browse all mode
+        // Toggle scoring mode cleanly
+        await tester.ensureVisible(find.text('Details Only'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Details Only'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Tap All reset button back to Match Hub
+        await tester.ensureVisible(find.text('All'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('All'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(find.text('All open items'), findsOneWidget);
+        expect(find.text('Compare a report'), findsOneWidget);
       },
     );
 
@@ -745,7 +752,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text('Visual Match'), findsOneWidget);
         expect(find.text('Top matches'), findsOneWidget);
-        expect(find.text('All'), findsOneWidget);
+        expect(find.text('Switch'), findsOneWidget);
       },
     );
   });
