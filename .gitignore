@@ -52,3 +52,5 @@ app.*.map.json
 .widget_preview/
 /web/amap-config.local.js
 /supabase/.temp/
+/android/key.properties
+/android/*.jks

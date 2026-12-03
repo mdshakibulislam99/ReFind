@@ -8,7 +8,7 @@ Photo matching uses BigModel as the primary decision-maker. Without Supabase, th
 
 ## Key Features
 
-- **Recovery Registry (`Discover`)**: Full-width responsive browsing with live search, status segmentation (`All Cases`, `Lost`, `Found`, `Reunited`), location and category filters, and quick reporting actions.
+- **Recovery Registry (`Discover`)**: Full-width responsive browsing with live search, status segmentation (`All Cases`, `Lost`, `Found`, `Reunited`), category filters, and quick reporting actions. The area filter selects any map point by search, tap, or GPS and filters reports within a 1–50 km radius.
 - **Visual Match Studio (`Visual Match`)**: Select a search area on the map or search for a place, then check open report photos with BigModel. Local visual/context rankings are a fallback for AI errors; a successful scan with no positive verdict shows “Nothing found.” Also supports report comparison and route context.
 - **Map & Route Retracer (`Campus Map`)**: Shows report pins and visited-route context. Campus landmarks and sample reports are illustrative demo content, not a required region.
 - **3-Step Reporting & Private Ownership Verification**: Upload up to 4 item photos, select any approximate map point or place and time window, and set a private verification question that claimants must answer before proceeding with a handover.
@@ -76,20 +76,43 @@ The Supabase integration stores report photos in a private bucket, asks BigModel
    flutter run -d chrome --dart-define-from-file=.env.supabase
    ```
 
-Users must create an account or sign in before creating reports or running cloud photo search. Each report's full private data is saved under its authenticated account with row-level security; its photos are stored privately and indexed once for visual retrieval. On sign-in, the app restores the account's reports, claims, and conversations. Sanitized open found listings are served separately from private owner records. Verification answers and handover messages are readable only by the report owner and claimant.
+Users must create an account or sign in before creating reports, claiming items, or running cloud photo search. Each report's full private data is saved under its authenticated account with row-level security; its photos are stored privately and indexed once for visual retrieval. On sign-in, the app restores the account's reports, claims, and conversations. Guests can browse the 50 newest open lost and found listings; photos and item details are shown with coordinates rounded to an approximate area. Exact location notes, route details, verification questions, and claim conversations are not included in the guest view. Guest browsing is limited to 60 requests per hour per hashed client address. Verification answers and handover messages are readable only by the report owner and claimant.
 
 The account workspace also syncs saved reports, visited routes, match alerts, and preferences across devices. On the first cloud sign-in, the app merges the existing device's saved state and attempts to migrate user-created local reports. Reports whose original photo bytes are no longer available are not silently discarded: the account screen reports the migration error and provides a retry action. Built-in demo reports are never migrated as user-owned data.
 
-Before public launch, add rate limiting and abuse controls for account sign-ups and BigModel Edge Function calls. Searching can use up to one query-profile call plus eight candidate-verification calls; indexing uses one profile call per new/changed report photo. A successful zero-match response means no confirmed match was found in the retrieved shortlist, not proof that no report exists.
+BigModel-backed Edge Functions enforce per-account hourly limits: 80 report-index requests, 30 searches, 250 verifications, and 120 browse requests. Configure Supabase Auth's email confirmation, production SMTP, CAPTCHA/abuse controls, and alerting before public launch. Searching can use up to one query-profile call plus eight candidate-verification calls; indexing uses one profile call per new/changed report photo. A successful zero-match response means no confirmed match was found in the retrieved shortlist, not proof that no report exists.
+
+## Privacy Policy
+
+`web/privacy-policy.html` is a draft policy page included in the web build. Replace every bracketed field and verify the data-retention, account-deletion, provider, and legal details before publishing it. The Android store listing needs a publicly accessible privacy-policy URL; the repository page alone is not that URL.
+
+## Android Release
+
+The Android package ID is `com.refind.refind`. Release builds require a private upload keystore; they intentionally fail instead of using the debug signing key. Generate and protect an upload keystore outside version control, then create the ignored signing file:
+
+```sh
+keytool -genkey -v -keystore android/upload-keystore.jks \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+cp android/key.properties.example android/key.properties
+```
+
+Set the actual store/key passwords in `android/key.properties`, keep both it and the keystore backed up securely, and build the Play upload bundle with:
+
+```sh
+flutter build appbundle --release --dart-define-from-file=.env.supabase
+```
+
+The repository currently has Android and web targets; it has no iOS project scaffold or store-signing setup.
 
 ## Production AMap Setup
 
-The web build does not contain any AMap credentials. Configure an AMap Web JS API key before launch:
+The web build must contain the AMap Web JS API key and security code. Restrict the key to the production domain in the AMap console, and pass only those public client credentials at build time:
 
 ```sh
 flutter build web \
+  --dart-define-from-file=.env.supabase \
   --dart-define=AMAP_WEB_KEY=your_amap_web_js_key \
   --dart-define=AMAP_WEB_SECURITY_CODE=your_amap_security_jscode
 ```
 
-For a prebuilt/static deployment, set `window.__REFIND_AMAP_CONFIG__` in `web/index.html` or inject the same global at runtime. The official AMap JS SDK is then used for real tiles, search, geocoding, satellite view, and GPS positioning. Without a key, the app uses OpenStreetMap tiles as a development fallback.
+Do not pass `.env` to Flutter as a define file: it contains the server-only `ZHIPU_API_KEY`. For a prebuilt/static deployment, set `window.__REFIND_AMAP_CONFIG__` at runtime without including server credentials. The official AMap JS SDK is then used for real tiles, search, geocoding, satellite view, and GPS positioning. Without a key, the app uses OpenStreetMap tiles as a development fallback.

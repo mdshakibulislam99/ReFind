@@ -5,6 +5,17 @@ export interface AuthenticatedRequest {
   userId: string;
 }
 
+export function createAdminClient(): SupabaseClient {
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!supabaseUrl || !serviceRoleKey) {
+    throw new Error("Supabase function secrets are not configured.");
+  }
+  return createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
 export async function authenticate(
   request: Request,
 ): Promise<AuthenticatedRequest> {
@@ -13,8 +24,7 @@ export async function authenticate(
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+  if (!supabaseUrl || !anonKey) {
     throw new Error("Supabase function secrets are not configured.");
   }
 
@@ -30,9 +40,7 @@ export async function authenticate(
 
   return {
     userId: data.user.id,
-    admin: createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }),
+    admin: createAdminClient(),
   };
 }
 

@@ -1272,6 +1272,26 @@ void main() {
       expect(store.findById('pending-local-report')?.isMine, isTrue);
     });
 
+    test('replaces guest public reports without marking them as owned', () {
+      final store = ReFindStore(storage: LocalStorageService.memory());
+      final demoReport = buildInitialReports().first;
+      final publicReport = ItemReport.fromJson({
+        ...demoReport.toJson(includeBinaryPhotos: false),
+        'id': 'cloud-public-report',
+        'isMine': true,
+      });
+
+      store.replacePublicReports([publicReport]);
+
+      expect(store.findById('cloud-public-report')?.isMine, isFalse);
+      expect(store.findById(demoReport.id), isNotNull);
+
+      store.replacePublicReports(const []);
+
+      expect(store.findById('cloud-public-report'), isNull);
+      expect(store.findById(demoReport.id), isNotNull);
+    });
+
     test(
       'registers salted account, persists across reload, excludes credentials from backup, and verifies login',
       () {

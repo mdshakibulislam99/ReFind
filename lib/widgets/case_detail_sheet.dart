@@ -14,6 +14,7 @@ Future<void> showCaseDetailSheet(
   BuildContext context, {
   required ReFindStore store,
   required String reportId,
+  required Future<UserProfile?> Function() onRequireAccount,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -25,7 +26,11 @@ Future<void> showCaseDetailSheet(
     ),
     builder: (context) => SizedBox(
       height: MediaQuery.of(context).size.height * 0.92,
-      child: _CaseDetailBody(store: store, reportId: reportId),
+      child: _CaseDetailBody(
+        store: store,
+        reportId: reportId,
+        onRequireAccount: onRequireAccount,
+      ),
     ),
   );
 }
@@ -33,8 +38,13 @@ Future<void> showCaseDetailSheet(
 class _CaseDetailBody extends StatefulWidget {
   final ReFindStore store;
   final String reportId;
+  final Future<UserProfile?> Function() onRequireAccount;
 
-  const _CaseDetailBody({required this.store, required this.reportId});
+  const _CaseDetailBody({
+    required this.store,
+    required this.reportId,
+    required this.onRequireAccount,
+  });
 
   @override
   State<_CaseDetailBody> createState() => _CaseDetailBodyState();
@@ -63,6 +73,11 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
         content: Text(text),
       ),
     );
+  }
+
+  Future<void> _requireAccount() async {
+    await widget.onRequireAccount();
+    if (mounted) setState(() {});
   }
 
   Future<void> _copySummary(ItemReport report) async {
@@ -848,7 +863,51 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                       const SizedBox(height: 22),
 
                       // Verification Gate or Handover Chat (Unified Light/Dark Theme)
-                      if (supportsHandover && !unlocked)
+                      if (supportsHandover &&
+                          !unlocked &&
+                          !widget.store.isSignedIn)
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: p.subtle,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Sign in to claim this item',
+                                style: ReFindTypography.body(
+                                  context,
+                                  size: 14,
+                                  weight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Create an account or sign in to submit ownership details and contact the finder.',
+                                style: ReFindTypography.body(
+                                  context,
+                                  size: 13,
+                                  color: p.muted,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 44,
+                                child: FilledButton(
+                                  onPressed: _requireAccount,
+                                  child: const Text(
+                                    'Create account or sign in',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (supportsHandover && !unlocked)
                         Container(
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(

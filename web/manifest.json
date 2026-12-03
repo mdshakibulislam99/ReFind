@@ -1,9 +1,9 @@
 {
-  "name": "ReFind — Smart Campus Lost & Found Recovery",
+  "name": "ReFind — Lost & Found Recovery",
   "short_name": "ReFind",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#F8F8F6",
   "theme_color": "#14181F",
-  "description": "Smart campus lost-and-found recovery platform combining visual photo analysis, campus map proximity, route retracing, and ownership verification."
+  "description": "Find lost belongings and reunite found items with their owners using photo matching, location context, and private handover conversations."
 }

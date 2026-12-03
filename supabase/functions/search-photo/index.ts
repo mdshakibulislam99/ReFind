@@ -6,6 +6,8 @@ import {
   jsonResponse,
   readRequiredString,
 } from "../_shared/http.ts";
+import { enforceRateLimit } from "../_shared/rate_limit.ts";
+import { redactLostReport } from "../_shared/public_report.ts";
 import {
   describePhoto,
   parseVisualProfile,
@@ -42,6 +44,13 @@ Deno.serve(async (request: Request) => {
     const authenticated = await authenticate(request);
     admin = authenticated.admin;
     userId = authenticated.userId;
+    const rateLimitResponse = await enforceRateLimit(
+      admin,
+      userId,
+      "search-photo",
+    );
+    if (rateLimitResponse) return rateLimitResponse;
+
     const body: unknown = await request.json();
     if (!isRecord(body)) {
       return jsonResponse(400, { error: "Invalid photo search payload." });
@@ -163,10 +172,15 @@ async function hydrateResults(
     if (error || !signed?.signedUrl) {
       throw new Error(`Could not create photo link for ${candidate.report_id}.`);
     }
-    const report = {
+    const report = redactLostReport({
       ...candidate.report_payload,
-      photos: [{ label: "Found item photo", remoteUrl: signed.signedUrl }],
-    };
+      photos: [{
+        label: candidate.report_payload.type === "lost"
+          ? "Lost item photo"
+          : "Found item photo",
+        remoteUrl: signed.signedUrl,
+      }],
+    });
     return {
       report,
       resultGroup: candidate.result_group,

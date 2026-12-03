@@ -639,6 +639,27 @@ class ReFindStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void replacePublicReports(List<ItemReport> reports) {
+    final incoming = reports
+        .map(
+          (report) => ItemReport.fromJson({
+            ...report.toJson(includeBinaryPhotos: false),
+            'isMine': false,
+          }),
+        )
+        .toList();
+    final reportIds = incoming.map((report) => report.id).toSet();
+    _reports.removeWhere(
+      (report) =>
+          (report.id.startsWith('cloud-') && !report.isMine) ||
+          reportIds.contains(report.id),
+    );
+    _reports.insertAll(0, incoming);
+    _cloudSyncError = null;
+    _persist();
+    notifyListeners();
+  }
+
   void mergeCloudAccountState({
     required Map<String, dynamic> remoteState,
     required Map<String, dynamic> localState,

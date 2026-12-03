@@ -340,7 +340,12 @@ class SupabaseImageSearchService {
     return handoverCode;
   }
 
-  Future<List<ItemReport>> _loadPublicReports() async {
+  Future<List<ItemReport>> loadPublicReports() =>
+      _loadPublicReports(firstPageOnly: true);
+
+  Future<List<ItemReport>> _loadPublicReports({
+    bool firstPageOnly = false,
+  }) async {
     final reports = <ItemReport>[];
     String? cursor;
     while (true) {
@@ -360,7 +365,10 @@ class SupabaseImageSearchService {
         }),
       );
       final nextCursor = data['nextCursor'];
-      if (nextCursor is! String || nextCursor.isEmpty || rawReports.isEmpty) {
+      if (firstPageOnly ||
+          nextCursor is! String ||
+          nextCursor.isEmpty ||
+          rawReports.isEmpty) {
         return reports;
       }
       cursor = nextCursor;

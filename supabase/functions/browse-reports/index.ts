@@ -1,12 +1,20 @@
-import { authenticate, isUnauthorizedError } from "../_shared/auth.ts";
+import {
+  authenticate,
+  createAdminClient,
+  isUnauthorizedError,
+} from "../_shared/auth.ts";
 import {
   corsHeaders,
   HttpError,
   jsonResponse,
 } from "../_shared/http.ts";
+import { redactLostReport, redactPublicReport } from "../_shared/public_report.ts";
+import { enforcePublicBrowseRateLimit } from "../_shared/public_browse_rate_limit.ts";
+import { enforceRateLimit } from "../_shared/rate_limit.ts";
 
 const bucket = "report-photos";
 const pageSize = 250;
+const guestPageSize = 50;
 
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") {
@@ -17,7 +25,21 @@ Deno.serve(async (request: Request) => {
   }
 
   try {
-    const { admin, userId } = await authenticate(request);
+    let authenticated: Awaited<ReturnType<typeof authenticate>> | undefined;
+    try {
+      authenticated = await authenticate(request);
+    } catch (error) {
+      if (!isUnauthorizedError(error)) throw error;
+    }
+
+    const admin = authenticated?.admin ?? createAdminClient();
+    const userId = authenticated?.userId;
+    const resultPageSize = userId ? pageSize : guestPageSize;
+    const rateLimitResponse = userId
+      ? await enforceRateLimit(admin, userId, "browse-reports")
+      : await enforcePublicBrowseRateLimit(request, admin);
+    if (rateLimitResponse) return rateLimitResponse;
+
     const body: unknown = await request.json();
     const cursor = isRecord(body) && typeof body.before === "string"
       ? body.before
@@ -25,12 +47,12 @@ Deno.serve(async (request: Request) => {
     let query = admin
       .from("public_report_listings")
       .select("owner_id, public_id, report_payload, created_at")
-      .eq("report_type", "found")
+      .in("report_type", ["lost", "found"])
       .eq("report_status", "open")
       .eq("flagged", false)
-      .neq("owner_id", userId)
       .order("created_at", { ascending: false })
-      .limit(pageSize);
+      .limit(resultPageSize);
+    if (userId) query = query.neq("owner_id", userId);
     if (cursor != null) query = query.lt("created_at", cursor);
 
     const { data: rows, error } = await query;
@@ -48,19 +70,25 @@ Deno.serve(async (request: Request) => {
         if (signedError || !signed?.signedUrl) {
           throw new Error("Could not create a public report photo link.");
         }
-        return { ...photo, remoteUrl: signed.signedUrl };
+        return {
+          label: report.type === "lost" ? "Lost item photo" : "Found item photo",
+          remoteUrl: signed.signedUrl,
+        };
       }));
-      return {
+      const responseReport = {
         ...report,
         id: row.public_id,
         photos,
         isMine: false,
       };
+      return userId
+        ? redactLostReport(responseReport)
+        : redactPublicReport(responseReport);
     }));
 
     return jsonResponse(200, {
       reports,
-      nextCursor: rows != null && rows.length === pageSize
+      nextCursor: rows != null && rows.length === resultPageSize
         ? rows[rows.length - 1].created_at
         : null,
     });

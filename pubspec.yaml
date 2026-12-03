@@ -1,5 +1,5 @@
 name: refind
-description: ReFind — Smart Campus Lost & Found Recovery System.
+description: ReFind — Location-aware lost and found recovery.
 publish_to: none
 version: 2.1.0+1
 

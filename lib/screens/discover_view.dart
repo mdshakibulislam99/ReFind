@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 import '../data/campus_data.dart';
 import '../models/refind_models.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
+import '../widgets/amap_canvas.dart';
 import '../widgets/item_media.dart';
 
 enum _StatusFilter { all, lost, found, reunited }
@@ -40,7 +42,8 @@ class _DiscoverViewState extends State<DiscoverView> {
   _StatusFilter _statusFilter = _StatusFilter.all;
   _SortOrder _sortOrder = _SortOrder.recent;
   ItemCategory? _categoryFilter;
-  String? _buildingFilter;
+  LatLng? _areaCenter;
+  double _areaRadiusKm = 5;
 
   @override
   void dispose() {
@@ -67,13 +70,20 @@ class _DiscoverViewState extends State<DiscoverView> {
       if (_categoryFilter != null && r.category != _categoryFilter) {
         return false;
       }
-      if (_buildingFilter != null && r.buildingId != _buildingFilter) {
+      final areaCenter = _areaCenter;
+      if (areaCenter != null &&
+          geoDistanceMeters(
+                r.lat,
+                r.lng,
+                areaCenter.latitude,
+                areaCenter.longitude,
+              ) >
+              _areaRadiusKm * 1000) {
         return false;
       }
       if (q.isNotEmpty) {
-        final zone = getCampusZone(r.buildingId);
         final hay =
-            '${r.caseCode} ${r.title} ${r.brand} ${r.colorName} ${r.category.label} ${r.description} ${zone.name} ${r.locationNote}'
+            '${r.caseCode} ${r.title} ${r.brand} ${r.colorName} ${r.category.label} ${r.description} ${r.buildingId} ${r.locationNote} ${r.lat} ${r.lng}'
                 .toLowerCase();
         if (!hay.contains(q)) return false;
       }
@@ -131,68 +141,36 @@ class _DiscoverViewState extends State<DiscoverView> {
     return (source: bestSource, topMatch: bestCand);
   }
 
-  Future<void> _openBuildingFilterSheet() async {
-    final p = context.palette;
-    final picked = await showModalBottomSheet<String>(
+  Future<void> _openAreaFilterSheet() async {
+    final reports = widget.store.reports;
+    final initialCenter =
+        _areaCenter ??
+        (reports.isNotEmpty
+            ? LatLng(reports.first.lat, reports.first.lng)
+            : const LatLng(20, 0));
+    final selection = await showModalBottomSheet<_AreaFilterSelection>(
       context: context,
-      backgroundColor: p.surface,
+      isScrollControlled: true,
+      backgroundColor: context.palette.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (context) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: p.borderStrong,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Filter by area',
-                  style: ReFindTypography.display(context, size: 19),
-                ),
-                const SizedBox(height: 12),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      _BuildingOptionRow(
-                        name: 'All areas',
-                        subtitle: 'Show listings in every area',
-                        selected: _buildingFilter == null,
-                        onTap: () => Navigator.of(context).pop('__all__'),
-                      ),
-                      ...kCampusZones.map(
-                        (z) => _BuildingOptionRow(
-                          name: z.name,
-                          subtitle: z.description,
-                          selected: _buildingFilter == z.id,
-                          onTap: () => Navigator.of(context).pop(z.id),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      builder: (context) => SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.86,
+        child: _AreaFilterSheet(
+          initialCenter: initialCenter,
+          selectedCenter: _areaCenter,
+          initialRadiusKm: _areaRadiusKm,
+          initialZoom: _areaCenter != null || reports.isNotEmpty ? 12.0 : 3.0,
+        ),
+      ),
     );
 
-    if (picked != null && mounted) {
-      setState(() => _buildingFilter = picked == '__all__' ? null : picked);
+    if (selection != null && mounted) {
+      setState(() {
+        _areaCenter = selection.center;
+        _areaRadiusKm = selection.radiusKm;
+      });
     }
   }
 
@@ -201,7 +179,8 @@ class _DiscoverViewState extends State<DiscoverView> {
       _searchCtrl.clear();
       _statusFilter = _StatusFilter.all;
       _categoryFilter = null;
-      _buildingFilter = null;
+      _areaCenter = null;
+      _areaRadiusKm = 5;
     });
   }
 
@@ -230,7 +209,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         _searchCtrl.text.trim().isNotEmpty ||
         _statusFilter != _StatusFilter.all ||
         _categoryFilter != null ||
-        _buildingFilter != null;
+        _areaCenter != null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -241,7 +220,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 1. Clean Single-Row Search Bar + Building Filter Button
+            // 1. Clean Single-Row Search Bar + Map Area Filter
             Row(
               children: [
                 Expanded(
@@ -308,23 +287,26 @@ class _DiscoverViewState extends State<DiscoverView> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                InkWell(
-                  onTap: _openBuildingFilterSheet,
-                  borderRadius: BorderRadius.circular(13),
-                  child: Container(
-                    height: 46,
-                    width: 46,
-                    decoration: BoxDecoration(
-                      color: _buildingFilter != null ? p.ink : p.surface,
-                      borderRadius: BorderRadius.circular(13),
-                      border: Border.all(
-                        color: _buildingFilter != null ? p.ink : p.border,
+                Tooltip(
+                  message: 'Choose an area on the map',
+                  child: InkWell(
+                    onTap: _openAreaFilterSheet,
+                    borderRadius: BorderRadius.circular(13),
+                    child: Container(
+                      height: 46,
+                      width: 46,
+                      decoration: BoxDecoration(
+                        color: _areaCenter != null ? p.ink : p.surface,
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(
+                          color: _areaCenter != null ? p.ink : p.border,
+                        ),
                       ),
-                    ),
-                    child: Icon(
-                      Icons.tune_rounded,
-                      size: 19,
-                      color: _buildingFilter != null ? p.canvas : p.ink,
+                      child: Icon(
+                        Icons.map_outlined,
+                        size: 19,
+                        color: _areaCenter != null ? p.canvas : p.ink,
+                      ),
                     ),
                   ),
                 ),
@@ -509,8 +491,8 @@ class _DiscoverViewState extends State<DiscoverView> {
               children: [
                 Expanded(
                   child: Text(
-                    _buildingFilter != null
-                        ? '${getCampusZone(_buildingFilter!).shortName} · ${filtered.length}'
+                    _areaCenter != null
+                        ? 'Within ${_areaRadiusKm.toStringAsFixed(0)} km · ${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}'
                         : '${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1013,44 +995,99 @@ class _MobileItemCard extends StatelessWidget {
   }
 }
 
-class _BuildingOptionRow extends StatelessWidget {
-  final String name;
-  final String subtitle;
-  final bool selected;
-  final VoidCallback onTap;
+class _AreaFilterSelection {
+  final LatLng? center;
+  final double radiusKm;
 
-  const _BuildingOptionRow({
-    required this.name,
-    required this.subtitle,
-    required this.selected,
-    required this.onTap,
+  const _AreaFilterSelection({required this.center, required this.radiusKm});
+}
+
+class _AreaFilterSheet extends StatefulWidget {
+  final LatLng initialCenter;
+  final LatLng? selectedCenter;
+  final double initialRadiusKm;
+  final double initialZoom;
+
+  const _AreaFilterSheet({
+    required this.initialCenter,
+    required this.selectedCenter,
+    required this.initialRadiusKm,
+    required this.initialZoom,
   });
+
+  @override
+  State<_AreaFilterSheet> createState() => _AreaFilterSheetState();
+}
+
+class _AreaFilterSheetState extends State<_AreaFilterSheet> {
+  late LatLng? _center = widget.selectedCenter;
+  late double _radiusKm = widget.initialRadiusKm;
+
+  void _selectPoint(LatLng point) => setState(() => _center = point);
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+    return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: p.borderStrong,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Choose an area',
+              style: ReFindTypography.display(context, size: 20),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Search for a place, tap the map, or use GPS.',
+              style: ReFindTypography.body(context, size: 13, color: p.muted),
+            ),
+            const SizedBox(height: 12),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    name,
-                    style: ReFindTypography.body(
-                      context,
-                      size: 14.5,
-                      weight: selected ? FontWeight.w600 : FontWeight.w500,
-                      color: selected ? p.brand : p.ink,
-                    ),
-                  ),
-                  Text(
-                    subtitle,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: AMapCanvas(
+                  initialCenter: widget.initialCenter,
+                  initialZoom: widget.initialZoom,
+                  enableSearch: true,
+                  searchHint: 'Search city, address or place…',
+                  pins: [
+                    if (_center != null)
+                      AMapPin(
+                        id: 'area-center',
+                        point: _center!,
+                        color: p.brand,
+                        label: 'Search center',
+                        glyph: 'A',
+                        selected: true,
+                      ),
+                  ],
+                  onTap: _selectPoint,
+                  onCurrentLocation: _selectPoint,
+                  onPlaceSelected: (place) => _selectPoint(place.point),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _center == null
+                        ? 'Select a point on the map'
+                        : '${_center!.latitude.toStringAsFixed(4)}, ${_center!.longitude.toStringAsFixed(4)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: ReFindTypography.body(
@@ -1059,10 +1096,47 @@ class _BuildingOptionRow extends StatelessWidget {
                       color: p.muted,
                     ),
                   ),
-                ],
-              ),
+                ),
+                Text(
+                  'Within ${_radiusKm.toStringAsFixed(0)} km',
+                  style: ReFindTypography.body(
+                    context,
+                    size: 13,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
-            if (selected) Icon(Icons.check_rounded, size: 20, color: p.brand),
+            Slider(
+              value: _radiusKm,
+              min: 1,
+              max: 50,
+              divisions: 49,
+              label: '${_radiusKm.toStringAsFixed(0)} km',
+              onChanged: (value) => setState(() => _radiusKm = value),
+            ),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(
+                    _AreaFilterSelection(center: null, radiusKm: _radiusKm),
+                  ),
+                  child: const Text('Clear area'),
+                ),
+                const Spacer(),
+                FilledButton(
+                  onPressed: _center == null
+                      ? null
+                      : () => Navigator.of(context).pop(
+                          _AreaFilterSelection(
+                            center: _center,
+                            radiusKm: _radiusKm,
+                          ),
+                        ),
+                  child: const Text('Apply area'),
+                ),
+              ],
+            ),
           ],
         ),
       ),

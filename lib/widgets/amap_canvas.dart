@@ -243,7 +243,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
     }
   }
 
-  void _recenterCampus() {
+  void _recenterMap() {
     _ctrl.moveTo(widget.initialCenter, zoom: widget.initialZoom);
   }
 
@@ -485,7 +485,7 @@ class _AMapCanvasState extends State<AMapCanvas> {
                 _MapControlButton(
                   icon: Icons.location_searching_rounded,
                   tooltip: 'Recenter map',
-                  onTap: _recenterCampus,
+                  onTap: _recenterMap,
                 ),
               ],
             ),

@@ -6,6 +6,7 @@ import {
   jsonResponse,
   readRequiredString,
 } from "../_shared/http.ts";
+import { enforceRateLimit } from "../_shared/rate_limit.ts";
 import { describePhoto, sha256, type VisualProfile } from "../_shared/vision.ts";
 
 const bucket = "report-photos";
@@ -21,6 +22,13 @@ Deno.serve(async (request: Request) => {
 
   try {
     const { admin, userId } = await authenticate(request);
+    const rateLimitResponse = await enforceRateLimit(
+      admin,
+      userId,
+      "index-report",
+    );
+    if (rateLimitResponse) return rateLimitResponse;
+
     const body: unknown = await request.json();
     if (!isRecord(body) || !isRecord(body.report) || !Array.isArray(body.photos)) {
       return jsonResponse(400, { error: "Invalid report indexing payload." });

@@ -96,6 +96,7 @@ class _ReFindAppState extends State<ReFindApp> {
   late final ReFindStore _store;
   late final bool _ownsStore;
   int _cloudInitializationGeneration = 0;
+  int _guestBrowseGeneration = 0;
 
   @override
   void initState() {
@@ -114,6 +115,7 @@ class _ReFindAppState extends State<ReFindApp> {
       final user = cloud.currentUserProfile;
       if (user == null) {
         _store.signOut();
+        unawaited(_loadGuestPublicReports());
       } else {
         unawaited(_initializeCloudAccount(user));
       }
@@ -122,6 +124,7 @@ class _ReFindAppState extends State<ReFindApp> {
 
   Future<void> _initializeCloudAccount(UserProfile user) async {
     final cloud = SupabaseImageSearchService.instance;
+    _guestBrowseGeneration++;
     final generation = ++_cloudInitializationGeneration;
     final localState = _store.exportAccountState();
     final localReports = _store.localReportsForMigration;
@@ -192,6 +195,26 @@ class _ReFindAppState extends State<ReFindApp> {
         _store.setCloudSyncError(
           'Signed in, but account data could not be loaded: $error',
         );
+      }
+    }
+  }
+
+  Future<void> _loadGuestPublicReports() async {
+    final cloud = SupabaseImageSearchService.instance;
+    final generation = ++_guestBrowseGeneration;
+    try {
+      final reports = await cloud.loadPublicReports();
+      if (!mounted ||
+          generation != _guestBrowseGeneration ||
+          cloud.hasAuthenticatedUser) {
+        return;
+      }
+      _store.replacePublicReports(reports);
+    } catch (error) {
+      if (mounted &&
+          generation == _guestBrowseGeneration &&
+          !cloud.hasAuthenticatedUser) {
+        _store.setCloudSyncError('Could not load public reports: $error');
       }
     }
   }
@@ -302,7 +325,12 @@ class _ReFindShell extends StatelessWidget {
     if (store.findById(report.id) == null) {
       store.upsertPublicReport(report);
     }
-    showCaseDetailSheet(context, store: store, reportId: report.id);
+    showCaseDetailSheet(
+      context,
+      store: store,
+      reportId: report.id,
+      onRequireAccount: () => _openAuth(context),
+    );
   }
 
   void _openNotifications(BuildContext context) {

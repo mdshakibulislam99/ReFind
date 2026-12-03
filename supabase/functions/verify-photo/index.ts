@@ -5,6 +5,7 @@ import {
   jsonResponse,
   readRequiredString,
 } from "../_shared/http.ts";
+import { enforceRateLimit } from "../_shared/rate_limit.ts";
 import { verifyComposite } from "../_shared/vision.ts";
 
 const maxEncodedImageLength = 4 * 1024 * 1024;
@@ -18,7 +19,14 @@ Deno.serve(async (request: Request) => {
   }
 
   try {
-    await authenticate(request);
+    const { admin, userId } = await authenticate(request);
+    const rateLimitResponse = await enforceRateLimit(
+      admin,
+      userId,
+      "verify-photo",
+    );
+    if (rateLimitResponse) return rateLimitResponse;
+
     const body: unknown = await request.json();
     if (!isRecord(body)) {
       return jsonResponse(400, { error: "Invalid photo verification payload." });
