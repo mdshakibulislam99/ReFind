@@ -424,7 +424,7 @@ List<ItemReport> buildInitialReports() {
       routeZoneIds: const ['central-library', 'main-quad', 'student-union'],
       reporterName: 'MD Golam Mahbub Shihab',
       reporterId: 'F24040132',
-      isMine: true,
+      isMine: false,
       verificationQuestion:
           'What initial is engraved on the underside of the bottle base?',
     ),
@@ -714,7 +714,7 @@ List<ItemReport> buildInitialReports() {
       createdAt: ago(27),
       reporterName: 'MD Golam Mahbub Shihab',
       reporterId: 'F24040132',
-      isMine: true,
+      isMine: false,
       verificationQuestion: 'Last 4 digits of the transit pass inside.',
       resolvedAt: ago(20),
       resolutionNote:

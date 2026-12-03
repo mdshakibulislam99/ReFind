@@ -24,6 +24,9 @@ export async function authenticate(
   });
   const { data, error } = await caller.auth.getUser();
   if (error || !data.user) throw new Error("Authentication is invalid.");
+  if (data.user.is_anonymous) {
+    throw new Error("A registered account is required.");
+  }
 
   return {
     userId: data.user.id,
@@ -36,5 +39,6 @@ export async function authenticate(
 export function isUnauthorizedError(error: unknown): error is Error {
   return error instanceof Error &&
     (error.message === "Authentication is required." ||
-      error.message === "Authentication is invalid.");
+    error.message === "Authentication is invalid." ||
+    error.message === "A registered account is required.");
 }

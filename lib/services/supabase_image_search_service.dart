@@ -34,6 +34,26 @@ class SupabaseVisualSearchResult {
   });
 }
 
+class SupabaseAccountWorkspace {
+  final List<ItemReport> reports;
+  final Map<String, dynamic> accountState;
+
+  const SupabaseAccountWorkspace({
+    required this.reports,
+    required this.accountState,
+  });
+}
+
+class ReportPhotoIndexingException implements Exception {
+  final Object cause;
+
+  const ReportPhotoIndexingException(this.cause);
+
+  @override
+  String toString() =>
+      'The report was saved to your account, but AI indexing failed: $cause';
+}
+
 class SupabaseImageSearchService {
   SupabaseImageSearchService._();
 
@@ -43,6 +63,18 @@ class SupabaseImageSearchService {
   bool get isConfigured => SupabaseConfig.isConfigured;
 
   SupabaseClient get _client => Supabase.instance.client;
+  final Map<String, String> _claimIdsByReport = {};
+
+  bool get hasAuthenticatedUser {
+    final user = isConfigured ? _client.auth.currentUser : null;
+    return user != null && !user.isAnonymous;
+  }
+
+  UserProfile? get currentUserProfile {
+    final user = isConfigured ? _client.auth.currentUser : null;
+    if (user == null || user.isAnonymous) return null;
+    return _profileForUser(user);
+  }
 
   static Future<void> initialize() async {
     if (!SupabaseConfig.isConfigured) return;
@@ -50,6 +82,289 @@ class SupabaseImageSearchService {
       url: SupabaseConfig.url.trim(),
       anonKey: SupabaseConfig.anonKey.trim(),
     );
+  }
+
+  Future<UserProfile?> createAccount({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    if (!isConfigured) {
+      throw StateError('Supabase is not configured for account creation.');
+    }
+    final response = await _client.auth.signUp(
+      email: email.trim().toLowerCase(),
+      password: password,
+      data: {'full_name': name.trim()},
+    );
+    final user = response.user;
+    if (user == null) {
+      throw AuthException('Supabase did not return the created account.');
+    }
+    if (response.session == null || user.isAnonymous) return null;
+    return _profileForUser(user);
+  }
+
+  Future<UserProfile> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    if (!isConfigured) {
+      throw StateError('Supabase is not configured for sign in.');
+    }
+    final response = await _client.auth.signInWithPassword(
+      email: email.trim().toLowerCase(),
+      password: password,
+    );
+    final user = response.user;
+    if (user == null || user.isAnonymous) {
+      throw AuthException('Sign in did not create an authenticated account.');
+    }
+    return _profileForUser(user);
+  }
+
+  Future<void> signOut() async {
+    if (isConfigured && _client.auth.currentSession != null) {
+      await _client.auth.signOut();
+    }
+  }
+
+  Future<List<ItemReport>> loadMyReports() async {
+    final userId = _requireUserId();
+    final rows = await _client
+        .from('user_reports')
+        .select('report_payload')
+        .eq('owner_id', userId)
+        .order('updated_at', ascending: false);
+    final reports = <ItemReport>[];
+    for (final row in rows) {
+      final payload = _record(row['report_payload'], 'saved report');
+      payload['isMine'] = true;
+      final rawPhotos = payload['photos'];
+      if (rawPhotos is List) {
+        final photos = <Map<String, dynamic>>[];
+        for (final rawPhoto in rawPhotos) {
+          if (rawPhoto is! Map) continue;
+          final photo = rawPhoto.map((key, value) => MapEntry('$key', value));
+          final path = photo['storagePath'];
+          if (path is String && path.startsWith('$userId/')) {
+            final signed = await _client.storage
+                .from('report-photos')
+                .createSignedUrl(path, 3600);
+            photo['remoteUrl'] = signed;
+          }
+          photos.add(photo);
+        }
+        payload['photos'] = photos;
+      }
+      reports.add(ItemReport.fromJson(payload));
+    }
+    return reports;
+  }
+
+  Future<Map<String, dynamic>> loadAccountState() async {
+    final userId = _requireUserId();
+    final row = await _client
+        .from('user_account_state')
+        .select('state')
+        .eq('owner_id', userId)
+        .maybeSingle();
+    if (row == null) return <String, dynamic>{};
+    return _record(row['state'], 'account state');
+  }
+
+  Future<void> syncAccountState(Map<String, dynamic> state) async {
+    final userId = _requireUserId();
+    await _client.from('user_account_state').upsert({
+      'owner_id': userId,
+      'state': state,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    }, onConflict: 'owner_id');
+  }
+
+  Future<SupabaseAccountWorkspace> loadAccountWorkspace() async {
+    final userId = _requireUserId();
+    final accountState = await loadAccountState();
+    final ownerReports = await loadMyReports();
+    final publicReports = await _loadPublicReports();
+    final currentUserStudentId = currentUserProfile?.studentId;
+    final rows = await _client
+        .from('report_claims')
+        .select(
+          'id, report_id, report_owner_id, claimant_id, status, '
+          'verified_by_claimant, handover_code',
+        )
+        .or('report_owner_id.eq.$userId,claimant_id.eq.$userId')
+        .order('updated_at', ascending: false);
+
+    final claimIds = rows.map((row) => row['id'] as String).toList();
+    final messagesByClaim = <String, List<HandoverMessage>>{};
+    if (claimIds.isNotEmpty) {
+      final messageRows = await _client
+          .from('report_claim_messages')
+          .select(
+            'id, claim_id, sender_name, sender_id, body, '
+            'is_verification_answer, suggested_meetup, created_at',
+          )
+          .inFilter('claim_id', claimIds)
+          .order('created_at');
+      for (final row in messageRows) {
+        final claimId = row['claim_id'] as String;
+        (messagesByClaim[claimId] ??= <HandoverMessage>[]).add(
+          HandoverMessage(
+            id: row['id'] as String,
+            senderName: row['sender_name'] as String,
+            senderId: row['sender_id'] == userId
+                ? currentUserStudentId ?? userId
+                : row['sender_id'] as String,
+            text: row['body'] as String,
+            timestamp: DateTime.parse(row['created_at'] as String),
+            isVerificationAnswer: row['is_verification_answer'] as bool,
+            suggestedMeetup: row['suggested_meetup'] as String?,
+          ),
+        );
+      }
+    }
+
+    final reportsById = <String, ItemReport>{
+      for (final report in [...ownerReports, ...publicReports])
+        report.id: report,
+    };
+    for (final row in rows) {
+      final ownerId = row['report_owner_id'] as String;
+      final reportId = row['report_id'] as String;
+      final isOwner = ownerId == userId;
+      final targetId = isOwner ? reportId : 'cloud-$ownerId-$reportId';
+      final report = reportsById[targetId];
+      if (report == null) continue;
+      final claimId = row['id'] as String;
+      final claimStatus = row['status'] as String;
+      if (claimStatus == 'rejected' || claimStatus == 'resolved') {
+        _claimIdsByReport.remove(targetId);
+      } else {
+        _claimIdsByReport[targetId] = claimId;
+      }
+      reportsById[targetId] = report.copyWith(
+        claimStatus: ClaimStatus.values.firstWhere(
+          (status) => status.name == claimStatus,
+          orElse: () => ClaimStatus.none,
+        ),
+        verifiedByCurrentUser: row['verified_by_claimant'] as bool,
+        handoverCode: row['handover_code'] as String?,
+        messages: messagesByClaim[claimId] ?? const [],
+      );
+    }
+
+    return SupabaseAccountWorkspace(
+      reports: reportsById.values.toList(),
+      accountState: accountState,
+    );
+  }
+
+  Future<String?> syncClaimMutation(
+    ItemReport report,
+    String action,
+    HandoverMessage? message,
+  ) async {
+    final userId = _requireUserId();
+    var claimId = _claimIdsByReport[report.id];
+
+    if (claimId == null && !report.isMine) {
+      final response = await _client.rpc(
+        'create_report_claim',
+        params: {'p_public_id': report.id},
+      );
+      if (response is! String || response.isEmpty) {
+        throw const FormatException('Could not create the report claim.');
+      }
+      claimId = response;
+      _claimIdsByReport[report.id] = response;
+    } else if (claimId == null && report.isMine) {
+      final row = await _client
+          .from('report_claims')
+          .select('id')
+          .eq('report_owner_id', userId)
+          .eq('report_id', report.id)
+          .order('updated_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      if (row == null) return null;
+      claimId = row['id'] as String;
+      _claimIdsByReport[report.id] = claimId;
+    }
+
+    if (claimId == null) return null;
+
+    String? handoverCode;
+    if (action == 'approve') {
+      final response = await _client.rpc(
+        'set_report_claim_status',
+        params: {'p_claim_id': claimId, 'p_status': 'approved'},
+      );
+      if (response is! String || response.isEmpty) {
+        throw const FormatException('Claim approval returned no pickup code.');
+      }
+      handoverCode = response;
+    }
+
+    if (message != null) {
+      final syncedText = action == 'approve' && handoverCode != null
+          ? message.text.replaceAll(RegExp(r'HND-[A-Za-z0-9-]+'), handoverCode)
+          : message.text;
+      await _client.rpc(
+        'post_report_claim_message',
+        params: {
+          'p_claim_id': claimId,
+          'p_message_id': message.id,
+          'p_body': syncedText,
+          'p_is_verification_answer': message.isVerificationAnswer,
+          'p_suggested_meetup': message.suggestedMeetup,
+        },
+      );
+    }
+
+    if (action == 'approve' || action == 'reject' || action == 'resolve') {
+      if (action != 'approve') {
+        final status = action == 'reject' ? 'rejected' : 'resolved';
+        await _client.rpc(
+          'set_report_claim_status',
+          params: {'p_claim_id': claimId, 'p_status': status},
+        );
+      }
+    }
+    if (report.isMine) {
+      await indexReport(
+        report.copyWith(handoverCode: handoverCode ?? report.handoverCode),
+      );
+    }
+    return handoverCode;
+  }
+
+  Future<List<ItemReport>> _loadPublicReports() async {
+    final reports = <ItemReport>[];
+    String? cursor;
+    while (true) {
+      final response = await _client.functions.invoke(
+        'browse-reports',
+        body: {if (cursor != null) 'before': cursor},
+      );
+      final data = _record(response.data, 'public reports response');
+      final rawReports = data['reports'];
+      if (rawReports is! List) {
+        throw const FormatException('Public reports response is invalid.');
+      }
+      reports.addAll(
+        rawReports.map((entry) {
+          final report = _record(entry, 'public report');
+          return ItemReport.fromJson(report);
+        }),
+      );
+      final nextCursor = data['nextCursor'];
+      if (nextCursor is! String || nextCursor.isEmpty || rawReports.isEmpty) {
+        return reports;
+      }
+      cursor = nextCursor;
+    }
   }
 
   Future<Map<String, dynamic>> verifyComposite({
@@ -78,14 +393,36 @@ class SupabaseImageSearchService {
   }
 
   Future<String> _ensureUserId() async {
-    final user = _client.auth.currentUser;
-    if (user != null) return user.id;
-    final response = await _client.auth.signInAnonymously();
-    final signedInUser = response.user;
-    if (signedInUser == null) {
-      throw AuthException('Supabase anonymous sign-in returned no user.');
+    return _requireUserId();
+  }
+
+  String _requireUserId() {
+    if (!isConfigured) {
+      throw StateError('Supabase is not configured.');
     }
-    return signedInUser.id;
+    final user = _client.auth.currentUser;
+    if (user == null || user.isAnonymous) {
+      throw AuthException(
+        'Create an account or sign in to use cloud features.',
+      );
+    }
+    return user.id;
+  }
+
+  static UserProfile _profileForUser(User user) {
+    final email = user.email ?? '';
+    final metadataName = user.userMetadata?['full_name'];
+    final name = metadataName is String && metadataName.trim().isNotEmpty
+        ? metadataName.trim()
+        : email.split('@').first;
+    final memberSuffix = user.id.replaceAll('-', '').substring(0, 6);
+    return UserProfile(
+      name: name,
+      studentId: 'RF-${memberSuffix.toUpperCase()}',
+      email: email,
+      isGuest: false,
+      matchAlerts: true,
+    );
   }
 
   Future<ItemReport> indexReport(
@@ -126,13 +463,23 @@ class SupabaseImageSearchService {
 
     final uploadedReport = report.copyWith(photos: indexedPhotos);
     onPhotosUploaded?.call(uploadedReport);
-    await _client.functions.invoke(
-      'index-report',
-      body: {
-        'report': report.toJson(includeBinaryPhotos: false),
-        'photos': photos,
-      },
-    );
+    await _client.from('user_reports').upsert({
+      'owner_id': userId,
+      'report_id': uploadedReport.id,
+      'report_payload': uploadedReport.toJson(includeBinaryPhotos: false),
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    }, onConflict: 'owner_id,report_id');
+    try {
+      await _client.functions.invoke(
+        'index-report',
+        body: {
+          'report': uploadedReport.toJson(includeBinaryPhotos: false),
+          'photos': photos,
+        },
+      );
+    } catch (error) {
+      throw ReportPhotoIndexingException(error);
+    }
     return uploadedReport;
   }
 
@@ -330,5 +677,4 @@ class SupabaseImageSearchService {
     if (value is num && value.isFinite) return value.toDouble();
     throw FormatException('Invalid $name in Supabase response.');
   }
-
 }

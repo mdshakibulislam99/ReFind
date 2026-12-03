@@ -10,16 +10,26 @@ import '../services/visual_feature_engine.dart';
 
 enum NavTab { discover, match, map, cases }
 
+typedef CloudAccountInitializer = Future<void> Function(UserProfile user);
+typedef CloudAccountStateWriter =
+    Future<void> Function(Map<String, dynamic> state);
+typedef CloudClaimMutationWriter =
+    Future<String?> Function(
+      ItemReport report,
+      String action,
+      HandoverMessage? message,
+    );
+
 class ReFindStore extends ChangeNotifier {
   static const String _storageKey = 'refind_state_v2';
   static const int _schemaVersion = 2;
 
   static const UserProfile _defaultUser = UserProfile(
-    name: 'MD Golam Mahbub Shihab',
-    studentId: 'F24040132',
-    email: 'shihab@campus.edu',
-    isGuest: false,
-    matchAlerts: true,
+    name: 'Guest',
+    studentId: 'GUEST-01',
+    email: '',
+    isGuest: true,
+    matchAlerts: false,
   );
 
   static const int autoMatchThreshold = 65;
@@ -32,6 +42,10 @@ class ReFindStore extends ChangeNotifier {
   final Set<String> _savedReportIds = <String>{};
   List<AutoMatchAlert> _lastCreatedAlerts = const [];
   int _nextCaseNumber = 2411;
+  Timer? _cloudSyncTimer;
+  CloudAccountInitializer? _cloudAccountInitializer;
+  CloudAccountStateWriter? _cloudAccountStateWriter;
+  CloudClaimMutationWriter? _cloudClaimMutationWriter;
 
   NavTab _activeTab = NavTab.discover;
   String? _matchTargetReportId;
@@ -40,6 +54,7 @@ class ReFindStore extends ChangeNotifier {
   double? _mapFocusLat;
   double? _mapFocusLng;
   bool _darkMode = false;
+  String? _cloudSyncError;
   UserProfile _user = _defaultUser;
 
   ReFindStore({LocalStorageService? storage})
@@ -74,6 +89,96 @@ class ReFindStore extends ChangeNotifier {
 
   bool get darkMode => _darkMode;
   UserProfile get user => _user;
+  String? get cloudSyncError => _cloudSyncError;
+  List<ItemReport> get localReportsForMigration {
+    final seedIds = buildInitialReports().map((report) => report.id).toSet();
+    return List.unmodifiable(
+      _reports.where((report) => report.isMine && !seedIds.contains(report.id)),
+    );
+  }
+
+  Map<String, dynamic> exportAccountState() => {
+    'savedReportIds': _savedReportIds.toList(),
+    'visitedStops': _visitedStops.map((stop) => stop.toJson()).toList(),
+    'autoMatchAlerts': _autoMatchAlerts.map((alert) => alert.toJson()).toList(),
+    'darkMode': _darkMode,
+    'matchAlerts': _user.matchAlerts,
+  };
+
+  void configureCloudAccount({
+    required CloudAccountInitializer initializeAccount,
+    required CloudAccountStateWriter writeAccountState,
+    required CloudClaimMutationWriter writeClaimMutation,
+  }) {
+    _cloudAccountInitializer = initializeAccount;
+    _cloudAccountStateWriter = writeAccountState;
+    _cloudClaimMutationWriter = writeClaimMutation;
+  }
+
+  Future<void> initializeCloudAccount(UserProfile user) async {
+    final initializer = _cloudAccountInitializer;
+    if (initializer == null) {
+      activateCloudAccount(user);
+      return;
+    }
+    await initializer(user);
+  }
+
+  Future<void> retryCloudAccountInitialization() async {
+    if (_user.isGuest) return;
+    await _cloudAccountInitializer?.call(_user);
+  }
+
+  void disposeCloudAccount() {
+    _cloudSyncTimer?.cancel();
+    _cloudSyncTimer = null;
+    _cloudAccountStateWriter = null;
+    _cloudClaimMutationWriter = null;
+  }
+
+  void _scheduleCloudStateSync() {
+    final writer = _cloudAccountStateWriter;
+    if (writer == null || _user.isGuest) return;
+    final snapshot = exportAccountState();
+    _cloudSyncTimer?.cancel();
+    _cloudSyncTimer = Timer(const Duration(milliseconds: 700), () async {
+      try {
+        await writer(snapshot);
+        if (_cloudSyncError != null) setCloudSyncError(null);
+      } catch (error) {
+        setCloudSyncError('Could not sync account data: $error');
+      }
+    });
+  }
+
+  void _scheduleCloudClaimSync(
+    ItemReport report,
+    String action, [
+    HandoverMessage? message,
+  ]) {
+    final writer = _cloudClaimMutationWriter;
+    if (writer == null || _user.isGuest) return;
+    unawaited(() async {
+      try {
+        final handoverCode = await writer(report, action, message);
+        if (handoverCode != null) {
+          final index = _reports.indexWhere(
+            (candidate) => candidate.id == report.id,
+          );
+          if (index != -1) {
+            _reports[index] = _reports[index].copyWith(
+              handoverCode: handoverCode,
+            );
+            _persist();
+            notifyListeners();
+          }
+        }
+        if (_cloudSyncError != null) setCloudSyncError(null);
+      } catch (error) {
+        setCloudSyncError('Could not sync the claim conversation: $error');
+      }
+    }());
+  }
 
   /// Unique local calendar days with GPS-tracked stops (newest first),
   /// always including Today so tracking can start immediately.
@@ -352,6 +457,7 @@ class ReFindStore extends ChangeNotifier {
     } catch (_) {
       // Never throw on storage errors during user actions.
     }
+    _scheduleCloudStateSync();
   }
 
   String exportStateJson() {
@@ -460,14 +566,158 @@ class ReFindStore extends ChangeNotifier {
   }
 
   void signOut() {
-    _user = const UserProfile(
-      name: 'Campus Guest',
-      studentId: 'GUEST-01',
-      email: 'guest@campus.edu',
-      isGuest: true,
-      matchAlerts: false,
+    disposeCloudAccount();
+    _user = _defaultUser;
+    _reports.removeWhere(
+      (report) => report.isMine || report.id.startsWith('cloud-'),
+    );
+    _savedReportIds.clear();
+    _visitedStops.clear();
+    _autoMatchAlerts.clear();
+    _cloudSyncError = null;
+    _persist();
+    notifyListeners();
+  }
+
+  void activateCloudAccount(UserProfile user) {
+    _user = user.copyWith(isGuest: false);
+    _reports.removeWhere(
+      (report) => report.isMine || report.id.startsWith('cloud-'),
+    );
+    _savedReportIds.clear();
+    _visitedStops.clear();
+    _autoMatchAlerts.clear();
+    _cloudSyncError = null;
+    _persist();
+    notifyListeners();
+  }
+
+  void replaceCloudReports(List<ItemReport> reports) {
+    final incoming = reports
+        .map(
+          (report) => ItemReport.fromJson({
+            ...report.toJson(includeBinaryPhotos: false),
+            'isMine': true,
+          }),
+        )
+        .toList();
+    final reportIds = incoming.map((report) => report.id).toSet();
+    _reports.removeWhere(
+      (report) => report.isMine || reportIds.contains(report.id),
+    );
+    _reports.insertAll(0, incoming);
+    _cloudSyncError = null;
+    _persist();
+    notifyListeners();
+  }
+
+  void replaceCloudWorkspace(
+    List<ItemReport> reports, {
+    List<ItemReport> pendingLocalReports = const [],
+  }) {
+    final incoming = reports
+        .map(
+          (report) => ItemReport.fromJson({
+            ...report.toJson(includeBinaryPhotos: false),
+            'isMine': report.isMine,
+          }),
+        )
+        .toList();
+    final reportIds = incoming.map((report) => report.id).toSet();
+    _reports.removeWhere(
+      (report) =>
+          report.isMine ||
+          report.id.startsWith('cloud-') ||
+          reportIds.contains(report.id),
+    );
+    _reports.insertAll(0, incoming);
+    _reports.addAll(
+      pendingLocalReports.where((report) => !reportIds.contains(report.id)),
+    );
+    _cloudSyncError = null;
+    _persist();
+    notifyListeners();
+  }
+
+  void mergeCloudAccountState({
+    required Map<String, dynamic> remoteState,
+    required Map<String, dynamic> localState,
+  }) {
+    final remoteStops = _parseStops(remoteState['visitedStops']);
+    final localStops = _parseStops(localState['visitedStops']);
+    final stopsById = <String, VisitedRouteStop>{
+      for (final stop in localStops) stop.id: stop,
+      for (final stop in remoteStops) stop.id: stop,
+    };
+    _visitedStops
+      ..clear()
+      ..addAll(stopsById.values);
+
+    final remoteAlerts = _parseAlerts(remoteState['autoMatchAlerts']);
+    final localAlerts = _parseAlerts(localState['autoMatchAlerts']);
+    final alertsById = <String, AutoMatchAlert>{
+      for (final alert in localAlerts) alert.id: alert,
+      for (final alert in remoteAlerts) alert.id: alert,
+    };
+    _autoMatchAlerts
+      ..clear()
+      ..addAll(alertsById.values);
+
+    final remoteSaved = _parseStringSet(remoteState['savedReportIds']);
+    final localSaved = _parseStringSet(localState['savedReportIds']);
+    _savedReportIds
+      ..clear()
+      ..addAll(remoteSaved)
+      ..addAll(localSaved);
+
+    _darkMode =
+        (remoteState['darkMode'] as bool?) ??
+        (localState['darkMode'] as bool?) ??
+        _darkMode;
+    _user = _user.copyWith(
+      matchAlerts:
+          (remoteState['matchAlerts'] as bool?) ??
+          (localState['matchAlerts'] as bool?) ??
+          _user.matchAlerts,
     );
     _persist();
+    notifyListeners();
+  }
+
+  List<VisitedRouteStop> _parseStops(Object? value) {
+    if (value is! List) return const [];
+    return value
+        .whereType<Map<String, dynamic>>()
+        .map(VisitedRouteStop.fromJson)
+        .toList();
+  }
+
+  List<AutoMatchAlert> _parseAlerts(Object? value) {
+    if (value is! List) return const [];
+    return value
+        .whereType<Map<String, dynamic>>()
+        .map(AutoMatchAlert.fromJson)
+        .toList();
+  }
+
+  Set<String> _parseStringSet(Object? value) {
+    if (value is! List) return const {};
+    return value.map((entry) => entry.toString()).toSet();
+  }
+
+  void upsertPublicReport(ItemReport report) {
+    if (report.isMine) return;
+    final index = _reports.indexWhere((candidate) => candidate.id == report.id);
+    if (index == -1) {
+      _reports.insert(0, report);
+    } else {
+      _reports[index] = report;
+    }
+    notifyListeners();
+  }
+
+  void setCloudSyncError(String? error) {
+    _cloudSyncError = error;
     notifyListeners();
   }
 
@@ -1008,7 +1258,7 @@ class ReFindStore extends ChangeNotifier {
         ? _generateHandoverCode(existing.caseCode)
         : existing.handoverCode;
 
-    _reports[idx] = existing.copyWith(
+    final updated = existing.copyWith(
       messages: [...existing.messages, msg],
       verifiedByCurrentUser: isVerificationAnswer
           ? true
@@ -1016,8 +1266,10 @@ class ReFindStore extends ChangeNotifier {
       claimStatus: nextClaimStatus,
       handoverCode: nextCode,
     );
+    _reports[idx] = updated;
     _persist();
     notifyListeners();
+    _scheduleCloudClaimSync(updated, 'message', msg);
   }
 
   void approveClaim(String reportId) {
@@ -1039,14 +1291,16 @@ class ReFindStore extends ChangeNotifier {
       suggestedMeetup: handoverLocation,
     );
 
-    _reports[idx] = existing.copyWith(
+    final updated = existing.copyWith(
       claimStatus: ClaimStatus.approved,
       handoverCode: code,
       verifiedByCurrentUser: true,
       messages: [...existing.messages, confirmMsg],
     );
+    _reports[idx] = updated;
     _persist();
     notifyListeners();
+    _scheduleCloudClaimSync(updated, 'approve', confirmMsg);
   }
 
   void rejectClaim(String reportId) {
@@ -1063,13 +1317,15 @@ class ReFindStore extends ChangeNotifier {
       timestamp: DateTime.now(),
     );
 
-    _reports[idx] = existing.copyWith(
+    final updated = existing.copyWith(
       claimStatus: ClaimStatus.none,
       clearHandoverCode: true,
       messages: [...existing.messages, rejectMsg],
     );
+    _reports[idx] = updated;
     _persist();
     notifyListeners();
+    _scheduleCloudClaimSync(updated, 'reject', rejectMsg);
   }
 
   void resolveReport(String reportId, {String? resolutionNote}) {
@@ -1078,7 +1334,7 @@ class ReFindStore extends ChangeNotifier {
 
     final existing = _reports[idx];
     final zone = getCampusZone(existing.buildingId);
-    _reports[idx] = existing.copyWith(
+    final updated = existing.copyWith(
       status: ReportStatus.reunited,
       claimStatus: ClaimStatus.approved,
       resolvedAt: DateTime.now(),
@@ -1086,8 +1342,10 @@ class ReFindStore extends ChangeNotifier {
           ? resolutionNote!.trim()
           : 'Ownership verified and safely returned at ${zone.safeHandoverDesk ?? zone.name}.',
     );
+    _reports[idx] = updated;
     _persist();
     notifyListeners();
+    _scheduleCloudClaimSync(updated, 'resolve');
   }
 
   void reopenReport(String reportId) {

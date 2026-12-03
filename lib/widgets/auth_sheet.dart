@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/refind_models.dart';
+import '../services/supabase_image_search_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 
@@ -18,10 +19,8 @@ Future<UserProfile?> showAuthSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (ctx) => _AuthSheetBody(
-      store: store,
-      initialSignUp: initialSignUp,
-    ),
+    builder: (ctx) =>
+        _AuthSheetBody(store: store, initialSignUp: initialSignUp),
   );
 }
 
@@ -29,10 +28,7 @@ class _AuthSheetBody extends StatefulWidget {
   final ReFindStore store;
   final bool initialSignUp;
 
-  const _AuthSheetBody({
-    required this.store,
-    required this.initialSignUp,
-  });
+  const _AuthSheetBody({required this.store, required this.initialSignUp});
 
   @override
   State<_AuthSheetBody> createState() => _AuthSheetBodyState();
@@ -44,6 +40,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
+  bool _submitting = false;
   String? _error;
 
   @override
@@ -60,8 +57,62 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_submitting) return;
     setState(() => _error = null);
+    final cloudAuth = SupabaseImageSearchService.instance;
+    if (cloudAuth.isConfigured) {
+      if (_isSignUp && _nameCtrl.text.trim().length < 2) {
+        setState(
+          () => _error = 'Please enter your name (at least 2 characters).',
+        );
+        return;
+      }
+      if (!RegExp(
+        r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+      ).hasMatch(_emailCtrl.text.trim())) {
+        setState(() => _error = 'Please enter a valid email address.');
+        return;
+      }
+      if (_passwordCtrl.text.length < 6 || _passwordCtrl.text.length > 128) {
+        setState(
+          () => _error = 'Password must be between 6 and 128 characters.',
+        );
+        return;
+      }
+      setState(() => _submitting = true);
+      try {
+        final UserProfile? user;
+        if (_isSignUp) {
+          user = await cloudAuth.createAccount(
+            name: _nameCtrl.text,
+            email: _emailCtrl.text,
+            password: _passwordCtrl.text,
+          );
+          if (user == null) {
+            setState(
+              () => _error =
+                  'Account created. Check your email to confirm it, then sign in.',
+            );
+            return;
+          }
+        } else {
+          user = await cloudAuth.signInWithPassword(
+            email: _emailCtrl.text,
+            password: _passwordCtrl.text,
+          );
+        }
+
+        await widget.store.initializeCloudAccount(user);
+        if (mounted) Navigator.of(context).pop(user);
+      } catch (error) {
+        if (mounted) setState(() => _error = error.toString());
+      } finally {
+        if (mounted) setState(() => _submitting = false);
+      }
+      return;
+    }
+
     if (_isSignUp) {
       final result = widget.store.registerAccount(
         name: _nameCtrl.text,
@@ -149,11 +200,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
               _isSignUp
                   ? 'Save your reports, watchlists, and handover passes under your own account.'
                   : 'Welcome back — enter your email and password to continue.',
-              style: ReFindTypography.body(
-                context,
-                size: 13.5,
-                color: p.muted,
-              ),
+              style: ReFindTypography.body(context, size: 13.5, color: p.muted),
             ),
 
             const SizedBox(height: 16),
@@ -308,7 +355,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
               width: double.infinity,
               height: 48,
               child: FilledButton(
-                onPressed: _submit,
+                onPressed: _submitting ? null : _submit,
                 style: FilledButton.styleFrom(
                   backgroundColor: p.primaryButtonBg,
                   foregroundColor: p.primaryButtonFg,
@@ -316,15 +363,21 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
                     borderRadius: BorderRadius.circular(13),
                   ),
                 ),
-                child: Text(
-                  _isSignUp ? 'Create account' : 'Sign in',
-                  style: ReFindTypography.body(
-                    context,
-                    size: 15,
-                    weight: FontWeight.w700,
-                    color: p.primaryButtonFg,
-                  ),
-                ),
+                child: _submitting
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        _isSignUp ? 'Create account' : 'Sign in',
+                        style: ReFindTypography.body(
+                          context,
+                          size: 15,
+                          weight: FontWeight.w700,
+                          color: p.primaryButtonFg,
+                        ),
+                      ),
               ),
             ),
           ],

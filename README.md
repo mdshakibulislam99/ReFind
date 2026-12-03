@@ -12,7 +12,7 @@ Photo matching uses BigModel as the primary decision-maker. Without Supabase, th
 - **Visual Match Studio (`Visual Match`)**: Select a search area on the map or search for a place, then check open report photos with BigModel. Local visual/context rankings are a fallback for AI errors; a successful scan with no positive verdict shows “Nothing found.” Also supports report comparison and route context.
 - **Map & Route Retracer (`Campus Map`)**: Shows report pins and visited-route context. Campus landmarks and sample reports are illustrative demo content, not a required region.
 - **3-Step Reporting & Private Ownership Verification**: Upload up to 4 item photos, select any approximate map point or place and time window, and set a private verification question that claimants must answer before proceeding with a handover.
-- **My Cases & Account (`My Cases`)**: Manage your published reports, confirm reunions, switch between Student Profile and Guest mode, toggle Light/Dark themes, and inspect handover conversations.
+- **My Cases & Account (`My Cases`)**: Manage reports saved to your account, confirm reunions, sign in/out, toggle Light/Dark themes, and inspect handover conversations.
 
 ## AMap (高德地图) Configuration
 
@@ -50,7 +50,7 @@ For hosted deployments, run the proxy behind authentication and rate limiting, b
 
 The Supabase integration stores report photos in a private bucket, asks BigModel to create a visual profile once per changed report photo, and retrieves a bounded shortlist using visual-profile similarity plus the selected loss-area radius and visited-route stops. BigModel then verifies at most four nearby/route candidates and four visually similar candidates outside that area. This avoids scanning every report on each search, but **the shortlist is not exhaustive**: a missed result can be unindexed or rank below the retrieval limit. The visual profile is descriptive metadata, not a learned image embedding.
 
-1. Create a Supabase project and enable **Anonymous Sign-Ins** under Authentication settings.
+1. Create a Supabase project and enable **Email** sign-in under Authentication providers. ReFind uses Supabase Auth for real email/password accounts; it does not create anonymous accounts for cloud features. Decide whether email confirmation should be required, and configure production SMTP so verification and password-recovery messages are deliverable.
 2. Install the Supabase CLI, log in, then link the project and apply the migration:
 
    ```sh
@@ -64,6 +64,7 @@ The Supabase integration stores report photos in a private bucket, asks BigModel
 
    ```sh
    supabase functions deploy index-report
+   supabase functions deploy browse-reports
    supabase functions deploy search-photo
    supabase functions deploy verify-photo
    supabase functions deploy delete-report
@@ -75,9 +76,11 @@ The Supabase integration stores report photos in a private bucket, asks BigModel
    flutter run -d chrome --dart-define-from-file=.env.supabase
    ```
 
-New and edited reports are uploaded and indexed when saved. Reports already stored in this app's local browser/device are not automatically uploaded; re-save those reports after configuring Supabase if you want them indexed. Photos remain private in Storage, and signed links are short-lived. The app creates an anonymous Supabase session; this is device-scoped and does not provide cross-device account recovery or a complete cloud claim/handover workflow.
+Users must create an account or sign in before creating reports or running cloud photo search. Each report's full private data is saved under its authenticated account with row-level security; its photos are stored privately and indexed once for visual retrieval. On sign-in, the app restores the account's reports, claims, and conversations. Sanitized open found listings are served separately from private owner records. Verification answers and handover messages are readable only by the report owner and claimant.
 
-Before public launch, add rate limiting and abuse controls for anonymous sign-ups and BigModel Edge Function calls. Searching can use up to one query-profile call plus eight candidate-verification calls; indexing uses one profile call per new/changed report photo. A successful zero-match response means no confirmed match was found in the retrieved shortlist, not proof that no report exists.
+The account workspace also syncs saved reports, visited routes, match alerts, and preferences across devices. On the first cloud sign-in, the app merges the existing device's saved state and attempts to migrate user-created local reports. Reports whose original photo bytes are no longer available are not silently discarded: the account screen reports the migration error and provides a retry action. Built-in demo reports are never migrated as user-owned data.
+
+Before public launch, add rate limiting and abuse controls for account sign-ups and BigModel Edge Function calls. Searching can use up to one query-profile call plus eight candidate-verification calls; indexing uses one profile call per new/changed report photo. A successful zero-match response means no confirmed match was found in the retrieved shortlist, not proof that no report exists.
 
 ## Production AMap Setup
 

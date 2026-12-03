@@ -12,9 +12,12 @@ major_version = 17
 [auth]
 enabled = true
 enable_signup = true
-enable_anonymous_sign_ins = true
+enable_anonymous_sign_ins = false
 
 [functions.index-report]
+verify_jwt = true
+
+[functions.browse-reports]
 verify_jwt = true
 
 [functions.search-photo]

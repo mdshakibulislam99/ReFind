@@ -37,6 +37,20 @@ Deno.serve(async (request: Request) => {
       .eq("report_id", reportId);
     if (deleteError) throw new Error("Could not remove report photo index.");
 
+    const { error: reportError } = await admin
+      .from("user_reports")
+      .delete()
+      .eq("owner_id", userId)
+      .eq("report_id", reportId);
+    if (reportError) throw new Error("Could not remove saved report.");
+
+    const { error: listingError } = await admin
+      .from("public_report_listings")
+      .delete()
+      .eq("owner_id", userId)
+      .eq("report_id", reportId);
+    if (listingError) throw new Error("Could not remove public report listing.");
+
     const paths = (rows ?? []).map((row) => row.photo_path);
     if (paths.length > 0) {
       const { error: storageError } = await admin.storage.from(bucket).remove(paths);

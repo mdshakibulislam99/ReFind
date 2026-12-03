@@ -1082,6 +1082,20 @@ void main() {
           addTearDown(tester.view.resetDevicePixelRatio);
 
           final store = ReFindStore(storage: LocalStorageService.memory());
+          store.activateCloudAccount(
+            const UserProfile(
+              name: 'Alex Chen',
+              studentId: 'RF-123456',
+              email: 'alex@example.com',
+              isGuest: false,
+              matchAlerts: true,
+            ),
+          );
+          store.replaceCloudReports([
+            buildInitialReports().firstWhere(
+              (report) => report.id == 'rep-103',
+            ),
+          ]);
           // Create an approved claim with handover code so Notifications & Handover Pass show rich state
           store.sendMessage(
             reportId: 'rep-103',
@@ -1140,6 +1154,10 @@ void main() {
         expect(find.text('Compare a report'), findsOneWidget);
 
         // Tap first report directly to enter comparison studio
+        await tester.ensureVisible(
+          find.text('Matte navy insulated water bottle').first,
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Matte navy insulated water bottle').first);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -1193,6 +1211,67 @@ void main() {
   });
 
   group('Account Creation, Sign In & Sign Out', () {
+    test(
+      'cloud account restores only its own reports into the account store',
+      () {
+        final store = ReFindStore(storage: LocalStorageService.memory());
+        expect(store.isSignedIn, isFalse);
+
+        store.activateCloudAccount(
+          const UserProfile(
+            name: 'Alex Chen',
+            studentId: 'RF-123456',
+            email: 'alex@example.com',
+            isGuest: false,
+            matchAlerts: true,
+          ),
+        );
+        final cloudReport = ItemReport.fromJson({
+          ...buildInitialReports().first.toJson(includeBinaryPhotos: false),
+          'id': 'account-report-1',
+          'isMine': true,
+        });
+
+        store.replaceCloudReports([cloudReport]);
+
+        expect(store.user.email, 'alex@example.com');
+        expect(store.findById('account-report-1')?.isMine, isTrue);
+        expect(store.activeMyCasesCount, 1);
+        expect(
+          store.reports.any(
+            (report) => report.isMine && report.id != 'account-report-1',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('keeps local reports visible when cloud migration is pending', () {
+      final store = ReFindStore(storage: LocalStorageService.memory());
+      final pendingReport = ItemReport.fromJson({
+        ...buildInitialReports().first.toJson(includeBinaryPhotos: false),
+        'id': 'pending-local-report',
+        'isMine': true,
+      });
+
+      store.activateCloudAccount(
+        const UserProfile(
+          name: 'Alex Chen',
+          studentId: 'RF-123456',
+          email: 'alex@example.com',
+          isGuest: false,
+          matchAlerts: true,
+        ),
+      );
+      store.replaceCloudWorkspace(
+        const [],
+        pendingLocalReports: [pendingReport],
+      );
+
+      expect(store.findById('pending-local-report'), isNotNull);
+      expect(store.findById('pending-local-report')?.isMine, isTrue);
+    });
+
     test(
       'registers salted account, persists across reload, excludes credentials from backup, and verifies login',
       () {

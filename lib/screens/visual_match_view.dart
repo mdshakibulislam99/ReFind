@@ -11,6 +11,7 @@ import '../services/zhipu_vision_service.dart';
 import '../state/refind_store.dart';
 import '../theme/refind_theme.dart';
 import '../widgets/amap_canvas.dart';
+import '../widgets/auth_sheet.dart';
 import '../widgets/item_media.dart';
 
 enum _CustomSearchScope {
@@ -167,6 +168,16 @@ class _VisualMatchViewState extends State<VisualMatchView> {
 
   Future<void> _pickPhoto(ImageSource source) async {
     try {
+      final cloud = SupabaseImageSearchService.instance;
+      if (cloud.isConfigured && !cloud.hasAuthenticatedUser) {
+        final user = await showAuthSheet(
+          context,
+          store: widget.store,
+          initialSignUp: true,
+        );
+        if (user == null || !mounted) return;
+      }
+
       final file = await _picker.pickImage(
         source: source,
         maxWidth: 1200,

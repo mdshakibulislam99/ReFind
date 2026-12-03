@@ -100,20 +100,21 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
       ),
     );
     if (confirmed == true && mounted) {
-      String? cloudError;
-      try {
-        await SupabaseImageSearchService.instance.deleteReport(report.id);
-      } catch (error) {
-        cloudError = error.toString();
+      final cloud = SupabaseImageSearchService.instance;
+      if (cloud.isConfigured) {
+        try {
+          await cloud.deleteReport(report.id);
+        } catch (error) {
+          if (mounted) {
+            _showToast('Cloud deletion failed; report was kept: $error');
+          }
+          return;
+        }
       }
-      if (!mounted) return;
       widget.store.deleteReport(report.id);
+      if (!mounted) return;
       Navigator.of(context).pop();
-      _showToast(
-        cloudError == null
-            ? '${report.caseCode} removed.'
-            : '${report.caseCode} removed locally, but cloud deletion failed: $cloudError',
-      );
+      _showToast('${report.caseCode} removed.');
     }
   }
 
@@ -178,7 +179,11 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
       widget.store.persistReportPhotoPaths(indexed.id, indexed.photos);
     } catch (error) {
       if (mounted) {
-        _showToast('Saved locally, but cloud indexing failed: $error');
+        _showToast(
+          error is ReportPhotoIndexingException
+              ? error.toString()
+              : 'Cloud report sync failed: $error',
+        );
       }
     }
   }
@@ -268,8 +273,10 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
         final p = context.palette;
         final zone = getCampusZone(report.buildingId);
         final isReunited = report.status == ReportStatus.reunited;
+        final supportsHandover = report.type == ReportType.found;
         final unlocked =
-            report.isMine || report.verifiedByCurrentUser || isReunited;
+            supportsHandover &&
+            (report.isMine || report.verifiedByCurrentUser || isReunited);
         final isInKnownCampusArea =
             geoDistanceMeters(report.lat, report.lng, zone.lat, zone.lng) <=
             1000;
@@ -576,7 +583,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                 ),
                               ),
                             ),
-                            if (unlocked) ...[
+                            if (unlocked && report.isMine) ...[
                               const SizedBox(width: 10),
                               Expanded(
                                 child: SizedBox(
@@ -645,7 +652,8 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                         ),
 
                       // Handover Code / Claim Review Card
-                      if (!isReunited &&
+                      if (supportsHandover &&
+                          !isReunited &&
                           (report.handoverCode != null ||
                               report.claimStatus != ClaimStatus.none)) ...[
                         const SizedBox(height: 14),
@@ -774,8 +782,9 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                   ),
                                 ),
                               ],
-                              if (report.claimStatus ==
-                                  ClaimStatus.pending) ...[
+                              if (report.isMine &&
+                                  report.claimStatus ==
+                                      ClaimStatus.pending) ...[
                                 const SizedBox(height: 10),
                                 Row(
                                   children: [
@@ -839,7 +848,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                       const SizedBox(height: 22),
 
                       // Verification Gate or Handover Chat (Unified Light/Dark Theme)
-                      if (!unlocked)
+                      if (supportsHandover && !unlocked)
                         Container(
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
@@ -858,12 +867,14 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                                     color: p.brand,
                                   ),
                                   const SizedBox(width: 8),
-                                  Text(
-                                    'Verify ownership to chat',
-                                    style: ReFindTypography.body(
-                                      context,
-                                      size: 14,
-                                      weight: FontWeight.w700,
+                                  Expanded(
+                                    child: Text(
+                                      'Verify ownership to chat',
+                                      style: ReFindTypography.body(
+                                        context,
+                                        size: 14,
+                                        weight: FontWeight.w700,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -925,7 +936,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                             ],
                           ),
                         )
-                      else ...[
+                      else if (unlocked) ...[
                         Text(
                           'Safe handover chat',
                           style: ReFindTypography.sectionTitle(context),
@@ -1136,7 +1147,18 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                             ],
                           ),
                         ],
-                      ],
+                      ] else
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          child: Text(
+                            'Claim and handover conversations are available for found-item reports. This listing can still be considered as a match.',
+                            style: ReFindTypography.body(
+                              context,
+                              size: 13,
+                              color: p.muted,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),

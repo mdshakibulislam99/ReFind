@@ -76,8 +76,15 @@ class _MyCasesViewState extends State<MyCasesView> {
     }
   }
 
-  void _signOut() {
+  Future<void> _signOut() async {
+    try {
+      await SupabaseImageSearchService.instance.signOut();
+    } catch (error) {
+      _showToast('Could not sign out: $error');
+      return;
+    }
     widget.store.signOut();
+    if (!mounted) return;
     _syncControllersFromUser();
     setState(() {
       _profileError = null;
@@ -143,8 +150,17 @@ class _MyCasesViewState extends State<MyCasesView> {
     _showToast('Profile saved.');
   }
 
-  void _toggleGuest() {
+  Future<void> _toggleGuest() async {
     final u = widget.store.user;
+    if (SupabaseImageSearchService.instance.isConfigured) {
+      if (u.isGuest) {
+        await _openAuthSheet(initialSignUp: true);
+      } else {
+        await _signOut();
+      }
+      return;
+    }
+
     if (u.isGuest) {
       const student = UserProfile(
         name: 'MD Golam Mahbub Shihab',
@@ -199,7 +215,11 @@ class _MyCasesViewState extends State<MyCasesView> {
       widget.store.persistReportPhotoPaths(indexed.id, indexed.photos);
     } catch (error) {
       if (mounted) {
-        _showToast('Saved locally, but cloud indexing failed: $error');
+        _showToast(
+          error is ReportPhotoIndexingException
+              ? error.toString()
+              : 'Cloud report sync failed: $error',
+        );
       }
     }
   }
@@ -229,19 +249,20 @@ class _MyCasesViewState extends State<MyCasesView> {
       ),
     );
     if (confirmed == true) {
-      String? cloudError;
-      try {
-        await SupabaseImageSearchService.instance.deleteReport(report.id);
-      } catch (error) {
-        cloudError = error.toString();
+      final cloud = SupabaseImageSearchService.instance;
+      if (cloud.isConfigured) {
+        try {
+          await cloud.deleteReport(report.id);
+        } catch (error) {
+          if (mounted) {
+            _showToast('Cloud deletion failed; report was kept: $error');
+          }
+          return;
+        }
       }
-      if (!mounted) return;
       widget.store.deleteReport(report.id);
-      _showToast(
-        cloudError == null
-            ? '${report.caseCode} deleted.'
-            : '${report.caseCode} deleted locally, but cloud deletion failed: $cloudError',
-      );
+      if (!mounted) return;
+      _showToast('${report.caseCode} deleted.');
     }
   }
 
@@ -388,71 +409,89 @@ class _MyCasesViewState extends State<MyCasesView> {
                           ],
                         ),
                       ),
-                      TextButton(
-                        onPressed: () => setState(() {
-                          _profileError = null;
-                          _editingProfile = !_editingProfile;
-                        }),
-                        child: Text(_editingProfile ? 'Close' : 'Edit'),
-                      ),
+                      if (!SupabaseImageSearchService.instance.isConfigured)
+                        TextButton(
+                          onPressed: () => setState(() {
+                            _profileError = null;
+                            _editingProfile = !_editingProfile;
+                          }),
+                          child: Text(_editingProfile ? 'Close' : 'Edit'),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 40,
-                          child: FilledButton(
-                            onPressed: () =>
-                                _openAuthSheet(initialSignUp: true),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: p.primaryButtonBg,
-                              foregroundColor: p.primaryButtonFg,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
+                  if (widget.store.isSignedIn)
+                    SizedBox(
+                      width: double.infinity,
+                      height: 40,
+                      child: OutlinedButton(
+                        onPressed: _signOut,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.ink,
+                          side: BorderSide(color: p.borderStrong),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                        ),
+                        child: const Text('Sign out'),
+                      ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SizedBox(
+                            height: 40,
+                            child: FilledButton(
+                              onPressed: () =>
+                                  _openAuthSheet(initialSignUp: true),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.primaryButtonBg,
+                                foregroundColor: p.primaryButtonFg,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
+                              child: const Text(
+                                'Create account',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ),
-                            child: const Text(
-                              'Create account',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: SizedBox(
-                          height: 40,
-                          child: OutlinedButton(
-                            onPressed: widget.store.isSignedIn
-                                ? _signOut
-                                : () => _openAuthSheet(initialSignUp: false),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: p.ink,
-                              side: BorderSide(color: p.borderStrong),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SizedBox(
+                            height: 40,
+                            child: OutlinedButton(
+                              onPressed: () =>
+                                  _openAuthSheet(initialSignUp: false),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: p.ink,
+                                side: BorderSide(color: p.borderStrong),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
+                              child: const Text(
+                                'Sign in',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ),
-                            child: Text(
-                              widget.store.isSignedIn ? 'Sign out' : 'Sign in',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  if (_editingProfile) ...[
+                      ],
+                    ),
+                  if (_editingProfile &&
+                      !SupabaseImageSearchService.instance.isConfigured) ...[
                     const SizedBox(height: 14),
                     if (_profileError != null) ...[
                       Container(
@@ -514,8 +553,14 @@ class _MyCasesViewState extends State<MyCasesView> {
                         ),
                         const SizedBox(width: 10),
                         TextButton(
-                          onPressed: _toggleGuest,
-                          child: Text(u.isGuest ? 'Use student' : 'Guest mode'),
+                          onPressed: () => unawaited(_toggleGuest()),
+                          child: Text(
+                            SupabaseImageSearchService.instance.isConfigured
+                                ? (u.isGuest
+                                      ? 'Create account / sign in'
+                                      : 'Sign out')
+                                : (u.isGuest ? 'Use student' : 'Guest mode'),
+                          ),
                         ),
                       ],
                     ),
@@ -523,6 +568,41 @@ class _MyCasesViewState extends State<MyCasesView> {
                 ],
               ),
             ),
+            if (widget.store.cloudSyncError case final error?) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.lost.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.lost.withValues(alpha: 0.3)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      error,
+                      style: ReFindTypography.body(
+                        context,
+                        size: 12.5,
+                        color: p.lost,
+                      ),
+                    ),
+                    if (!widget.store.user.isGuest)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: () => unawaited(
+                            widget.store.retryCloudAccountInitialization(),
+                          ),
+                          child: const Text('Retry account sync'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
 
             const SizedBox(height: 14),
 

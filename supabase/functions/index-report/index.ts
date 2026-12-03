@@ -87,6 +87,13 @@ Deno.serve(async (request: Request) => {
       lat,
       lng,
     });
+    const publicReportPayload = {
+      ...reportPayload,
+      photos: photoEntries.map((photo) => ({
+        label: "Found item photo",
+        storagePath: photo.path,
+      })),
+    };
 
     for (const photo of photoEntries) {
       const { data: file, error: downloadError } = await admin.storage
@@ -165,6 +172,29 @@ Deno.serve(async (request: Request) => {
         stale.photo_path,
       ]);
       if (storageError) throw new Error("Could not remove stale report photo.");
+    }
+
+    if (reportStatus === "open" && report.flagged !== true) {
+      const { error: listingError } = await admin
+        .from("public_report_listings")
+        .upsert({
+          owner_id: userId,
+          report_id: reportId,
+          public_id: `cloud-${userId}-${reportId}`,
+          report_type: reportType,
+          report_status: reportStatus,
+          flagged: false,
+          report_payload: publicReportPayload,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "owner_id,report_id" });
+      if (listingError) throw new Error("Could not publish the report listing.");
+    } else {
+      const { error: listingError } = await admin
+        .from("public_report_listings")
+        .delete()
+        .eq("owner_id", userId)
+        .eq("report_id", reportId);
+      if (listingError) throw new Error("Could not remove the public listing.");
     }
 
     return jsonResponse(200, {
@@ -257,7 +287,14 @@ function toPublicReportPayload(
     reporterName: "Campus User",
     reporterId: "CLOUD",
     isMine: false,
-    verificationQuestion: "Describe one distinctive detail not visible in the listing.",
+    verificationQuestion: readRequiredString(
+      report.verificationQuestion,
+      "report.verificationQuestion",
+      500,
+    ),
+    verifiedByCurrentUser: false,
+    claimStatus: "none",
+    messages: [],
     flagged: report.flagged === true,
   };
 }

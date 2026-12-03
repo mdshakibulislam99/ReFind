@@ -317,7 +317,9 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
             SnackBar(
               behavior: SnackBarBehavior.floating,
               content: Text(
-                'Saved on this device, but cloud photo indexing failed: $error',
+                error is ReportPhotoIndexingException
+                    ? error.toString()
+                    : 'Cloud report save failed: $error',
               ),
             ),
           );

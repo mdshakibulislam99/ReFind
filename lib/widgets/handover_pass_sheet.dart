@@ -252,9 +252,10 @@ class _HandoverPassContent extends StatelessWidget {
                       'Match the pickup code and student ID before handing over.',
                 ),
                 const SizedBox(height: 6),
-                const _CheckLine(
-                  text:
-                      'Tap Confirm Returned below so both sides get a clean receipt.',
+                _CheckLine(
+                  text: report.isMine
+                      ? 'Tap Confirm Returned below so both sides get a clean receipt.'
+                      : 'The report owner will confirm once the item is safely returned.',
                 ),
 
                 const SizedBox(height: 18),
@@ -280,7 +281,7 @@ class _HandoverPassContent extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (!isReunited) ...[
+                    if (!isReunited && report.isMine) ...[
                       const SizedBox(width: 10),
                       Expanded(
                         child: SizedBox(
@@ -310,7 +311,9 @@ class _HandoverPassContent extends StatelessWidget {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text(
-                                          'Returned locally, but cloud indexing failed: $error',
+                                          error is ReportPhotoIndexingException
+                                              ? error.toString()
+                                              : 'Cloud report sync failed: $error',
                                         ),
                                       ),
                                     );

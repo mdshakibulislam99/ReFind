@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -14,7 +15,6 @@ import 'theme/refind_theme.dart';
 import 'widgets/auth_sheet.dart';
 import 'widgets/campus_desks_sheet.dart';
 import 'widgets/case_detail_sheet.dart';
-import 'widgets/item_media.dart';
 import 'widgets/report_modal.dart';
 
 Future<void> main() async {
@@ -95,16 +95,120 @@ class ReFindApp extends StatefulWidget {
 class _ReFindAppState extends State<ReFindApp> {
   late final ReFindStore _store;
   late final bool _ownsStore;
+  int _cloudInitializationGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     _ownsStore = widget.store == null;
     _store = widget.store ?? ReFindStore();
+    final cloud = SupabaseImageSearchService.instance;
+    if (cloud.isConfigured) {
+      _store.configureCloudAccount(
+        initializeAccount: _initializeCloudAccount,
+        writeAccountState: cloud.syncAccountState,
+        writeClaimMutation: cloud.syncClaimMutation,
+      );
+    }
+    if (cloud.isConfigured) {
+      final user = cloud.currentUserProfile;
+      if (user == null) {
+        _store.signOut();
+      } else {
+        unawaited(_initializeCloudAccount(user));
+      }
+    }
+  }
+
+  Future<void> _initializeCloudAccount(UserProfile user) async {
+    final cloud = SupabaseImageSearchService.instance;
+    final generation = ++_cloudInitializationGeneration;
+    final localState = _store.exportAccountState();
+    final localReports = _store.localReportsForMigration;
+    _store.disposeCloudAccount();
+    _store.activateCloudAccount(user);
+    var workspaceInstalled = false;
+
+    try {
+      var workspace = await cloud.loadAccountWorkspace();
+      if (!_isCurrentCloudAccount(cloud, user, generation)) return;
+      final existingReports = {
+        for (final report in workspace.reports)
+          if (report.isMine) report.id: report,
+      };
+      final migrationErrors = <String>[];
+      final pendingLocalReports = <ItemReport>[];
+      var migratedReports = false;
+      for (final report in localReports) {
+        if (!_isCurrentCloudAccount(cloud, user, generation)) return;
+        try {
+          await cloud.indexReport(existingReports[report.id] ?? report);
+          migratedReports = true;
+        } catch (error) {
+          migrationErrors.add('${report.caseCode}: $error');
+          if (!existingReports.containsKey(report.id)) {
+            pendingLocalReports.add(report);
+          }
+        }
+      }
+      if (migratedReports) {
+        workspace = await cloud.loadAccountWorkspace();
+        if (!_isCurrentCloudAccount(cloud, user, generation)) return;
+      }
+      if (!_isCurrentCloudAccount(cloud, user, generation)) return;
+      _store.mergeCloudAccountState(
+        remoteState: workspace.accountState,
+        localState: localState,
+      );
+      _store.replaceCloudWorkspace(
+        workspace.reports,
+        pendingLocalReports: pendingLocalReports,
+      );
+      workspaceInstalled = true;
+      _store.configureCloudAccount(
+        initializeAccount: _initializeCloudAccount,
+        writeAccountState: cloud.syncAccountState,
+        writeClaimMutation: cloud.syncClaimMutation,
+      );
+      await cloud.syncAccountState(_store.exportAccountState());
+      if (!_isCurrentCloudAccount(cloud, user, generation)) return;
+      if (migrationErrors.isNotEmpty) {
+        _store.setCloudSyncError(
+          'Some older device reports could not be migrated: ${migrationErrors.join('; ')}',
+        );
+      }
+    } catch (error) {
+      if (_isCurrentCloudAccount(cloud, user, generation)) {
+        if (!workspaceInstalled) {
+          _store.mergeCloudAccountState(
+            remoteState: const {},
+            localState: localState,
+          );
+          _store.replaceCloudWorkspace(
+            const [],
+            pendingLocalReports: localReports,
+          );
+        }
+        _store.setCloudSyncError(
+          'Signed in, but account data could not be loaded: $error',
+        );
+      }
+    }
+  }
+
+  bool _isCurrentCloudAccount(
+    SupabaseImageSearchService cloud,
+    UserProfile user,
+    int generation,
+  ) {
+    return mounted &&
+        generation == _cloudInitializationGeneration &&
+        cloud.currentUserProfile?.email == user.email;
   }
 
   @override
   void dispose() {
+    _store.disposeCloudAccount();
     if (_ownsStore) {
       _store.dispose();
     }
@@ -134,6 +238,11 @@ class _ReFindShell extends StatelessWidget {
   const _ReFindShell({required this.store});
 
   Future<void> _openReport(BuildContext context, ReportType type) async {
+    final cloud = SupabaseImageSearchService.instance;
+    if (cloud.isConfigured && !cloud.hasAuthenticatedUser) {
+      final user = await _openAuth(context);
+      if (user == null || !context.mounted) return;
+    }
     final created = await showReportModal(
       context,
       store: store,
@@ -190,78 +299,10 @@ class _ReFindShell extends StatelessWidget {
   }
 
   void _openDetail(BuildContext context, ItemReport report) {
-    if (store.findById(report.id) != null) {
-      showCaseDetailSheet(context, store: store, reportId: report.id);
-      return;
+    if (store.findById(report.id) == null) {
+      store.upsertPublicReport(report);
     }
-
-    final p = context.palette;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: p.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: p.borderStrong,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            ItemMedia(
-              photo: report.photos.isNotEmpty ? report.photos.first : null,
-              category: report.category,
-              colorValue: report.colorValue,
-              colorName: report.colorName,
-              aspectRatio: 16 / 10,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              report.title,
-              style: ReFindTypography.display(context, size: 20),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '${report.caseCode} · ${report.colorName} ${report.category.label}',
-              style: ReFindTypography.body(context, size: 13, color: p.muted),
-            ),
-            if (report.locationNote.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                report.locationNote,
-                style: ReFindTypography.body(context, size: 13),
-              ),
-            ],
-            if (report.description.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                report.description,
-                style: ReFindTypography.body(context, size: 13, color: p.muted),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Text(
-              'This is a public cloud listing. Claim and handover actions are available only for reports saved in this device’s account.',
-              style: ReFindTypography.body(context, size: 12, color: p.muted),
-            ),
-          ],
-        ),
-      ),
-    );
+    showCaseDetailSheet(context, store: store, reportId: report.id);
   }
 
   void _openNotifications(BuildContext context) {
@@ -280,7 +321,7 @@ class _ReFindShell extends StatelessWidget {
     );
   }
 
-  Future<void> _openAuth(
+  Future<UserProfile?> _openAuth(
     BuildContext context, {
     bool initialSignUp = true,
   }) async {
@@ -300,6 +341,7 @@ class _ReFindShell extends StatelessWidget {
         ),
       );
     }
+    return user;
   }
 
   @override
@@ -458,7 +500,7 @@ class _ReFindShell extends StatelessWidget {
                             child: OutlinedButton.icon(
                               onPressed: () => _openAuth(
                                 context,
-                                initialSignUp: store.isSignedIn,
+                                initialSignUp: !store.isSignedIn,
                               ),
                               icon: Icon(
                                 store.isSignedIn
@@ -508,7 +550,7 @@ class _ReFindShell extends StatelessWidget {
                               tooltip: 'Account & sign in',
                               onPressed: () => _openAuth(
                                 context,
-                                initialSignUp: store.isSignedIn,
+                                initialSignUp: !store.isSignedIn,
                               ),
                               icon: Icon(
                                 store.isSignedIn
