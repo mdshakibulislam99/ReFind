@@ -1,0 +1,303 @@
+import { geoDistanceMeters } from "./geo";
+import type {
+  ItemPhoto,
+  ItemReport,
+  MatchCandidate,
+  MatchScoreBreakdown,
+  VisitedRouteStop,
+} from "../types/refind";
+
+export interface MatchQueryInput {
+  reportId?: string;
+  targetType?: "lost" | "found" | "all";
+  category?: string;
+  colorName?: string;
+  brand?: string;
+  keywords?: string;
+  lat: number;
+  lng: number;
+  occurredAt?: string;
+  visitedStops?: VisitedRouteStop[];
+}
+
+function tokenize(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2),
+  );
+}
+
+export function rankCandidates(
+  query: MatchQueryInput,
+  allReports: ItemReport[],
+): MatchCandidate[] {
+  const queryTime = query.occurredAt ? Date.parse(query.occurredAt) : Date.now();
+  const queryTokens = tokenize(
+    `${query.brand ?? ""} ${query.keywords ?? ""}`,
+  );
+  const stops = query.visitedStops ?? [];
+
+  const eligible = allReports.filter((r) => {
+    if (r.status !== "open" || r.flagged) return false;
+    if (query.reportId && r.id === query.reportId) return false;
+    if (query.targetType && query.targetType !== "all") {
+      return r.type === query.targetType;
+    }
+    return true;
+  });
+
+  const preliminary = eligible.map((report) => {
+    const categoryPoints =
+      query.category && report.category === query.category ? 30 : 0;
+    const colorPoints =
+      query.colorName &&
+      report.colorName.toLowerCase() === query.colorName.toLowerCase()
+        ? 18
+        : 0;
+
+    const candTokens = tokenize(
+      `${report.title} ${report.brand} ${report.description} ${report.visualTags.join(" ")}`,
+    );
+    let overlap = 0;
+    for (const tok of queryTokens) {
+      if (candTokens.has(tok)) overlap++;
+    }
+    const brandKeywordPoints = Math.min(18, overlap * 6);
+
+    const directDistance = geoDistanceMeters(
+      query.lat,
+      query.lng,
+      report.lat,
+      report.lng,
+    );
+
+    let bestRouteDist: number | null = null;
+    let bestStopLabel: string | null = null;
+    for (const stop of stops) {
+      const d = geoDistanceMeters(stop.lat, stop.lng, report.lat, report.lng);
+      if (bestRouteDist === null || d < bestRouteDist) {
+        bestRouteDist = d;
+        bestStopLabel = stop.label;
+      }
+    }
+
+    const effectiveDistance =
+      bestRouteDist !== null ? Math.min(directDistance, bestRouteDist) : directDistance;
+
+    let proximityPoints = 0;
+    if (effectiveDistance <= 250) proximityPoints = 22;
+    else if (effectiveDistance <= 800) proximityPoints = 18;
+    else if (effectiveDistance <= 2000) proximityPoints = 13;
+    else if (effectiveDistance <= 5000) proximityPoints = 8;
+    else if (effectiveDistance <= 12000) proximityPoints = 4;
+
+    const candTime = Date.parse(report.occurredAt);
+    const timeDeltaHours = Number.isNaN(candTime)
+      ? 24
+      : Math.abs(queryTime - candTime) / 3600000;
+
+    let timePoints = 0;
+    if (timeDeltaHours <= 3) timePoints = 12;
+    else if (timeDeltaHours <= 12) timePoints = 9;
+    else if (timeDeltaHours <= 48) timePoints = 6;
+    else if (timeDeltaHours <= 168) timePoints = 3;
+
+    const baselineScore = Math.min(
+      100,
+      categoryPoints + colorPoints + brandKeywordPoints,
+    );
+    const contextScore = Math.min(
+      100,
+      proximityPoints + timePoints + (bestRouteDist !== null && bestRouteDist < directDistance ? 8 : 0),
+    );
+    const combinedScore = Math.min(
+      100,
+      categoryPoints + colorPoints + brandKeywordPoints + proximityPoints + timePoints,
+    );
+
+    const parts: string[] = [];
+    if (categoryPoints > 0) parts.push("matching category");
+    if (colorPoints > 0) parts.push("matching color");
+    if (bestRouteDist !== null && bestRouteDist <= 600 && bestStopLabel) {
+      parts.push(`near route stop "${bestStopLabel}"`);
+    } else if (directDistance <= 1000) {
+      parts.push("close to search area");
+    }
+
+    const breakdown: MatchScoreBreakdown = {
+      combinedScore,
+      contextScore,
+      visualScore: null,
+      categoryPoints,
+      colorPoints,
+      brandKeywordPoints,
+      proximityPoints,
+      timePoints,
+      distanceMeters: directDistance,
+      routeDistanceMeters: bestRouteDist,
+      matchedRouteStopLabel: bestStopLabel,
+      timeDeltaHours,
+      baselineRank: 0,
+      combinedRank: 0,
+      summary:
+        parts.length > 0
+          ? `Matched on ${parts.join(", ")}`
+          : "Ranked by category, area, and timing",
+    };
+
+    return {
+      report,
+      baselineScore,
+      breakdown,
+    };
+  });
+
+  const byBaseline = [...preliminary].sort(
+    (a, b) => b.baselineScore - a.baselineScore,
+  );
+  const baselineRankMap = new Map<string, number>();
+  byBaseline.forEach((item, idx) => baselineRankMap.set(item.report.id, idx + 1));
+
+  const byCombined = [...preliminary].sort(
+    (a, b) => b.breakdown.combinedScore - a.breakdown.combinedScore,
+  );
+
+  return byCombined.map((item, idx) => ({
+    report: item.report,
+    breakdown: {
+      ...item.breakdown,
+      baselineRank: baselineRankMap.get(item.report.id) ?? idx + 1,
+      combinedRank: idx + 1,
+    },
+  }));
+}
+
+export function getPhotoSrc(photo?: ItemPhoto | null): string | null {
+  if (!photo) return null;
+  if (photo.previewDataUrl) return photo.previewDataUrl;
+  if (photo.thumbnailUrl) return photo.thumbnailUrl;
+  if (photo.remoteUrl) return photo.remoteUrl;
+  if (photo.bytesBase64) return `data:image/jpeg;base64,${photo.bytesBase64}`;
+  return null;
+}
+
+export function getFullPhotoSrc(photo?: ItemPhoto | null): string | null {
+  if (!photo) return null;
+  if (photo.previewDataUrl) return photo.previewDataUrl;
+  if (photo.remoteUrl) return photo.remoteUrl;
+  if (photo.thumbnailUrl) return photo.thumbnailUrl;
+  if (photo.bytesBase64) return `data:image/jpeg;base64,${photo.bytesBase64}`;
+  return null;
+}
+
+export async function compressImageFile(
+  file: File,
+  maxDimension = 1280,
+  quality = 0.84,
+): Promise<{ blob: Blob; dataUrl: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadHtmlImage(objectUrl);
+    const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas context unavailable.");
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Image compression failed."))),
+        "image/jpeg",
+        quality,
+      );
+    });
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    return { blob, dataUrl };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Could not load image: ${src.slice(0, 64)}`));
+    img.src = src;
+  });
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+) {
+  const srcRatio = img.width / img.height;
+  const dstRatio = dw / dh;
+  let sx = 0;
+  let sy = 0;
+  let sw = img.width;
+  let sh = img.height;
+  if (srcRatio > dstRatio) {
+    sw = img.height * dstRatio;
+    sx = (img.width - sw) / 2;
+  } else {
+    sh = img.width / dstRatio;
+    sy = (img.height - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+/**
+ * Stitches two item photos side-by-side (`LEFT: QUERY ITEM` | `RIGHT: CANDIDATE ITEM`)
+ * onto a 780x420 PNG base64 payload matching `verify-photo` edge function expectations.
+ */
+export async function stitchComparisonPairBase64(
+  leftSrc: string,
+  rightSrc: string,
+): Promise<string> {
+  const [leftImg, rightImg] = await Promise.all([
+    loadHtmlImage(leftSrc),
+    loadHtmlImage(rightSrc),
+  ]);
+
+  const canvasW = 780;
+  const headerH = 32;
+  const bodyH = 388;
+  const panelW = 384;
+  const dividerW = 12;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = canvasW;
+  canvas.height = headerH + bodyH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable.");
+
+  ctx.fillStyle = "#14181F";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = "#E5E7EB";
+  ctx.font = "bold 12px system-ui, sans-serif";
+  ctx.fillText("LEFT: QUERY ITEM", 12, 20);
+  ctx.fillText("RIGHT: CANDIDATE ITEM", panelW + dividerW + 12, 20);
+
+  drawCoverImage(ctx, leftImg, 0, headerH, panelW, bodyH);
+  drawCoverImage(ctx, rightImg, panelW + dividerW, headerH, panelW, bodyH);
+
+  ctx.fillStyle = "#0B0F17";
+  ctx.fillRect(panelW, headerH, dividerW, bodyH);
+
+  const dataUrl = canvas.toDataURL("image/png");
+  return dataUrl.split(",")[1] ?? "";
+}
