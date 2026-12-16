@@ -765,6 +765,40 @@ class ReFindStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void removeBuiltInDemoData() {
+    final demoReportIds = buildInitialReports()
+        .map((report) => report.id)
+        .toSet();
+    final demoStopIds = buildInitialVisitedRoutes()
+        .map((stop) => stop.id)
+        .toSet();
+    bool isDemoAlert(AutoMatchAlert alert) =>
+        demoReportIds.contains(alert.lostReportId) ||
+        demoReportIds.contains(alert.foundReportId);
+
+    final hadDemoData =
+        _reports.any(
+          (report) => !report.isMine && demoReportIds.contains(report.id),
+        ) ||
+        _visitedStops.any((stop) => demoStopIds.contains(stop.id)) ||
+        _autoMatchAlerts.any(isDemoAlert) ||
+        _lastCreatedAlerts.any(isDemoAlert) ||
+        _savedReportIds.any(demoReportIds.contains);
+    if (!hadDemoData) return;
+
+    _reports.removeWhere(
+      (report) => !report.isMine && demoReportIds.contains(report.id),
+    );
+    _visitedStops.removeWhere((stop) => demoStopIds.contains(stop.id));
+    _autoMatchAlerts.removeWhere(isDemoAlert);
+    _lastCreatedAlerts = _lastCreatedAlerts
+        .where((a) => !isDemoAlert(a))
+        .toList();
+    _savedReportIds.removeAll(demoReportIds);
+    _persist();
+    notifyListeners();
+  }
+
   VisitedRouteStop addVisitedStop({
     required String label,
     String area = '',

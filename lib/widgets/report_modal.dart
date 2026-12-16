@@ -60,7 +60,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
   NamedColor _color = kItemColors.first;
   bool _userPickedColor = false;
   String _buildingId = 'central-library';
-  LatLng _pickedLatLng = const LatLng(0, 0);
+  LatLng _pickedLatLng = const LatLng(kCampusCenterLat, kCampusCenterLng);
   bool _hasPickedLocation = false;
   final AMapController _pickerMapController = AMapController();
   AMapStyle _pickerMapStyle = AMapStyle.standard;
@@ -798,7 +798,7 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
           child: AMapCanvas(
             controller: _pickerMapController,
             initialCenter: _pickedLatLng,
-            initialZoom: _hasPickedLocation ? 16.0 : 2.5,
+            initialZoom: _hasPickedLocation ? 16.0 : 14.5,
             style: _pickerMapStyle,
             enableSearch: true,
             searchHint: 'Search any city, address, or landmark…',
@@ -823,7 +823,9 @@ class _ReportBottomSheetState extends State<_ReportBottomSheet> {
         ),
         const SizedBox(height: 10),
         Text(
-          'Pinned at $_pickedPlaceLabel (${_pickedLatLng.latitude.toStringAsFixed(4)}, ${_pickedLatLng.longitude.toStringAsFixed(4)})',
+          _hasPickedLocation
+              ? 'Selected location: $_pickedPlaceLabel'
+              : 'No location selected yet. Search or tap the map to choose one.',
           style: ReFindTypography.body(
             context,
             size: 12.5,

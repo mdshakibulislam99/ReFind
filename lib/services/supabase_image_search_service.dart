@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
@@ -123,6 +124,25 @@ class SupabaseImageSearchService {
     return _profileForUser(user);
   }
 
+  Future<void> sendPasswordResetEmail({required String email}) async {
+    if (!isConfigured) {
+      throw StateError('Supabase is not configured for password recovery.');
+    }
+    await _client.auth.resetPasswordForEmail(
+      email.trim().toLowerCase(),
+      redirectTo: kIsWeb ? Uri.base.origin : null,
+    );
+  }
+
+  Future<void> updatePassword({required String password}) async {
+    if (!hasAuthenticatedUser) {
+      throw StateError(
+        'Open the password recovery link before changing password.',
+      );
+    }
+    await _client.auth.updateUser(UserAttributes(password: password));
+  }
+
   Future<void> signOut() async {
     if (isConfigured && _client.auth.currentSession != null) {
       await _client.auth.signOut();
@@ -133,25 +153,92 @@ class SupabaseImageSearchService {
     final userId = _requireUserId();
     final rows = await _client
         .from('user_reports')
-        .select('report_payload')
+        .select('report_payload, created_at')
         .eq('owner_id', userId)
         .order('updated_at', ascending: false);
-    final reports = <ItemReport>[];
+    final reportPayloads = <Map<String, dynamic>>[];
+    final photoPaths = <String>{};
+    final thumbnailPaths = <String>{};
     for (final row in rows) {
       final payload = _record(row['report_payload'], 'saved report');
       payload['isMine'] = true;
+      payload['createdAt'] = row['created_at'] as String;
       final rawPhotos = payload['photos'];
       if (rawPhotos is List) {
-        final photos = <Map<String, dynamic>>[];
+        var firstStoredPath = true;
         for (final rawPhoto in rawPhotos) {
           if (rawPhoto is! Map) continue;
           final photo = rawPhoto.map((key, value) => MapEntry('$key', value));
           final path = photo['storagePath'];
           if (path is String && path.startsWith('$userId/')) {
-            final signed = await _client.storage
-                .from('report-photos')
-                .createSignedUrl(path, 3600);
-            photo['remoteUrl'] = signed;
+            photoPaths.add(path);
+            if (firstStoredPath) thumbnailPaths.add(path);
+            firstStoredPath = false;
+          }
+        }
+      }
+      reportPayloads.add(payload);
+    }
+
+    final signedUrlsFuture = photoPaths.isEmpty
+        ? Future.value(const <SignedUrlResult>[])
+        : _client.storage
+              .from('report-photos')
+              .createSignedUrlsResult(photoPaths.toList(), 3600);
+    final thumbnailUrlsFuture = Future.wait(
+      thumbnailPaths.map((path) async {
+        try {
+          final signed = await _client.storage
+              .from('report-photos')
+              .createSignedUrl(
+                path,
+                3600,
+                transform: const TransformOptions(
+                  width: 720,
+                  height: 720,
+                  resize: ResizeMode.contain,
+                  quality: 70,
+                ),
+              );
+          return MapEntry(path, signed);
+        } on StorageException catch (error) {
+          debugPrint(
+            'Could not create optimized report thumbnail for $path: $error',
+          );
+          return null;
+        }
+      }),
+    );
+    final signedUrls = <String, String>{};
+    for (final result in await signedUrlsFuture) {
+      switch (result) {
+        case SignedUrlSuccess(:final path, :final signedUrl):
+          signedUrls[path] = signedUrl;
+        case SignedUrlFailure(:final path, :final error):
+          throw StateError('Could not sign report photo "$path": $error');
+      }
+    }
+    final thumbnailUrls = <String, String>{
+      for (final result in await thumbnailUrlsFuture)
+        if (result != null) result.key: result.value,
+    };
+
+    final reports = <ItemReport>[];
+    for (final payload in reportPayloads) {
+      final rawPhotos = payload['photos'];
+      if (rawPhotos is List) {
+        final photos = <Map<String, dynamic>>[];
+        var firstStoredPath = true;
+        for (final rawPhoto in rawPhotos) {
+          if (rawPhoto is! Map) continue;
+          final photo = rawPhoto.map((key, value) => MapEntry('$key', value));
+          final path = photo['storagePath'];
+          if (path is String && signedUrls.containsKey(path)) {
+            photo['remoteUrl'] = signedUrls[path];
+            if (firstStoredPath) {
+              photo['thumbnailUrl'] = thumbnailUrls[path];
+              firstStoredPath = false;
+            }
           }
           photos.add(photo);
         }

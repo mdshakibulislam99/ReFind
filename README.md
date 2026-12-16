@@ -42,7 +42,9 @@ For local development without Supabase, the app uses Zhipu BigModel (`glm-4v-fla
 dart run tool/run_dev.dart
 ```
 
-The runner starts the local proxy and keeps the key out of the web bundle. In local-only mode, uploading a search photo checks open report photos sequentially. Only explicit AI-positive decisions are shown as matches. If a request or structured AI response fails, it clearly falls back to local rankings. These calls may be subject to provider rate limits or usage costs.
+The runner starts the local proxy and keeps the key out of the web bundle. It parses `.env.supabase` as `KEY=value` lines and passes the Supabase URL and public anon key to Flutter as Dart defines. Chrome runs on port `8080` by default so the same browser origin can restore its auth session after a restart; override this with `FLUTTER_WEB_PORT` in `.env` or `--web-port`. Without Supabase configuration, account creation is local to the browser and does not create a cloud account.
+
+In local-only mode, uploading a search photo checks open report photos sequentially. Only explicit AI-positive decisions are shown as matches. If a request or structured AI response fails, it clearly falls back to local rankings. These calls may be subject to provider rate limits or usage costs.
 
 For hosted deployments, run the proxy behind authentication and rate limiting, bind it only where needed, and set `ALLOWED_ORIGIN` to the exact app origin.
 
@@ -50,7 +52,7 @@ For hosted deployments, run the proxy behind authentication and rate limiting, b
 
 The Supabase integration stores report photos in a private bucket, asks BigModel to create a visual profile once per changed report photo, and retrieves a bounded shortlist using visual-profile similarity plus the selected loss-area radius and visited-route stops. BigModel then verifies at most four nearby/route candidates and four visually similar candidates outside that area. This avoids scanning every report on each search, but **the shortlist is not exhaustive**: a missed result can be unindexed or rank below the retrieval limit. The visual profile is descriptive metadata, not a learned image embedding.
 
-1. Create a Supabase project and enable **Email** sign-in under Authentication providers. ReFind uses Supabase Auth for real email/password accounts; it does not create anonymous accounts for cloud features. Decide whether email confirmation should be required, and configure production SMTP so verification and password-recovery messages are deliverable.
+1. Create a Supabase project and enable **Email** sign-in under Authentication providers. ReFind uses Supabase Auth for real email/password accounts; it does not create anonymous accounts for cloud features. Decide whether email confirmation should be required, and configure production SMTP so verification and password-recovery messages are deliverable. Set the Supabase Site URL and allow-list the app's local and deployed origins so recovery links return to ReFind.
 2. Install the Supabase CLI, log in, then link the project and apply the migration:
 
    ```sh
@@ -70,11 +72,13 @@ The Supabase integration stores report photos in a private bucket, asks BigModel
    supabase functions deploy delete-report
    ```
 
-5. Copy `.env.supabase.example` to the ignored `.env.supabase`, then set the project URL and **public anon key**. Build/run with:
+5. Copy `.env.supabase.example` to the ignored `.env.supabase`, then set the project URL and **public anon key**. For local development, start the app with:
 
    ```sh
-   flutter run -d chrome --dart-define-from-file=.env.supabase
+   dart run tool/run_dev.dart
    ```
+
+   For direct Flutter commands, pass those values with `--dart-define=SUPABASE_URL=...` and `--dart-define=SUPABASE_ANON_KEY=...`. `--dart-define-from-file` requires JSON and cannot read the `KEY=value` format used by `.env.supabase`.
 
 Users must create an account or sign in before creating reports, claiming items, or running cloud photo search. Each report's full private data is saved under its authenticated account with row-level security; its photos are stored privately and indexed once for visual retrieval. On sign-in, the app restores the account's reports, claims, and conversations. Guests can browse the 50 newest open lost and found listings; photos and item details are shown with coordinates rounded to an approximate area. Exact location notes, route details, verification questions, and claim conversations are not included in the guest view. Guest browsing is limited to 60 requests per hour per hashed client address. Verification answers and handover messages are readable only by the report owner and claimant.
 
@@ -96,10 +100,12 @@ keytool -genkey -v -keystore android/upload-keystore.jks \
 cp android/key.properties.example android/key.properties
 ```
 
-Set the actual store/key passwords in `android/key.properties`, keep both it and the keystore backed up securely, and build the Play upload bundle with:
+Set the actual store/key passwords in `android/key.properties`, keep both it and the keystore backed up securely, and replace the placeholder values when building with the Supabase URL and public anon key from your build environment:
 
 ```sh
-flutter build appbundle --release --dart-define-from-file=.env.supabase
+flutter build appbundle --release \
+  --dart-define=SUPABASE_URL=https://your-project-ref.supabase.co \
+  --dart-define=SUPABASE_ANON_KEY=your-public-anon-key
 ```
 
 The repository currently has Android and web targets; it has no iOS project scaffold or store-signing setup.
@@ -110,7 +116,8 @@ The web build must contain the AMap Web JS API key and security code. Restrict t
 
 ```sh
 flutter build web \
-  --dart-define-from-file=.env.supabase \
+  --dart-define=SUPABASE_URL=https://your-project-ref.supabase.co \
+  --dart-define=SUPABASE_ANON_KEY=your-public-anon-key \
   --dart-define=AMAP_WEB_KEY=your_amap_web_js_key \
   --dart-define=AMAP_WEB_SECURITY_CODE=your_amap_security_jscode
 ```

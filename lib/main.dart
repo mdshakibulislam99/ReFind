@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'models/refind_models.dart';
 import 'services/supabase_image_search_service.dart';
 import 'screens/campus_map_view.dart';
@@ -15,6 +16,7 @@ import 'theme/refind_theme.dart';
 import 'widgets/auth_sheet.dart';
 import 'widgets/campus_desks_sheet.dart';
 import 'widgets/case_detail_sheet.dart';
+import 'widgets/password_recovery_dialog.dart';
 import 'widgets/report_modal.dart';
 
 Future<void> main() async {
@@ -97,6 +99,9 @@ class _ReFindAppState extends State<ReFindApp> {
   late final bool _ownsStore;
   int _cloudInitializationGeneration = 0;
   int _guestBrowseGeneration = 0;
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  StreamSubscription<AuthState>? _authStateSubscription;
+  bool _isShowingRecoveryDialog = false;
 
   @override
   void initState() {
@@ -105,6 +110,29 @@ class _ReFindAppState extends State<ReFindApp> {
     _store = widget.store ?? ReFindStore();
     final cloud = SupabaseImageSearchService.instance;
     if (cloud.isConfigured) {
+      _store.removeBuiltInDemoData();
+      _authStateSubscription = Supabase.instance.client.auth.onAuthStateChange
+          .listen(
+            (authState) {
+              if (authState.event != AuthChangeEvent.passwordRecovery ||
+                  _isShowingRecoveryDialog) {
+                return;
+              }
+              _isShowingRecoveryDialog = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                final context = _navigatorKey.currentContext;
+                if (!mounted || context == null) {
+                  _isShowingRecoveryDialog = false;
+                  return;
+                }
+                await showPasswordRecoveryDialog(context);
+                _isShowingRecoveryDialog = false;
+              });
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              debugPrint('Supabase auth state listener failed: $error');
+            },
+          );
       _store.configureCloudAccount(
         initializeAccount: _initializeCloudAccount,
         writeAccountState: cloud.syncAccountState,
@@ -231,6 +259,7 @@ class _ReFindAppState extends State<ReFindApp> {
 
   @override
   void dispose() {
+    unawaited(_authStateSubscription?.cancel());
     _store.disposeCloudAccount();
     if (_ownsStore) {
       _store.dispose();
@@ -244,6 +273,7 @@ class _ReFindAppState extends State<ReFindApp> {
       listenable: _store,
       builder: (context, _) {
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'ReFind',
           debugShowCheckedModeBanner: false,
           themeMode: _store.darkMode ? ThemeMode.dark : ThemeMode.light,
@@ -683,20 +713,24 @@ class _ReFindShell extends StatelessWidget {
                       // Center Report Action in Thumb Zone
                       Expanded(
                         child: Center(
-                          child: InkWell(
-                            onTap: () => _openReport(context, ReportType.lost),
-                            borderRadius: BorderRadius.circular(14),
-                            child: Container(
-                              width: 48,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                color: p.primaryButtonBg,
-                                borderRadius: BorderRadius.circular(13),
-                              ),
-                              child: Icon(
-                                Icons.add_rounded,
-                                size: 23,
-                                color: p.primaryButtonFg,
+                          child: Tooltip(
+                            message: 'Report a lost or found item',
+                            child: InkWell(
+                              onTap: () =>
+                                  _openReport(context, ReportType.lost),
+                              borderRadius: BorderRadius.circular(14),
+                              child: Container(
+                                width: 48,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: p.primaryButtonBg,
+                                  borderRadius: BorderRadius.circular(13),
+                                ),
+                                child: Icon(
+                                  Icons.add_rounded,
+                                  size: 23,
+                                  color: p.primaryButtonFg,
+                                ),
                               ),
                             ),
                           ),

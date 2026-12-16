@@ -3,8 +3,9 @@ import 'dart:io';
 
 /// One-command cross-platform runner that:
 /// 1. Reads `.env` (AMAP_WEB_KEY, ZHIPU_API_KEY, ZHIPU_VISION_MODEL)
-/// 2. Starts the local Zhipu Vision proxy (`tool/zhipu_vision_proxy.dart`) if `ZHIPU_API_KEY` is set
-/// 3. Launches Flutter with all `--dart-define` flags wired automatically
+/// 2. Loads `.env.supabase` values as Dart defines when present
+/// 3. Starts the local Zhipu Vision proxy (`tool/zhipu_vision_proxy.dart`) if `ZHIPU_API_KEY` is set
+/// 4. Launches Chrome on a stable port so browser auth storage survives restarts
 ///
 /// Usage:
 ///   dart run tool/run_dev.dart              # defaults to Chrome (`-d chrome`)
@@ -24,6 +25,38 @@ Future<void> main(List<String> args) async {
   final proxyPort = readEnv('PORT', '8787');
   final amapWebKey = readEnv('AMAP_WEB_KEY');
   final amapSecurityCode = readEnv('AMAP_WEB_SECURITY_CODE');
+  final supabaseDotEnv = _loadDotEnv('.env.supabase');
+  final hasDartDefineFileArgument = args.any(
+    (arg) =>
+        arg == '--dart-define-from-file' ||
+        arg.startsWith('--dart-define-from-file='),
+  );
+  final hasSupabaseUrlArgument = args.any(
+    (arg) => arg.startsWith('--dart-define=SUPABASE_URL='),
+  );
+  final hasSupabaseAnonKeyArgument = args.any(
+    (arg) => arg.startsWith('--dart-define=SUPABASE_ANON_KEY='),
+  );
+  final supabaseUrl = hasSupabaseUrlArgument
+      ? ''
+      : readEnv('SUPABASE_URL', supabaseDotEnv['SUPABASE_URL'] ?? '');
+  final supabaseAnonKey = hasSupabaseAnonKeyArgument
+      ? ''
+      : readEnv('SUPABASE_ANON_KEY', supabaseDotEnv['SUPABASE_ANON_KEY'] ?? '');
+  final hasSupabaseUrl = hasSupabaseUrlArgument || supabaseUrl.isNotEmpty;
+  final hasSupabaseAnonKey =
+      hasSupabaseAnonKeyArgument || supabaseAnonKey.isNotEmpty;
+  if (!hasDartDefineFileArgument && hasSupabaseUrl != hasSupabaseAnonKey) {
+    throw StateError(
+      'Configure both SUPABASE_URL and SUPABASE_ANON_KEY, or neither.',
+    );
+  }
+  final deviceId = _deviceId(args);
+  final launchesChrome = deviceId == null || deviceId == 'chrome';
+  final hasWebPortArgument = args.any(
+    (arg) => arg == '--web-port' || arg.startsWith('--web-port='),
+  );
+  final webPort = readEnv('FLUTTER_WEB_PORT', '8080');
 
   Process? proxyProc;
   String proxyUrl = readEnv('ZHIPU_PROXY_URL');
@@ -63,6 +96,15 @@ Future<void> main(List<String> args) async {
       '-d',
       'chrome',
     ],
+    if (launchesChrome && !hasWebPortArgument) '--web-port=$webPort',
+    if (!hasDartDefineFileArgument &&
+        !hasSupabaseUrlArgument &&
+        supabaseUrl.isNotEmpty)
+      '--dart-define=SUPABASE_URL=$supabaseUrl',
+    if (!hasDartDefineFileArgument &&
+        !hasSupabaseAnonKeyArgument &&
+        supabaseAnonKey.isNotEmpty)
+      '--dart-define=SUPABASE_ANON_KEY=$supabaseAnonKey',
     if (proxyUrl.isNotEmpty) '--dart-define=ZHIPU_PROXY_URL=$proxyUrl',
     if (zhipuModel.isNotEmpty) '--dart-define=ZHIPU_VISION_MODEL=$zhipuModel',
     if (amapWebKey.isNotEmpty) '--dart-define=AMAP_WEB_KEY=$amapWebKey',
@@ -127,8 +169,8 @@ Future<void> _waitForProxy(Uri healthUri, Process process) async {
   );
 }
 
-Map<String, String> _loadDotEnv() {
-  final file = File('.env');
+Map<String, String> _loadDotEnv([String path = '.env']) {
+  final file = File(path);
   if (!file.existsSync()) return const {};
   final map = <String, String>{};
   for (final rawLine in file.readAsLinesSync()) {
@@ -145,4 +187,17 @@ Map<String, String> _loadDotEnv() {
     map[key] = value;
   }
   return map;
+}
+
+String? _deviceId(List<String> args) {
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if ((arg == '-d' || arg == '--device-id') && i + 1 < args.length) {
+      return args[i + 1];
+    }
+    if (arg.startsWith('--device-id=')) {
+      return arg.substring('--device-id='.length);
+    }
+  }
+  return null;
 }

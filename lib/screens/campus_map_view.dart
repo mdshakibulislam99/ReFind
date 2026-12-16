@@ -278,10 +278,19 @@ class _CampusMapViewState extends State<CampusMapView> {
       return true;
     }).toList();
     final userReports = widget.store.reports.where((r) => r.isMine).toList();
-    final mapFallbackCenter = userReports.isNotEmpty
-        ? LatLng(userReports.first.lat, userReports.first.lng)
-        : const LatLng(0, 0);
-    final hasMapFallback = userReports.isNotEmpty;
+    final visibleReportIds = visibleReports.map((report) => report.id).toSet();
+    final visibleUserReports = userReports
+        .where((report) => visibleReportIds.contains(report.id))
+        .toList();
+    final mapFallbackReport = visibleUserReports.isNotEmpty
+        ? visibleUserReports.first
+        : visibleReports.isNotEmpty
+        ? visibleReports.first
+        : null;
+    final mapFallbackCenter = mapFallbackReport != null
+        ? LatLng(mapFallbackReport.lat, mapFallbackReport.lng)
+        : const LatLng(kCampusCenterLat, kCampusCenterLng);
+    final hasMapFallback = mapFallbackReport != null;
 
     ItemReport? selected;
     if (_selectedReportId != null) {
@@ -332,7 +341,7 @@ class _CampusMapViewState extends State<CampusMapView> {
                       : mapFallbackCenter,
                   initialZoom: dayStops.isNotEmpty || hasMapFallback
                       ? 15.3
-                      : 2.5,
+                      : 12.5,
                   style: _mapStyle,
                   pins: pins,
                   routePoints: routePoints,
@@ -1238,6 +1247,11 @@ class _SelectedPinCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final placeLabel = formatReportPlaceLabel(report, short: true);
+    final locationLabel = distance != null
+        ? '$placeLabel · ${distance}m from route'
+        : report.isMine
+        ? '$placeLabel · ${report.lat.toStringAsFixed(5)}, ${report.lng.toStringAsFixed(5)}'
+        : placeLabel;
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1288,9 +1302,7 @@ class _SelectedPinCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      distance != null
-                          ? '$placeLabel · ${distance}m from route'
-                          : '$placeLabel · ${report.lat.toStringAsFixed(4)}, ${report.lng.toStringAsFixed(4)}',
+                      locationLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: ReFindTypography.body(

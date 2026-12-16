@@ -9,6 +9,7 @@ class ItemMedia extends StatelessWidget {
   final String colorName;
   final double aspectRatio;
   final BorderRadius? borderRadius;
+  final bool useThumbnail;
 
   const ItemMedia({
     super.key,
@@ -18,6 +19,7 @@ class ItemMedia extends StatelessWidget {
     required this.colorName,
     this.aspectRatio = 4 / 3,
     this.borderRadius,
+    this.useThumbnail = false,
   });
 
   @override
@@ -50,11 +52,34 @@ class ItemMedia extends StatelessWidget {
         ),
       );
     } else if (photo?.remoteUrl != null) {
+      final imageUrl = useThumbnail
+          ? photo!.thumbnailUrl ?? photo!.remoteUrl!
+          : photo!.remoteUrl!;
       content = Image.network(
-        photo!.remoteUrl!,
+        imageUrl,
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) return child;
+          return _PhotoLoadingPlaceholder(
+            category: category,
+            colorValue: colorValue,
+            colorName: colorName,
+          );
+        },
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          final expectedBytes = loadingProgress.expectedTotalBytes;
+          return _PhotoLoadingPlaceholder(
+            category: category,
+            colorValue: colorValue,
+            colorName: colorName,
+            progress: expectedBytes == null
+                ? null
+                : loadingProgress.cumulativeBytesLoaded / expectedBytes,
+          );
+        },
         errorBuilder: (_, _, _) => _SchematicFallback(
           category: category,
           colorValue: colorValue,
@@ -75,6 +100,46 @@ class ItemMedia extends StatelessWidget {
         aspectRatio: aspectRatio,
         child: Container(color: p.subtle, child: content),
       ),
+    );
+  }
+}
+
+class _PhotoLoadingPlaceholder extends StatelessWidget {
+  final ItemCategory category;
+  final Color colorValue;
+  final String colorName;
+  final double? progress;
+
+  const _PhotoLoadingPlaceholder({
+    required this.category,
+    required this.colorValue,
+    required this.colorName,
+    this.progress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _SchematicFallback(
+          category: category,
+          colorValue: colorValue,
+          colorName: colorName,
+        ),
+        Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              value: progress,
+              color: p.brand,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

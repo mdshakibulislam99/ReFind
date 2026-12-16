@@ -58,33 +58,94 @@ Deno.serve(async (request: Request) => {
     const { data: rows, error } = await query;
     if (error) throw new Error("Could not load public reports.");
 
-    const reports = await Promise.all((rows ?? []).map(async (row) => {
+    const reportRows = (rows ?? []).map((row) => {
       const report = asRecord(row.report_payload, "public report");
       const rawPhotos = Array.isArray(report.photos) ? report.photos : [];
-      const photos = await Promise.all(rawPhotos.map(async (rawPhoto) => {
+      const photos = rawPhotos.map((rawPhoto) => {
         const photo = asRecord(rawPhoto, "public report photo");
-        const path = readStoragePath(photo.storagePath);
-        const { data: signed, error: signedError } = await admin.storage
+        return { path: readStoragePath(photo.storagePath) };
+      });
+      return { row, report, photos };
+    });
+    const photoPaths = [
+      ...new Set(reportRows.flatMap(({ photos }) =>
+        photos.map(({ path }) => path)
+      )),
+    ];
+    const thumbnailPaths = [
+      ...new Set(reportRows.flatMap(({ photos }) =>
+        photos.length > 0 ? [photos[0].path] : []
+      )),
+    ];
+    const signedUrlsByPath = new Map<string, string>();
+    const thumbnailUrlsByPath = new Map<string, string>();
+    if (photoPaths.length > 0) {
+      const { data: signedPhotos, error: signedError } = await admin.storage
+        .from(bucket)
+        .createSignedUrls(photoPaths, 3600);
+      if (signedError || !signedPhotos) {
+        throw new Error("Could not create public report photo links.");
+      }
+      for (const photo of signedPhotos) {
+        if (photo.error || !photo.signedUrl) {
+          throw new Error("Could not create a public report photo link.");
+        }
+        signedUrlsByPath.set(photo.path, photo.signedUrl);
+      }
+    }
+    await Promise.all(thumbnailPaths.map(async (path) => {
+      try {
+        const { data, error } = await admin.storage
           .from(bucket)
-          .createSignedUrl(path, 3600);
-        if (signedError || !signed?.signedUrl) {
+          .createSignedUrl(path, 3600, {
+            transform: {
+              width: 720,
+              height: 720,
+              resize: "contain",
+              quality: 70,
+            },
+          });
+        if (error || !data?.signedUrl) {
+          console.warn(
+            `Could not sign optimized report thumbnail: ${path}`,
+            error,
+          );
+          return;
+        }
+        thumbnailUrlsByPath.set(path, data.signedUrl);
+      } catch (error) {
+        console.warn(
+          `Could not sign optimized report thumbnail: ${path}`,
+          error,
+        );
+      }
+    }));
+
+    const reports = reportRows.map(({ row, report, photos: reportPhotos }) => {
+      const photos = reportPhotos.map(({ path }) => {
+        const remoteUrl = signedUrlsByPath.get(path);
+        if (!remoteUrl) {
           throw new Error("Could not create a public report photo link.");
         }
         return {
           label: report.type === "lost" ? "Lost item photo" : "Found item photo",
-          remoteUrl: signed.signedUrl,
+          remoteUrl,
+          ...(thumbnailUrlsByPath.has(path)
+            ? { thumbnailUrl: thumbnailUrlsByPath.get(path) }
+            : {}),
         };
-      }));
+      });
       const responseReport = {
         ...report,
         id: row.public_id,
+        createdAt: row.created_at,
         photos,
         isMine: false,
       };
       return userId
         ? redactLostReport(responseReport)
         : redactPublicReport(responseReport);
-    }));
+    });
 
     return jsonResponse(200, {
       reports,

@@ -331,7 +331,11 @@ class _MyCasesViewState extends State<MyCasesView> {
     final savedReports = widget.store.savedReports;
     final autoAlerts = widget.store.autoMatchAlerts;
     final threads = widget.store.reports
-        .where((r) => r.messages.isNotEmpty || r.verifiedByCurrentUser)
+        .where(
+          (r) =>
+              (r.isMine || r.claimStatus != ClaimStatus.none) &&
+              (r.messages.isNotEmpty || r.verifiedByCurrentUser),
+        )
         .toList();
 
     return LayoutBuilder(
@@ -654,20 +658,22 @@ class _MyCasesViewState extends State<MyCasesView> {
                       ),
                     ),
                   ),
-                  Divider(height: 1, color: p.border),
-                  InkWell(
-                    onTap: _confirmResetDemo,
-                    child: _SettingsTile(
-                      icon: Icons.restore_rounded,
-                      title: 'Reset sample data',
-                      subtitle: 'Restore default campus cases',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: p.muted,
+                  if (!SupabaseImageSearchService.instance.isConfigured) ...[
+                    Divider(height: 1, color: p.border),
+                    InkWell(
+                      onTap: _confirmResetDemo,
+                      child: _SettingsTile(
+                        icon: Icons.restore_rounded,
+                        title: 'Reset sample data',
+                        subtitle: 'Restore default campus cases',
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: p.muted,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

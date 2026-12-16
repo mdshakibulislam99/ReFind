@@ -253,8 +253,15 @@ int pointToSegmentMeters(
 }
 
 String formatRelativeTime(DateTime dt) {
-  final diff = DateTime.now().difference(dt);
-  if (diff.inMinutes < 2) return 'Just now';
+  final diff = DateTime.now().difference(dt.toLocal());
+  if (diff.isNegative) {
+    final until = -diff;
+    if (until.inMinutes < 2) return 'In a moment';
+    if (until.inHours < 1) return 'In ${until.inMinutes}m';
+    if (until.inDays < 1) return 'In ${until.inHours}h';
+    return 'In ${until.inDays}d';
+  }
+  if (diff.inSeconds < 60) return 'Just now';
   if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
   if (diff.inHours < 24) return '${diff.inHours}h ago';
   if (diff.inDays == 1) return 'Yesterday';
@@ -306,6 +313,29 @@ String formatClockTime(DateTime dt) {
   final h = local.hour.toString().padLeft(2, '0');
   final m = local.minute.toString().padLeft(2, '0');
   return '$h:$m';
+}
+
+String formatDateTime(DateTime dt) {
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  final local = dt.toLocal();
+  final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+  final minute = local.minute.toString().padLeft(2, '0');
+  final period = local.hour < 12 ? 'AM' : 'PM';
+  return '${months[local.month - 1]} ${local.day}, ${local.year} · '
+      '$hour:$minute $period';
 }
 
 String formatReportPlaceLabel(ItemReport r, {bool short = false}) {

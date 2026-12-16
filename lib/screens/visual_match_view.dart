@@ -796,10 +796,13 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                                 initialCenter:
                                     tempSearchPoint ??
                                     contextualCenter ??
-                                    const LatLng(0, 0),
+                                    const LatLng(
+                                      kCampusCenterLat,
+                                      kCampusCenterLng,
+                                    ),
                                 initialZoom: tempSearchPoint != null
                                     ? 15.5
-                                    : (contextualCenter != null ? 12 : 2.5),
+                                    : (contextualCenter != null ? 12 : 12.5),
                                 enableSearch: true,
                                 searchHint:
                                     'Search any city, address, or landmark…',
@@ -2138,7 +2141,7 @@ class _VisualMatchViewState extends State<VisualMatchView> {
                         ZhipuVisionService.isConfigured)
                     ? () => _runDeepVerify(querySpec, focused!.report)
                     : null,
-                onVerifyClaim: () => widget.onOpenDetail(focused!.report),
+                onOpenReport: () => widget.onOpenDetail(focused!.report),
               );
             },
           )
@@ -2540,7 +2543,7 @@ class _ComparisonCard extends StatelessWidget {
   final String? aiVerifyError;
   final bool isPublicCloudListing;
   final VoidCallback? onDeepVerify;
-  final VoidCallback onVerifyClaim;
+  final VoidCallback onOpenReport;
 
   const _ComparisonCard({
     required this.querySpec,
@@ -2557,7 +2560,7 @@ class _ComparisonCard extends StatelessWidget {
     required this.aiVerifyError,
     this.isPublicCloudListing = false,
     required this.onDeepVerify,
-    required this.onVerifyClaim,
+    required this.onOpenReport,
   });
 
   @override
@@ -2916,7 +2919,7 @@ class _ComparisonCard extends StatelessWidget {
             width: double.infinity,
             height: 48,
             child: FilledButton(
-              onPressed: onVerifyClaim,
+              onPressed: onOpenReport,
               style: FilledButton.styleFrom(
                 backgroundColor: p.primaryButtonBg,
                 foregroundColor: p.primaryButtonFg,
@@ -2925,9 +2928,11 @@ class _ComparisonCard extends StatelessWidget {
                 ),
               ),
               child: Text(
-                isPublicCloudListing
+                candidate.report.type == ReportType.found
+                    ? 'Start claim or chat'
+                    : isPublicCloudListing
                     ? 'View public listing'
-                    : 'Verify ownership & claim',
+                    : 'View report details',
                 style: ReFindTypography.body(
                   context,
                   size: 14,

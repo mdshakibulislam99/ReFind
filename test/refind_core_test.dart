@@ -13,6 +13,8 @@ import 'package:refind/services/local_storage_service.dart';
 import 'package:refind/services/visual_feature_engine.dart';
 import 'package:refind/services/zhipu_vision_service.dart';
 import 'package:refind/state/refind_store.dart';
+import 'package:refind/widgets/auth_sheet.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Builds a synthetic 64x64 RGBA raster containing a centered object shape
 /// on a light table background so pixel-vision descriptors can be unit tested
@@ -75,18 +77,64 @@ Uint8List _makeSyntheticRgba({
 }
 
 void main() {
+  group('Auth error messages', () {
+    test('replaces invalid credential API details with clear guidance', () {
+      const error = AuthApiException(
+        'Invalid login credentials',
+        statusCode: '400',
+        code: 'invalid_credentials',
+      );
+
+      expect(
+        authErrorMessage(error),
+        'Email or password doesn’t match. Please check and try again.',
+      );
+    });
+  });
+
+  group('Report timestamp formatting', () {
+    test('formats local dates and times with an unambiguous date', () {
+      expect(
+        formatDateTime(DateTime(2026, 12, 10, 16, 5)),
+        'Dec 10, 2026 · 4:05 PM',
+      );
+      expect(
+        formatDateTime(DateTime(2026, 12, 10, 0, 7)),
+        'Dec 10, 2026 · 12:07 AM',
+      );
+    });
+  });
+
   group('ItemPhoto cloud metadata persistence', () {
-    test('round-trips signed URLs and private storage paths', () {
+    test('round-trips signed URLs, thumbnails, and private storage paths', () {
       const signedUrl = 'https://storage.example/item?token=short-lived';
+      const thumbnailUrl =
+          'https://storage.example/render/image?token=thumbnail-token';
       const storagePath = 'user-id/report-id/photo-0.img';
 
-      final remotePhoto = ItemPhoto.network(signedUrl);
+      final remotePhoto = ItemPhoto.network(
+        signedUrl,
+        thumbnailUrl: thumbnailUrl,
+      );
       final restoredRemote = ItemPhoto.fromJson(remotePhoto.toJson());
       expect(restoredRemote?.remoteUrl, signedUrl);
+      expect(restoredRemote?.thumbnailUrl, thumbnailUrl);
 
       final storedPhoto = ItemPhoto.stored(storagePath);
       final restoredStored = ItemPhoto.fromJson(storedPhoto.toJson());
       expect(restoredStored?.storagePath, storagePath);
+    });
+
+    test('preserves a thumbnail when attaching a storage path', () {
+      const photo = ItemPhoto.network(
+        'https://storage.example/item',
+        thumbnailUrl: 'https://storage.example/thumbnail',
+      );
+
+      expect(
+        photo.withStoragePath('user/report/photo-0.img').thumbnailUrl,
+        photo.thumbnailUrl,
+      );
     });
   });
 
@@ -545,6 +593,47 @@ void main() {
         expect(store.findById('rep-103'), isNotNull);
       },
     );
+
+    test('removes built-in sample reports and routes in cloud mode', () {
+      final storage = LocalStorageService.memory();
+      final store = ReFindStore(storage: storage);
+      final initialReportIds = buildInitialReports()
+          .map((report) => report.id)
+          .toSet();
+      final initialStopIds = buildInitialVisitedRoutes()
+          .map((stop) => stop.id)
+          .toSet();
+      final userReport = store.addReport(
+        type: ReportType.lost,
+        title: 'User-owned report',
+        category: ItemCategory.accessories,
+        color: findNamedColor('Black'),
+        brand: '',
+        description: 'Private test report.',
+        photos: const [],
+        buildingId: '',
+        locationNote: 'Test location',
+        occurredAt: DateTime.now(),
+        verificationQuestion: 'What is the test detail?',
+        lat: 32.1,
+        lng: 118.9,
+      );
+
+      store.removeBuiltInDemoData();
+      final reloadedStore = ReFindStore(storage: storage);
+
+      expect(
+        store.reports.any(
+          (report) => !report.isMine && initialReportIds.contains(report.id),
+        ),
+        isFalse,
+      );
+      expect(reloadedStore.findById(userReport.id), isNotNull);
+      expect(
+        store.visitedStops.any((stop) => initialStopIds.contains(stop.id)),
+        isFalse,
+      );
+    });
   });
 
   group('UI Production Integration', () {
@@ -1124,7 +1213,7 @@ void main() {
           await tester.pumpAndSettle();
 
           // 3. Open Campus Safe Desks from Discover quick-utility strip
-          await tester.tap(find.text('Safe desks'));
+          await tester.tap(find.byTooltip('Campus Safe Desks'));
           await tester.pumpAndSettle();
           expect(find.text('Campus Safe Desks'), findsOneWidget);
           expect(find.text('Show on AMap'), findsWidgets);
@@ -1162,7 +1251,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('Top matches'), findsOneWidget);
-        expect(find.text('Verify ownership & claim'), findsOneWidget);
+        expect(find.text('Start claim or chat'), findsOneWidget);
         expect(find.text('Visual + Route'), findsOneWidget);
         expect(find.text('Details Only'), findsOneWidget);
 
@@ -1180,6 +1269,18 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('Compare a report'), findsOneWidget);
+
+        await tester.ensureVisible(
+          find.text('Matte navy insulated water bottle').first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Matte navy insulated water bottle').first);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Start claim or chat'));
+        await tester.tap(find.text('Start claim or chat'));
+        await tester.pumpAndSettle();
+        expect(find.text('Sign in to claim this item'), findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
 
@@ -1748,7 +1849,7 @@ void main() {
         await tester.pumpWidget(ReFindApp(store: store));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('Map'));
+        await tester.tap(find.text('Map').last);
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);

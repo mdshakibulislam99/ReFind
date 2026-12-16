@@ -63,6 +63,7 @@ class ItemPhoto {
   final String? assetPath;
   final Uint8List? bytes;
   final String? remoteUrl;
+  final String? thumbnailUrl;
   final String? storagePath;
   final String label;
 
@@ -74,6 +75,7 @@ class ItemPhoto {
     this.assetPath,
     this.bytes,
     this.remoteUrl,
+    this.thumbnailUrl,
     this.storagePath,
     this.label = 'Item photo',
   });
@@ -81,18 +83,24 @@ class ItemPhoto {
   const ItemPhoto.asset(this.assetPath, {this.label = 'Item photo'})
     : bytes = null,
       remoteUrl = null,
+      thumbnailUrl = null,
       storagePath = null;
   const ItemPhoto.memory(this.bytes, {this.label = 'Uploaded photo'})
     : assetPath = null,
       remoteUrl = null,
+      thumbnailUrl = null,
       storagePath = null;
-  const ItemPhoto.network(this.remoteUrl, {this.label = 'Found item photo'})
-    : assetPath = null,
-      bytes = null,
-      storagePath = null;
+  const ItemPhoto.network(
+    this.remoteUrl, {
+    this.thumbnailUrl,
+    this.label = 'Found item photo',
+  }) : assetPath = null,
+       bytes = null,
+       storagePath = null;
   const ItemPhoto.stored(this.storagePath, {this.label = 'Item photo'})
     : assetPath = null,
       bytes = null,
+      thumbnailUrl = null,
       remoteUrl = null;
 
   Map<String, dynamic> toJson({bool includeBinary = true}) {
@@ -103,6 +111,7 @@ class ItemPhoto {
     return <String, dynamic>{
       if (assetPath != null) 'assetPath': assetPath,
       if (remoteUrl != null) 'remoteUrl': remoteUrl,
+      if (thumbnailUrl != null) 'thumbnailUrl': thumbnailUrl,
       if (storagePath != null) 'storagePath': storagePath,
       if (canEmbedBytes) 'bytesBase64': base64Encode(bytes!),
       'label': label,
@@ -113,6 +122,7 @@ class ItemPhoto {
     final label = (json['label'] as String?) ?? 'Item photo';
     final asset = json['assetPath'] as String?;
     final remoteUrl = json['remoteUrl'] as String?;
+    final thumbnailUrl = json['thumbnailUrl'] as String?;
     final storagePath = json['storagePath'] as String?;
     final b64 = json['bytesBase64'] as String?;
     Uint8List? decodedBytes;
@@ -133,6 +143,7 @@ class ItemPhoto {
       assetPath: asset,
       bytes: decodedBytes,
       remoteUrl: remoteUrl,
+      thumbnailUrl: thumbnailUrl,
       storagePath: storagePath,
       label: label,
     );
@@ -142,6 +153,7 @@ class ItemPhoto {
     assetPath: assetPath,
     bytes: bytes,
     remoteUrl: remoteUrl,
+    thumbnailUrl: thumbnailUrl,
     storagePath: path,
     label: label,
   );

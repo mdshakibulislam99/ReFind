@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/refind_models.dart';
 import '../services/supabase_image_search_service.dart';
 import '../state/refind_store.dart';
@@ -24,6 +25,28 @@ Future<UserProfile?> showAuthSheet(
   );
 }
 
+String authErrorMessage(Object error) {
+  if (error is AuthApiException) {
+    switch (error.code) {
+      case 'invalid_credentials':
+        return 'Email or password doesn’t match. Please check and try again.';
+      case 'email_not_confirmed':
+        return 'Please confirm your email before signing in.';
+      case 'user_already_exists':
+        return 'An account with this email already exists. Try signing in.';
+      case 'weak_password':
+        return 'Choose a stronger password and try again.';
+      default:
+        return error.message;
+    }
+  }
+  if (error is AuthRetryableFetchException) {
+    return 'Could not reach the sign-in service. Check your connection and try again.';
+  }
+  if (error is AuthException) return error.message;
+  return error.toString();
+}
+
 class _AuthSheetBody extends StatefulWidget {
   final ReFindStore store;
   final bool initialSignUp;
@@ -42,6 +65,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
   bool _obscurePassword = true;
   bool _submitting = false;
   String? _error;
+  String? _notice;
 
   @override
   void initState() {
@@ -106,7 +130,9 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
         await widget.store.initializeCloudAccount(user);
         if (mounted) Navigator.of(context).pop(user);
       } catch (error) {
-        if (mounted) setState(() => _error = error.toString());
+        if (mounted) {
+          setState(() => _error = authErrorMessage(error));
+        }
       } finally {
         if (mounted) setState(() => _submitting = false);
       }
@@ -137,6 +163,39 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
     }
   }
 
+  Future<void> _sendPasswordReset() async {
+    if (_submitting) return;
+    final email = _emailCtrl.text.trim();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      setState(() {
+        _error = 'Enter your email address first.';
+        _notice = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _error = null;
+      _notice = null;
+      _submitting = true;
+    });
+    try {
+      await SupabaseImageSearchService.instance.sendPasswordResetEmail(
+        email: email,
+      );
+      if (mounted) {
+        setState(
+          () => _notice =
+              'If an account exists for this email, we’ve sent a password reset link.',
+        );
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = authErrorMessage(error));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
   String _passwordStrengthHint(String pwd) {
     if (pwd.isEmpty) return '';
     if (pwd.length < 6) return 'Use at least 6 characters';
@@ -150,6 +209,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final cloudAuth = SupabaseImageSearchService.instance;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final pwdHint = _isSignUp ? _passwordStrengthHint(_passwordCtrl.text) : '';
 
@@ -190,6 +250,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
                   ),
                 ),
                 IconButton(
+                  tooltip: 'Close sign-in',
                   onPressed: () => Navigator.of(context).pop(),
                   icon: Icon(Icons.close_rounded, color: p.muted),
                 ),
@@ -202,6 +263,28 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
                   : 'Welcome back — enter your email and password to continue.',
               style: ReFindTypography.body(context, size: 13.5, color: p.muted),
             ),
+
+            if (!cloudAuth.isConfigured) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.subtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.border),
+                ),
+                child: Text(
+                  'Supabase is not configured. Accounts created here are '
+                  'local to this browser and will not sync to the cloud.',
+                  style: ReFindTypography.body(
+                    context,
+                    size: 12.5,
+                    color: p.muted,
+                  ),
+                ),
+              ),
+            ],
 
             const SizedBox(height: 16),
 
@@ -222,6 +305,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
                       onTap: () => setState(() {
                         _isSignUp = true;
                         _error = null;
+                        _notice = null;
                       }),
                     ),
                   ),
@@ -232,6 +316,7 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
                       onTap: () => setState(() {
                         _isSignUp = false;
                         _error = null;
+                        _notice = null;
                       }),
                     ),
                   ),
@@ -271,13 +356,40 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
               ),
             ],
 
+            if (_notice != null) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: p.found.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: p.found.withValues(alpha: 0.3)),
+                ),
+                child: Text(
+                  _notice!,
+                  style: ReFindTypography.body(
+                    context,
+                    size: 13,
+                    weight: FontWeight.w500,
+                    color: p.found,
+                  ),
+                ),
+              ),
+            ],
+
             if (_isSignUp) ...[
               TextField(
                 controller: _nameCtrl,
                 textCapitalization: TextCapitalization.words,
                 textInputAction: TextInputAction.next,
                 onChanged: (_) {
-                  if (_error != null) setState(() => _error = null);
+                  if (_error != null || _notice != null) {
+                    setState(() {
+                      _error = null;
+                      _notice = null;
+                    });
+                  }
                 },
                 decoration: const InputDecoration(
                   labelText: 'Full name',
@@ -294,7 +406,12 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
               textInputAction: TextInputAction.next,
               autofillHints: const [AutofillHints.email],
               onChanged: (_) {
-                if (_error != null) setState(() => _error = null);
+                if (_error != null || _notice != null) {
+                  setState(() {
+                    _error = null;
+                    _notice = null;
+                  });
+                }
               },
               decoration: const InputDecoration(
                 labelText: 'Email',
@@ -335,6 +452,16 @@ class _AuthSheetBodyState extends State<_AuthSheetBody> {
                 ),
               ),
             ),
+
+            if (!_isSignUp && cloudAuth.isConfigured) ...[
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _submitting ? null : _sendPasswordReset,
+                  child: const Text('Forgot password?'),
+                ),
+              ),
+            ],
 
             if (pwdHint.isNotEmpty) ...[
               const SizedBox(height: 6),

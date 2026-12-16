@@ -11,8 +11,8 @@ enum _StatusFilter { all, lost, found, reunited }
 
 enum _SortOrder {
   recent('Recent'),
-  newest('Latest event'),
-  oldest('Oldest'),
+  newest('Latest post'),
+  oldest('Oldest post'),
   title('A–Z');
 
   final String label;
@@ -94,9 +94,9 @@ class _DiscoverViewState extends State<DiscoverView> {
       case _SortOrder.recent:
         break;
       case _SortOrder.newest:
-        matches.sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+        matches.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       case _SortOrder.oldest:
-        matches.sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
+        matches.sort((a, b) => a.createdAt.compareTo(b.createdAt));
       case _SortOrder.title:
         matches.sort(
           (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
@@ -147,7 +147,7 @@ class _DiscoverViewState extends State<DiscoverView> {
         _areaCenter ??
         (reports.isNotEmpty
             ? LatLng(reports.first.lat, reports.first.lng)
-            : const LatLng(20, 0));
+            : const LatLng(kCampusCenterLat, kCampusCenterLng));
     final selection = await showModalBottomSheet<_AreaFilterSelection>(
       context: context,
       isScrollControlled: true,
@@ -161,7 +161,7 @@ class _DiscoverViewState extends State<DiscoverView> {
           initialCenter: initialCenter,
           selectedCenter: _areaCenter,
           initialRadiusKm: _areaRadiusKm,
-          initialZoom: _areaCenter != null || reports.isNotEmpty ? 12.0 : 3.0,
+          initialZoom: 12.0,
         ),
       ),
     );
@@ -171,6 +171,46 @@ class _DiscoverViewState extends State<DiscoverView> {
         _areaCenter = selection.center;
         _areaRadiusKm = selection.radiusKm;
       });
+    }
+  }
+
+  Future<void> _openReportFilters({
+    required int allCount,
+    required int lostCount,
+    required int foundCount,
+    required int reunitedCount,
+  }) async {
+    final selection = await showModalBottomSheet<_ReportFilterSelection>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.74,
+        child: _ReportFilterSheet(
+          initialStatus: _statusFilter,
+          initialCategory: _categoryFilter,
+          statusCounts: {
+            _StatusFilter.all: allCount,
+            _StatusFilter.lost: lostCount,
+            _StatusFilter.found: foundCount,
+            _StatusFilter.reunited: reunitedCount,
+          },
+        ),
+      ),
+    );
+
+    if (selection != null && mounted) {
+      if (selection.clearAll) {
+        _clearFilters();
+      } else {
+        setState(() {
+          _statusFilter = selection.status;
+          _categoryFilter = selection.category;
+        });
+      }
     }
   }
 
@@ -205,11 +245,9 @@ class _DiscoverViewState extends State<DiscoverView> {
         .length;
     final filtered = _filtered;
     final topMatch = _findTopMatch();
-    final hasFilters =
-        _searchCtrl.text.trim().isNotEmpty ||
-        _statusFilter != _StatusFilter.all ||
-        _categoryFilter != null ||
-        _areaCenter != null;
+    final selectedFilterCount =
+        (_statusFilter == _StatusFilter.all ? 0 : 1) +
+        (_categoryFilter == null ? 0 : 1);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -242,7 +280,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                             onChanged: (_) => setState(() {}),
                             style: ReFindTypography.body(context, size: 14),
                             decoration: InputDecoration(
-                              hintText: 'Search lost or found items...',
+                              hintText: 'Search item, color, or place...',
                               hintStyle: ReFindTypography.body(
                                 context,
                                 size: 14,
@@ -261,6 +299,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                         ),
                         if (_searchCtrl.text.isNotEmpty)
                           IconButton(
+                            tooltip: 'Clear search',
                             onPressed: () {
                               _searchCtrl.clear();
                               setState(() {});
@@ -294,7 +333,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                     borderRadius: BorderRadius.circular(13),
                     child: Container(
                       height: 46,
-                      width: 46,
+                      width: w < 320 ? 46 : 76,
                       decoration: BoxDecoration(
                         color: _areaCenter != null ? p.ink : p.surface,
                         borderRadius: BorderRadius.circular(13),
@@ -302,11 +341,34 @@ class _DiscoverViewState extends State<DiscoverView> {
                           color: _areaCenter != null ? p.ink : p.border,
                         ),
                       ),
-                      child: Icon(
-                        Icons.map_outlined,
-                        size: 19,
-                        color: _areaCenter != null ? p.canvas : p.ink,
-                      ),
+                      child: w < 320
+                          ? Icon(
+                              Icons.map_outlined,
+                              size: 19,
+                              color: _areaCenter != null ? p.canvas : p.ink,
+                            )
+                          : Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.map_outlined,
+                                  size: 18,
+                                  color: _areaCenter != null ? p.canvas : p.ink,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  'Map',
+                                  style: ReFindTypography.body(
+                                    context,
+                                    size: 13,
+                                    weight: FontWeight.w600,
+                                    color: _areaCenter != null
+                                        ? p.canvas
+                                        : p.ink,
+                                  ),
+                                ),
+                              ],
+                            ),
                     ),
                   ),
                 ),
@@ -364,6 +426,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                           colorName: topMatch.topMatch.report.colorName,
                           aspectRatio: 1,
                           borderRadius: BorderRadius.circular(9),
+                          useThumbnail: true,
                         ),
                       ),
                       const SizedBox(width: 11),
@@ -411,82 +474,7 @@ class _DiscoverViewState extends State<DiscoverView> {
 
             const SizedBox(height: 14),
 
-            // 4. Clean Underline Status Tabs (Zero Pill Clutter)
-            Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: p.border)),
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _FilterTab(
-                      label: 'All',
-                      count: reports.length,
-                      active: _statusFilter == _StatusFilter.all,
-                      onTap: () =>
-                          setState(() => _statusFilter = _StatusFilter.all),
-                    ),
-                    const SizedBox(width: 18),
-                    _FilterTab(
-                      label: 'Lost',
-                      count: openLostCount,
-                      active: _statusFilter == _StatusFilter.lost,
-                      onTap: () =>
-                          setState(() => _statusFilter = _StatusFilter.lost),
-                    ),
-                    const SizedBox(width: 18),
-                    _FilterTab(
-                      label: 'Found',
-                      count: openFoundCount,
-                      active: _statusFilter == _StatusFilter.found,
-                      onTap: () =>
-                          setState(() => _statusFilter = _StatusFilter.found),
-                    ),
-                    const SizedBox(width: 18),
-                    _FilterTab(
-                      label: 'Reunited',
-                      count: reunitedCount,
-                      active: _statusFilter == _StatusFilter.reunited,
-                      onTap: () => setState(
-                        () => _statusFilter = _StatusFilter.reunited,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 8),
-
-            // 5. Quiet Unboxed Category Bar
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _CategoryTab(
-                    label: 'All items',
-                    active: _categoryFilter == null,
-                    onTap: () => setState(() => _categoryFilter = null),
-                  ),
-                  ...ItemCategory.values.map(
-                    (cat) => Padding(
-                      padding: const EdgeInsets.only(left: 4),
-                      child: _CategoryTab(
-                        label: cat.label,
-                        active: _categoryFilter == cat,
-                        onTap: () => setState(() => _categoryFilter = cat),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 12),
-
-            // 6. Clean Feed Utility Row (Count · Safe desks · Sort)
+            // Feed utilities keep filters available without two horizontal rows.
             Row(
               children: [
                 Expanded(
@@ -505,31 +493,96 @@ class _DiscoverViewState extends State<DiscoverView> {
                   ),
                 ),
                 if (widget.onOpenDesks != null) ...[
-                  InkWell(
-                    onTap: widget.onOpenDesks!,
+                  Tooltip(
+                    message: 'Campus Safe Desks',
+                    child: InkWell(
+                      onTap: widget.onOpenDesks!,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: w < 390 ? 0 : 8,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: w >= 390
+                              ? [
+                                  Icon(
+                                    Icons.verified_user_outlined,
+                                    size: 14,
+                                    color: p.found,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Safe desks',
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 12.5,
+                                      weight: FontWeight.w600,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ]
+                              : w >= 320
+                              ? [
+                                  Text(
+                                    'Safe desks',
+                                    style: ReFindTypography.body(
+                                      context,
+                                      size: 12,
+                                      weight: FontWeight.w600,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ]
+                              : [
+                                  Icon(
+                                    Icons.verified_user_outlined,
+                                    size: 14,
+                                    color: p.found,
+                                  ),
+                                ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                Tooltip(
+                  message: 'Filter reports',
+                  child: InkWell(
+                    onTap: () => _openReportFilters(
+                      allCount: reports.length,
+                      lostCount: openLostCount,
+                      foundCount: openFoundCount,
+                      reunitedCount: reunitedCount,
+                    ),
                     borderRadius: BorderRadius.circular(8),
                     child: Padding(
                       padding: EdgeInsets.symmetric(
-                        horizontal: w < 285 ? 5 : 8,
+                        horizontal: w < 390 ? 4 : 7,
                         vertical: 5,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.verified_user_outlined,
-                            size: 14,
-                            color: p.found,
+                            Icons.tune_rounded,
+                            size: 15,
+                            color: selectedFilterCount > 0 ? p.brand : p.muted,
                           ),
-                          if (w >= 285) ...[
+                          if (w >= 320) ...[
                             const SizedBox(width: 4),
                             Text(
-                              'Safe desks',
+                              selectedFilterCount == 0
+                                  ? 'Filter'
+                                  : 'Filter $selectedFilterCount',
                               style: ReFindTypography.body(
                                 context,
                                 size: 12.5,
                                 weight: FontWeight.w600,
-                                color: p.muted,
+                                color: selectedFilterCount > 0
+                                    ? p.brand
+                                    : p.ink,
                               ),
                             ),
                           ],
@@ -537,27 +590,7 @@ class _DiscoverViewState extends State<DiscoverView> {
                       ),
                     ),
                   ),
-                ],
-                if (hasFilters)
-                  InkWell(
-                    onTap: _clearFilters,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 5,
-                      ),
-                      child: Text(
-                        'Reset',
-                        style: ReFindTypography.body(
-                          context,
-                          size: 12.5,
-                          weight: FontWeight.w600,
-                          color: p.brand,
-                        ),
-                      ),
-                    ),
-                  ),
+                ),
                 PopupMenuButton<_SortOrder>(
                   tooltip: 'Sort listings',
                   color: p.surface,
@@ -581,15 +614,15 @@ class _DiscoverViewState extends State<DiscoverView> {
                       )
                       .toList(),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: w < 390 ? 4 : 6,
                       vertical: 5,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          _sortOrder.label,
+                          w >= 390 ? _sortOrder.label : 'Sort',
                           style: ReFindTypography.body(
                             context,
                             size: 12.5,
@@ -734,94 +767,169 @@ class _CleanActionButton extends StatelessWidget {
   }
 }
 
-class _FilterTab extends StatelessWidget {
-  final String label;
-  final int count;
-  final bool active;
-  final VoidCallback onTap;
+class _ReportFilterSelection {
+  final _StatusFilter status;
+  final ItemCategory? category;
+  final bool clearAll;
 
-  const _FilterTab({
-    required this.label,
-    required this.count,
-    required this.active,
-    required this.onTap,
+  const _ReportFilterSelection({
+    required this.status,
+    required this.category,
+    this.clearAll = false,
+  });
+}
+
+class _ReportFilterSheet extends StatefulWidget {
+  final _StatusFilter initialStatus;
+  final ItemCategory? initialCategory;
+  final Map<_StatusFilter, int> statusCounts;
+
+  const _ReportFilterSheet({
+    required this.initialStatus,
+    required this.initialCategory,
+    required this.statusCounts,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(2, 6, 2, 9),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: active ? p.ink : Colors.transparent,
-              width: 2,
-            ),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              style: ReFindTypography.body(
-                context,
-                size: 13.5,
-                weight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? p.ink : p.muted,
-              ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              '$count',
-              style: ReFindTypography.mono(
-                context,
-                size: 11.5,
-                color: active ? p.ink : p.muted.withValues(alpha: 0.8),
-              ),
-            ),
-          ],
-        ),
+  State<_ReportFilterSheet> createState() => _ReportFilterSheetState();
+}
+
+class _ReportFilterSheetState extends State<_ReportFilterSheet> {
+  late _StatusFilter _status = widget.initialStatus;
+  late ItemCategory? _category = widget.initialCategory;
+
+  String _statusLabel(_StatusFilter status) => switch (status) {
+    _StatusFilter.all => 'All',
+    _StatusFilter.lost => 'Lost',
+    _StatusFilter.found => 'Found',
+    _StatusFilter.reunited => 'Reunited',
+  };
+
+  void _apply() {
+    Navigator.of(
+      context,
+    ).pop(_ReportFilterSelection(status: _status, category: _category));
+  }
+
+  void _clear() {
+    Navigator.of(context).pop(
+      const _ReportFilterSelection(
+        status: _StatusFilter.all,
+        category: null,
+        clearAll: true,
       ),
     );
   }
-}
-
-class _CategoryTab extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  const _CategoryTab({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: active ? p.subtle : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          label,
-          style: ReFindTypography.body(
-            context,
-            size: 12.5,
-            weight: active ? FontWeight.w600 : FontWeight.w500,
-            color: active ? p.ink : p.muted,
-          ),
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Filter reports',
+                    style: ReFindTypography.display(
+                      context,
+                      size: 20,
+                      weight: FontWeight.w700,
+                      color: p.ink,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close filters',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Status',
+                      style: ReFindTypography.body(
+                        context,
+                        size: 14,
+                        weight: FontWeight.w700,
+                        color: p.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: _StatusFilter.values.map((status) {
+                        final count = widget.statusCounts[status] ?? 0;
+                        return ChoiceChip(
+                          label: Text('${_statusLabel(status)} ($count)'),
+                          selected: _status == status,
+                          onSelected: (_) => setState(() => _status = status),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 22),
+                    Text(
+                      'Category',
+                      style: ReFindTypography.body(
+                        context,
+                        size: 14,
+                        weight: FontWeight.w700,
+                        color: p.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('All categories'),
+                          selected: _category == null,
+                          onSelected: (_) => setState(() => _category = null),
+                        ),
+                        ...ItemCategory.values.map(
+                          (category) => ChoiceChip(
+                            label: Text(category.label),
+                            selected: _category == category,
+                            onSelected: (_) =>
+                                setState(() => _category = category),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                TextButton(
+                  onPressed: _clear,
+                  child: const Text('Clear filters'),
+                ),
+                FilledButton(
+                  onPressed: _apply,
+                  child: const Text('Show results'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -876,6 +984,7 @@ class _MobileItemCard extends StatelessWidget {
                 colorValue: report.colorValue,
                 colorName: report.colorName,
                 aspectRatio: 16 / 9,
+                useThumbnail: true,
               ),
 
               Padding(
@@ -897,7 +1006,8 @@ class _MobileItemCard extends StatelessWidget {
                         ),
                         Expanded(
                           child: Text(
-                            ' · ${report.category.label} · ${formatRelativeTime(report.occurredAt)}',
+                            ' · ${report.category.label} · '
+                            'Posted ${formatRelativeTime(report.createdAt)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: ReFindTypography.body(
@@ -949,20 +1059,29 @@ class _MobileItemCard extends StatelessWidget {
                         if (!isReunited) ...[
                           const SizedBox(width: 4),
                           InkWell(
-                            onTap: onMatch,
+                            onTap: report.type == ReportType.found
+                                ? onTap
+                                : onMatch,
                             borderRadius: BorderRadius.circular(8),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              child: Text(
-                                'Match',
-                                style: ReFindTypography.body(
-                                  context,
-                                  size: 12.5,
-                                  weight: FontWeight.w600,
-                                  color: p.brand,
+                            child: Tooltip(
+                              message: report.type == ReportType.found
+                                  ? 'Open this found report to claim or chat'
+                                  : 'Find a match',
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  report.type == ReportType.found
+                                      ? 'Claim'
+                                      : 'Match',
+                                  style: ReFindTypography.body(
+                                    context,
+                                    size: 12.5,
+                                    weight: FontWeight.w600,
+                                    color: p.brand,
+                                  ),
                                 ),
                               ),
                             ),
@@ -971,14 +1090,19 @@ class _MobileItemCard extends StatelessWidget {
                         InkWell(
                           onTap: onToggleSave,
                           borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: Icon(
-                              isSaved
-                                  ? Icons.bookmark_rounded
-                                  : Icons.bookmark_border_rounded,
-                              size: 18,
-                              color: isSaved ? p.brand : p.muted,
+                          child: Tooltip(
+                            message: isSaved
+                                ? 'Remove from saved items'
+                                : 'Save item',
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                isSaved
+                                    ? Icons.bookmark_rounded
+                                    : Icons.bookmark_border_rounded,
+                                size: 18,
+                                color: isSaved ? p.brand : p.muted,
+                              ),
                             ),
                           ),
                         ),

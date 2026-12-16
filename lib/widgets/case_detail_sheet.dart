@@ -81,11 +81,13 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
   }
 
   Future<void> _copySummary(ItemReport report) async {
+    final coordinates = report.isMine
+        ? '\nCoordinates: ${report.lat.toStringAsFixed(5)}, ${report.lng.toStringAsFixed(5)}'
+        : '';
     final summary =
         '[${report.caseCode}] ${report.type == ReportType.lost ? 'LOST' : 'FOUND'}: '
         '${report.title} (${report.category.label}, ${report.colorName})\n'
-        'Location: ${formatReportPlaceLabel(report)}\n'
-        'Coordinates: ${report.lat.toStringAsFixed(5)}, ${report.lng.toStringAsFixed(5)}';
+        'Location: ${formatReportPlaceLabel(report)}$coordinates';
     await Clipboard.setData(ClipboardData(text: summary));
     _showToast('Case summary copied to clipboard.');
   }
@@ -286,6 +288,10 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
         if (report == null) return const SizedBox.shrink();
 
         final p = context.palette;
+        final placeLabel = formatReportPlaceLabel(report);
+        final locationLabel = report.isMine
+            ? '$placeLabel (${report.lat.toStringAsFixed(5)}, ${report.lng.toStringAsFixed(5)})'
+            : placeLabel;
         final zone = getCampusZone(report.buildingId);
         final isReunited = report.status == ReportStatus.reunited;
         final supportsHandover = report.type == ReportType.found;
@@ -341,7 +347,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                     ),
                     Expanded(
                       child: Text(
-                        ' · ${report.caseCode} · ${formatRelativeTime(report.occurredAt)}',
+                        ' · ${report.caseCode}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: ReFindTypography.body(
@@ -535,6 +541,33 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                       ),
 
                       const SizedBox(height: 16),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: p.subtle,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _ReportTimestamp(
+                              icon: Icons.schedule_rounded,
+                              label:
+                                  'Posted ${formatDateTime(report.createdAt)} '
+                                  '(${formatRelativeTime(report.createdAt)})',
+                            ),
+                            const SizedBox(height: 8),
+                            _ReportTimestamp(
+                              icon: Icons.event_outlined,
+                              label:
+                                  '${report.type == ReportType.lost ? 'Lost' : 'Found'} '
+                                  '${formatDateTime(report.occurredAt)}',
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
 
                       // Clean Native Key-Value Spec Rows
                       Container(
@@ -547,8 +580,7 @@ class _CaseDetailBodyState extends State<_CaseDetailBody> {
                             _SpecRow(
                               icon: Icons.place_outlined,
                               label: 'Location',
-                              value:
-                                  '${formatReportPlaceLabel(report)} (${report.lat.toStringAsFixed(4)}, ${report.lng.toStringAsFixed(4)})',
+                              value: locationLabel,
                             ),
                             Divider(height: 1, color: p.border),
                             _SpecRow(
@@ -1276,6 +1308,31 @@ class _SpecRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ReportTimestamp extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _ReportTimestamp({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 15, color: p.muted),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            label,
+            style: ReFindTypography.body(context, size: 12, color: p.muted),
+          ),
+        ),
+      ],
     );
   }
 }
