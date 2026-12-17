@@ -173,6 +173,7 @@ export function InteractiveMap({
 
   const onMapClickRef = useRef(onMapClick);
   const onPinClickRef = useRef(onPinClick);
+  const clickSeqRef = useRef(0);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -201,10 +202,16 @@ export function InteractiveMap({
 
         map.on("click", async (e) => {
           if (!e.lnglat || !onMapClickRef.current) return;
+          const seq = ++clickSeqRef.current;
           const clicked = { lat: e.lnglat.lat, lng: e.lnglat.lng };
-          let label = `${clicked.lat.toFixed(4)}, ${clicked.lng.toFixed(4)}`;
+          const fallbackLabel = `${clicked.lat.toFixed(4)}, ${clicked.lng.toFixed(4)}`;
+          onMapClickRef.current?.({
+            lat: clicked.lat,
+            lng: clicked.lng,
+            label: fallbackLabel,
+          });
           if (w.AMap?.Geocoder) {
-            label = await new Promise<string>((resolve) => {
+            const resolvedLabel = await new Promise<string>((resolve) => {
               const geocoder = new w.AMap!.Geocoder();
               geocoder.getAddress([clicked.lng, clicked.lat], (status, res) => {
                 if (
@@ -213,12 +220,18 @@ export function InteractiveMap({
                 ) {
                   resolve(res.regeocode.formattedAddress);
                 } else {
-                  resolve(label);
+                  resolve(fallbackLabel);
                 }
               });
             });
+            if (seq === clickSeqRef.current && resolvedLabel !== fallbackLabel) {
+              onMapClickRef.current?.({
+                lat: clicked.lat,
+                lng: clicked.lng,
+                label: resolvedLabel,
+              });
+            }
           }
-          onMapClickRef.current?.({ lat: clicked.lat, lng: clicked.lng, label });
         });
 
         amapInstanceRef.current = map;
@@ -246,13 +259,25 @@ export function InteractiveMap({
 
       lMap.on("click", async (e) => {
         if (!onMapClickRef.current) return;
+        const seq = ++clickSeqRef.current;
         const gcjPt = wgs84ToGcj02(e.latlng.lat, e.latlng.lng);
-        const label = await reverseGeocodeNominatim(e.latlng.lat, e.latlng.lng);
+        const fallbackLabel = `${gcjPt.lat.toFixed(4)}, ${gcjPt.lng.toFixed(4)}`;
         onMapClickRef.current?.({
           lat: gcjPt.lat,
           lng: gcjPt.lng,
-          label,
+          label: fallbackLabel,
         });
+        const resolvedLabel = await reverseGeocodeNominatim(
+          e.latlng.lat,
+          e.latlng.lng,
+        );
+        if (seq === clickSeqRef.current && resolvedLabel !== fallbackLabel) {
+          onMapClickRef.current?.({
+            lat: gcjPt.lat,
+            lng: gcjPt.lng,
+            label: resolvedLabel,
+          });
+        }
       });
 
       leafletMapRef.current = lMap;
@@ -277,12 +302,12 @@ export function InteractiveMap({
   useEffect(() => {
     if (!engineReady) return;
     if (mapModeRef.current === "amap" && amapInstanceRef.current) {
-      amapInstanceRef.current.setZoomAndCenter(zoom, [center.lng, center.lat]);
+      amapInstanceRef.current.setCenter([center.lng, center.lat]);
     } else if (mapModeRef.current === "leaflet" && leafletMapRef.current) {
       const wgs = gcj02ToWgs84(center.lat, center.lng);
-      leafletMapRef.current.setView([wgs.lat, wgs.lng], zoom);
+      leafletMapRef.current.panTo([wgs.lat, wgs.lng]);
     }
-  }, [center.lat, center.lng, engineReady, zoom]);
+  }, [center.lat, center.lng, engineReady]);
 
   useEffect(() => {
     if (!engineReady) return;
@@ -551,14 +576,19 @@ export function InteractiveMap({
     try {
       const wgs = await requestBrowserGeolocation();
       const gcj = wgs84ToGcj02(wgs.lat, wgs.lng);
+      const seq = ++clickSeqRef.current;
       setCurrentLocation({ lat: gcj.lat, lng: gcj.lng });
-      const label = await reverseGeocodeNominatim(wgs.lat, wgs.lng);
       if (mapModeRef.current === "amap" && amapInstanceRef.current) {
-        amapInstanceRef.current.setZoomAndCenter(16, [gcj.lng, gcj.lat]);
+        amapInstanceRef.current.setZoomAndCenter(15, [gcj.lng, gcj.lat]);
       } else if (mapModeRef.current === "leaflet" && leafletMapRef.current) {
-        leafletMapRef.current.setView([wgs.lat, wgs.lng], 16);
+        leafletMapRef.current.setView([wgs.lat, wgs.lng], 15);
       }
-      onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label });
+      const fallbackLabel = "My current location";
+      onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: fallbackLabel });
+      const resolvedLabel = await reverseGeocodeNominatim(wgs.lat, wgs.lng);
+      if (seq === clickSeqRef.current && resolvedLabel) {
+        onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: resolvedLabel });
+      }
     } catch (err) {
       setGeoError(
         err instanceof Error

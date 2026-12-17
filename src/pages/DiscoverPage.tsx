@@ -31,6 +31,7 @@ import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import {
   DEFAULT_CENTER,
+  formatDistance,
   formatRelativeTime,
   formatReportLocation,
   geoDistanceMeters,
@@ -43,9 +44,17 @@ import {
 } from "@/types/refind";
 
 type StatusFilter = "all" | "found" | "lost" | "reunited";
-type SortOrder = "recent" | "newest" | "oldest" | "title";
+type SortOrder = "recent" | "nearest" | "newest" | "oldest" | "title";
 type IntentMode = "lost" | "found";
 type ViewMode = "grid" | "split";
+
+const AREA_RADIUS_PRESETS = [300, 500, 1000, 2000, 5000, 15000] as const;
+
+function formatRadiusLabel(meters: number): string {
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  const km = meters / 1000;
+  return Number.isInteger(km) ? `${km} km` : `${km.toFixed(1)} km`;
+}
 
 function categoryIcon(id: ItemCategory | "all") {
   switch (id) {
@@ -100,12 +109,13 @@ export function DiscoverPage() {
     lng: number;
     label: string;
   } | null>(null);
-  const [areaRadiusKm, setAreaRadiusKm] = useState(5);
+  const [areaRadiusMeters, setAreaRadiusMeters] = useState(1000);
   const [draftPoint, setDraftPoint] = useState<{
     lat: number;
     lng: number;
     label: string;
   } | null>(null);
+  const [draftRadiusMeters, setDraftRadiusMeters] = useState(1000);
 
   const filteredReports = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -130,13 +140,14 @@ export function DiscoverPage() {
         return false;
       }
       if (areaCenter) {
+        if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
         const dist = geoDistanceMeters(
           r.lat,
           r.lng,
           areaCenter.lat,
           areaCenter.lng,
         );
-        if (dist > areaRadiusKm * 1000) return false;
+        if (dist > areaRadiusMeters) return false;
       }
       if (q) {
         const hay =
@@ -146,6 +157,13 @@ export function DiscoverPage() {
       return true;
     });
 
+    if (sortOrder === "nearest" && areaCenter) {
+      return [...list].sort(
+        (a, b) =>
+          geoDistanceMeters(a.lat, a.lng, areaCenter.lat, areaCenter.lng) -
+          geoDistanceMeters(b.lat, b.lng, areaCenter.lat, areaCenter.lng),
+      );
+    }
     if (sortOrder === "newest") {
       return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     }
@@ -158,13 +176,36 @@ export function DiscoverPage() {
     return list;
   }, [
     areaCenter,
-    areaRadiusKm,
+    areaRadiusMeters,
     categoryFilter,
     query,
     reports,
     sortOrder,
     statusFilter,
   ]);
+
+  const areaPickerPins = useMemo<CanvasPin[]>(
+    () =>
+      reports
+        .filter((r) => (!r.flagged || r.isMine) && Number.isFinite(r.lat) && Number.isFinite(r.lng))
+        .map((r) => ({
+          id: r.id,
+          lat: r.lat,
+          lng: r.lng,
+          label: `${r.title} · ${formatReportLocation(r)}`,
+          variant: r.status === "reunited" ? "reunited" : r.type,
+        })),
+    [reports],
+  );
+
+  const draftAreaMatchCount = useMemo(() => {
+    const pt = draftPoint ?? areaCenter ?? DEFAULT_CENTER;
+    return reports.filter((r) => {
+      if (r.flagged && !r.isMine) return false;
+      if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
+      return geoDistanceMeters(r.lat, r.lng, pt.lat, pt.lng) <= draftRadiusMeters;
+    }).length;
+  }, [areaCenter, draftPoint, draftRadiusMeters, reports]);
 
   const topSuggestion = useMemo(() => {
     const myOpenLost = reports.filter(
@@ -544,12 +585,13 @@ export function DiscoverPage() {
 
       <section
         id="recent-reports"
-        className="bg-white py-3.5 sm:py-9 dark:bg-[#151A1A]"
+        className="bg-white py-4 sm:py-9 dark:bg-[#151A1A]"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-baseline justify-between gap-2.5 sm:justify-start">
-              <h2 className="text-base font-bold tracking-tight text-[#18181B] sm:text-2xl dark:text-white">
+          {/* Section heading + desktop view toggle */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="text-lg font-bold tracking-tight text-[#18181B] sm:text-2xl dark:text-white">
                 Recent Reports Nearby
               </h2>
               <span className="tabular-nums text-xs font-medium text-[#71717A] dark:text-zinc-400">
@@ -558,151 +600,238 @@ export function DiscoverPage() {
               </span>
             </div>
 
-            <div className="flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
-              <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#E4E1D8] bg-[#F8F7F4] p-0.5 sm:p-1 dark:border-[#272F2F] dark:bg-[#0E1111]">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "found", label: "Found" },
-                    { id: "lost", label: "Lost" },
-                    { id: "reunited", label: "Reunited" },
-                  ] as const
-                ).map((tab) => {
-                  const active = statusFilter === tab.id;
-                  const activeStyle =
-                    tab.id === "all"
-                      ? "bg-[#18181B] text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : tab.id === "found"
-                        ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                        : tab.id === "lost"
-                          ? "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300"
-                          : "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white";
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                        active
-                          ? activeStyle
-                          : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-
+            <div className="hidden items-center rounded-xl border border-[#E4E1D8] bg-[#F5F4F0] p-1 lg:inline-flex dark:border-[#272F2F] dark:bg-[#0E1111]">
               <button
                 type="button"
-                onClick={() => {
-                  setDraftPoint(
-                    areaCenter ?? {
-                      ...DEFAULT_CENTER,
-                      label: "Selected area",
-                    },
-                  );
-                  setAreaModalOpen(true);
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                onClick={() => setViewMode("grid")}
+                title="Grid view"
+                aria-label="Grid view"
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  viewMode === "grid"
+                    ? "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white"
+                    : "text-[#71717A] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+                <span>Grid</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("split")}
+                title="Split map view"
+                aria-label="Split map view"
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  viewMode === "split"
+                    ? "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white"
+                    : "text-[#71717A] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
+                }`}
+              >
+                <MapIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>Map View</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Primary filters: full-width non-scrolling status bar + balanced area/sort controls */}
+          <div className="mt-3 flex flex-col gap-2.5 md:mt-4 md:flex-row md:items-center md:justify-between">
+            <div
+              role="tablist"
+              aria-label="Filter by status"
+              className="grid w-full grid-cols-4 rounded-xl border border-[#E4E1D8] bg-[#F5F4F0] p-1 md:inline-flex md:w-auto dark:border-[#272F2F] dark:bg-[#0E1111]"
+            >
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "found", label: "Found" },
+                  { id: "lost", label: "Lost" },
+                  { id: "reunited", label: "Reunited" },
+                ] as const
+              ).map((tab) => {
+                const active = statusFilter === tab.id;
+                const activeStyle =
+                  tab.id === "all"
+                    ? "bg-[#18181B] text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : tab.id === "found"
+                      ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                      : tab.id === "lost"
+                        ? "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300"
+                        : "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white";
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`flex h-8 items-center justify-center whitespace-nowrap rounded-lg px-2 text-xs font-semibold transition md:px-3.5 ${
+                      active
+                        ? activeStyle
+                        : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 md:flex md:items-center">
+              <div
+                className={`flex h-9 min-w-0 items-center overflow-hidden rounded-xl border transition ${
                   areaCenter
                     ? "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-600 dark:bg-[#0B2E2B] dark:text-teal-300"
                     : "border-[#E4E1D8] bg-white text-[#52525B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300"
                 }`}
               >
-                <MapPin className="h-3.5 w-3.5" />
-                <span>{areaCenter ? `${areaRadiusKm} km` : "Area"}</span>
-              </button>
-
-              {areaCenter && (
                 <button
                   type="button"
-                  aria-label="Clear area filter"
-                  onClick={() => setAreaCenter(null)}
-                  className="rounded-lg border border-[#E4E1D8] p-1.5 text-[#71717A] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:hover:bg-[#1D2424]"
+                  onClick={() => {
+                    const initialCenter =
+                      areaCenter ??
+                      (reports[0]
+                        ? {
+                            lat: reports[0].lat,
+                            lng: reports[0].lng,
+                            label: formatReportLocation(reports[0]),
+                          }
+                        : {
+                            ...DEFAULT_CENTER,
+                            label: "City Center",
+                          });
+                    setDraftPoint(initialCenter);
+                    setDraftRadiusMeters(areaRadiusMeters);
+                    setAreaModalOpen(true);
+                  }}
+                  className="inline-flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-3 text-xs font-semibold md:justify-start"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <MapPin className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {areaCenter
+                      ? `Within ${formatRadiusLabel(areaRadiusMeters)}`
+                      : "Area radius"}
+                  </span>
                 </button>
-              )}
+                {areaCenter && (
+                  <button
+                    type="button"
+                    aria-label="Clear area filter"
+                    onClick={() => {
+                      setAreaCenter(null);
+                      if (sortOrder === "nearest") setSortOrder("recent");
+                    }}
+                    className="flex h-full shrink-0 items-center justify-center border-l border-[#0F766E]/20 px-2 text-[#0F766E] transition hover:bg-[#0F766E]/10 dark:border-teal-700/60 dark:text-teal-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
 
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4E1D8] bg-white px-2.5 py-1.5 text-xs dark:border-[#272F2F] dark:bg-[#151A1A]">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[#71717A]" />
+              <div className="flex h-9 min-w-0 items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-3 text-xs dark:border-[#272F2F] dark:bg-[#151A1A]">
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
                 <select
                   aria-label="Sort reports"
                   value={sortOrder}
                   onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-                  className="bg-transparent font-medium text-[#18181B] outline-none dark:text-zinc-200"
+                  className="h-full w-full min-w-0 cursor-pointer bg-transparent font-semibold text-[#18181B] outline-none dark:text-zinc-200"
                 >
                   <option value="recent">Recent</option>
+                  {areaCenter && <option value="nearest">Nearest first</option>}
                   <option value="newest">Newest first</option>
                   <option value="oldest">Oldest first</option>
                   <option value="title">Title A–Z</option>
                 </select>
               </div>
-
-              <div className="hidden items-center rounded-lg border border-[#E4E1D8] bg-[#F8F7F4] p-0.5 lg:inline-flex dark:border-[#272F2F] dark:bg-[#0E1111]">
-                <button
-                  type="button"
-                  onClick={() => setViewMode("grid")}
-                  title="Grid view"
-                  aria-label="Grid view"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
-                    viewMode === "grid"
-                      ? "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white"
-                      : "text-[#71717A] hover:text-[#18181B]"
-                  }`}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  <span>Grid</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("split")}
-                  title="Split map view"
-                  aria-label="Split map view"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
-                    viewMode === "split"
-                      ? "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white"
-                      : "text-[#71717A] hover:text-[#18181B]"
-                  }`}
-                >
-                  <MapIcon className="h-3.5 w-3.5" />
-                  <span>Map View</span>
-                </button>
-              </div>
             </div>
           </div>
 
-          <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto border-b border-[#E4E1D8] pb-2.5 sm:mt-4 sm:pb-3 dark:border-[#272F2F]">
+          {areaCenter && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0F766E]/25 bg-[#F2FAF8] px-3.5 py-2 text-xs text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2220] dark:text-teal-300">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <MapPin className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  Showing listings within{" "}
+                  <strong className="tabular-nums">
+                    {formatRadiusLabel(areaRadiusMeters)}
+                  </strong>{" "}
+                  of <strong>{areaCenter.label}</strong>
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftPoint(areaCenter);
+                    setDraftRadiusMeters(areaRadiusMeters);
+                    setAreaModalOpen(true);
+                  }}
+                  className="font-semibold underline-offset-2 hover:underline"
+                >
+                  Adjust
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAreaCenter(null);
+                    if (sortOrder === "nearest") setSortOrder("recent");
+                  }}
+                  className="font-semibold text-[#52525B] hover:text-[#18181B] dark:text-zinc-300 dark:hover:text-white"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Structured category selector: symmetrical 4x2 grid on mobile, inline row on desktop */}
+          <div
+            role="group"
+            aria-label="Filter by category"
+            className="mt-3 grid grid-cols-4 gap-1.5 border-b border-[#E4E1D8] pb-3.5 sm:mt-4 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:pb-4 dark:border-[#272F2F]"
+          >
             <button
               type="button"
+              aria-pressed={categoryFilter === "all"}
               onClick={() => setCategoryFilter("all")}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition sm:min-h-0 sm:flex-row sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
                 categoryFilter === "all"
-                  ? "bg-[#E6F4F1] font-semibold text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                  : "text-[#52525B] hover:bg-[#F8F7F4] dark:text-zinc-400 dark:hover:bg-[#1D2424]"
+                  ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                  : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
               }`}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>All</span>
+              <LayoutGrid className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+              <span className="max-w-full truncate">All</span>
             </button>
+
             {ITEM_CATEGORIES.map((cat) => {
               const Icon = categoryIcon(cat.id);
               const active = categoryFilter === cat.id;
+              const shortLabel =
+                cat.id === "wallets"
+                  ? "Wallets"
+                  : cat.id === "keysAndIds"
+                    ? "Keys"
+                    : cat.id === "bags"
+                      ? "Bags"
+                      : cat.label;
               return (
                 <button
                   key={cat.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setCategoryFilter(cat.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition sm:min-h-0 sm:flex-row sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
                     active
-                      ? "bg-[#E6F4F1] font-semibold text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "text-[#52525B] hover:bg-[#F8F7F4] dark:text-zinc-400 dark:hover:bg-[#1D2424]"
+                      ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                      : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{cat.label}</span>
+                  <Icon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                  <span className="max-w-full truncate sm:hidden">
+                    {shortLabel}
+                  </span>
+                  <span className="hidden whitespace-nowrap sm:inline">
+                    {cat.label}
+                  </span>
                 </button>
               );
             })}
@@ -774,7 +903,7 @@ export function DiscoverPage() {
                       zoom={14}
                       pins={mapPins}
                       selectedPoint={areaCenter}
-                      radiusMeters={areaCenter ? areaRadiusKm * 1000 : undefined}
+                      radiusMeters={areaCenter ? areaRadiusMeters : undefined}
                       heightClassName="h-[520px]"
                       onPinClick={(id) => setSelectedPinReportId(id)}
                     />
@@ -855,26 +984,69 @@ export function DiscoverPage() {
 
           <InteractiveMap
             center={draftPoint ?? DEFAULT_CENTER}
-            zoom={13}
+            zoom={14}
+            pins={areaPickerPins}
             selectedPoint={draftPoint}
-            radiusMeters={areaRadiusKm * 1000}
+            radiusMeters={draftRadiusMeters}
             heightClassName="h-72"
             onMapClick={(pt) => setDraftPoint(pt)}
+            onPinClick={(reportId) => {
+              const found = reports.find((r) => r.id === reportId);
+              if (found) {
+                setDraftPoint({
+                  lat: found.lat,
+                  lng: found.lng,
+                  label: formatReportLocation(found),
+                });
+              }
+            }}
           />
 
-          <div className="mt-4 space-y-2">
-            <div className="flex items-center justify-between text-xs font-medium text-[#52525B] dark:text-zinc-300">
-              <span>Search radius</span>
-              <span className="tabular-nums font-semibold">
-                {areaRadiusKm} km
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-[#F8F7F4] px-3 py-2 text-xs dark:bg-[#0E1111]">
+            <div className="flex min-w-0 items-center gap-1.5 text-[#52525B] dark:text-zinc-300">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
+              <span className="truncate font-medium">
+                {draftPoint?.label ?? "Tap anywhere on the map"}
               </span>
             </div>
+            <span className="tabular-nums shrink-0 font-semibold text-[#0F766E] dark:text-teal-400">
+              {draftAreaMatchCount}{" "}
+              {draftAreaMatchCount === 1 ? "report" : "reports"} in range
+            </span>
+          </div>
+
+          <div className="mt-4 space-y-2.5">
+            <div className="flex items-center justify-between text-xs font-medium text-[#52525B] dark:text-zinc-300">
+              <span>Search radius</span>
+              <span className="tabular-nums font-semibold text-[#18181B] dark:text-white">
+                {formatRadiusLabel(draftRadiusMeters)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-6 gap-1.5">
+              {AREA_RADIUS_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setDraftRadiusMeters(preset)}
+                  className={`rounded-lg border py-1.5 text-[11px] font-semibold transition ${
+                    draftRadiusMeters === preset
+                      ? "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-600 dark:bg-[#0B2E2B] dark:text-teal-300"
+                      : "border-[#E4E1D8] bg-white text-[#52525B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300"
+                  }`}
+                >
+                  {formatRadiusLabel(preset)}
+                </button>
+              ))}
+            </div>
+
             <input
               type="range"
-              min={1}
-              max={50}
-              value={areaRadiusKm}
-              onChange={(e) => setAreaRadiusKm(Number(e.target.value))}
+              min={200}
+              max={25000}
+              step={100}
+              value={draftRadiusMeters}
+              onChange={(e) => setDraftRadiusMeters(Number(e.target.value))}
               className="w-full accent-[#0F766E]"
             />
           </div>
@@ -884,6 +1056,7 @@ export function DiscoverPage() {
               type="button"
               onClick={() => {
                 setAreaCenter(null);
+                if (sortOrder === "nearest") setSortOrder("recent");
                 setAreaModalOpen(false);
               }}
               className="rounded-lg border border-[#E4E1D8] px-4 py-2 text-xs font-semibold text-[#18181B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
@@ -893,12 +1066,22 @@ export function DiscoverPage() {
             <button
               type="button"
               onClick={() => {
-                if (draftPoint) setAreaCenter(draftPoint);
+                const target = draftPoint ?? areaCenter ?? {
+                  ...DEFAULT_CENTER,
+                  label: "City Center",
+                };
+                setAreaCenter(target);
+                setAreaRadiusMeters(draftRadiusMeters);
+                setSortOrder("nearest");
                 setAreaModalOpen(false);
+                showToast(
+                  `Filtered within ${formatDistance(draftRadiusMeters)} of ${target.label}`,
+                  "success",
+                );
               }}
               className="rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D5E57]"
             >
-              Apply area
+              Apply area ({draftAreaMatchCount})
             </button>
           </div>
         </div>
