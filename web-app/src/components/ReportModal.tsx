@@ -13,6 +13,8 @@ import {
   X,
 } from "lucide-react";
 import { InteractiveMap } from "@/components/InteractiveMap";
+import { ModalFrame } from "@/components/ModalFrame";
+import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import { DEFAULT_CENTER } from "@/lib/geo";
 import { compressImageFile, getPhotoSrc } from "@/lib/matching";
@@ -34,11 +36,8 @@ const QUESTION_TEMPLATES = [
 ];
 
 export function ReportModal() {
-  const {
-    reportModalOpen,
-    reportModalInitialType,
-    editingReport,
-  } = useRefind();
+  const { reportModalOpen, reportModalInitialType, editingReport } =
+    useRefind();
 
   if (!reportModalOpen) return null;
 
@@ -62,20 +61,21 @@ function ReportModalInner({
   initialType: ReportType;
   editingReport: ItemReport | null;
 }) {
-  const {
-    user,
-    closeReportModal,
-    createOrUpdateReport,
-    setAuthModalOpen,
-  } = useRefind();
+  const { user, closeReportModal, createOrUpdateReport, setAuthModalOpen } =
+    useRefind();
+  const { showToast } = useToast();
 
   const [step, setStep] = useState(0);
-  const [type, setType] = useState<ReportType>(editingReport?.type ?? initialType);
+  const [type, setType] = useState<ReportType>(
+    editingReport?.type ?? initialType,
+  );
   const [title, setTitle] = useState(editingReport?.title ?? "");
   const [category, setCategory] = useState<ItemCategory>(
     editingReport?.category ?? "electronics",
   );
-  const [colorName, setColorName] = useState(editingReport?.colorName ?? "Black");
+  const [colorName, setColorName] = useState(
+    editingReport?.colorName ?? "Black",
+  );
   const [brand, setBrand] = useState(
     editingReport && editingReport.brand !== "Unbranded"
       ? editingReport.brand
@@ -87,7 +87,10 @@ function ReportModalInner({
   const [photos, setPhotos] = useState<ItemPhoto[]>(editingReport?.photos ?? []);
   const [photoBlobs, setPhotoBlobs] = useState<Map<number, Blob>>(new Map());
 
-  const [pickedPoint, setPickedPoint] = useState<{ lat: number; lng: number } | null>(
+  const [pickedPoint, setPickedPoint] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(
     editingReport
       ? { lat: editingReport.lat, lng: editingReport.lng }
       : null,
@@ -128,7 +131,9 @@ function ReportModalInner({
       setPhotoBlobs(nextBlobs);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not process selected photo.",
+        err instanceof Error
+          ? err.message
+          : "Could not process selected photo.",
       );
     } finally {
       e.target.value = "";
@@ -151,14 +156,18 @@ function ReportModalInner({
     setError(null);
     if (current === 0) {
       if (title.trim().length < 3) {
-        setError("Give the item a short descriptive title (at least 3 characters).");
+        setError(
+          "Give the item a short descriptive title (at least 3 characters).",
+        );
         return false;
       }
       return true;
     }
     if (current === 1) {
       if (!pickedPoint) {
-        setError("Click on the map or search for a place to mark the approximate area.");
+        setError(
+          "Click on the map or search for a place to mark the approximate area.",
+        );
         return false;
       }
       return true;
@@ -237,31 +246,39 @@ function ReportModalInner({
       };
 
       await createOrUpdateReport(report, photoBlobs);
+      showToast(
+        editingReport ? "Report updated" : "Report published to ReFind",
+        "success",
+      );
       closeReportModal();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not save report.",
-      );
+      setError(err instanceof Error ? err.message : "Could not save report.");
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={editingReport ? `Edit ${editingReport.caseCode}` : "Report Lost or Found Item"}
-        className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
-      >
+    <ModalFrame
+      open
+      onClose={closeReportModal}
+      ariaLabel={
+        editingReport
+          ? `Edit ${editingReport.caseCode}`
+          : "Report Lost or Found Item"
+      }
+      maxWidthClassName="max-w-2xl"
+    >
+      <div className="flex max-h-[90vh] flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-[#E4E1D8] px-5 py-4 sm:px-6 dark:border-[#272F2F]">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {editingReport ? `Edit ${editingReport.caseCode}` : "Report Lost or Found Item"}
+            <h2 className="text-lg font-bold text-[#18181B] dark:text-white">
+              {editingReport
+                ? `Edit ${editingReport.caseCode}`
+                : "Report Lost or Found Item"}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="tabular-nums text-xs text-[#71717A] dark:text-zinc-400">
               Step {step + 1} of 3 —{" "}
               {step === 0
                 ? "Item details & photos"
@@ -274,33 +291,37 @@ function ReportModalInner({
             type="button"
             aria-label="Close report modal"
             onClick={closeReportModal}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="rounded-lg p-1.5 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Progress */}
-        <div className="grid grid-cols-3 gap-1 bg-slate-100 px-6 py-2 dark:bg-slate-950">
+        <div className="grid grid-cols-3 gap-1.5 bg-[#F8F7F4] px-5 py-2 sm:px-6 dark:bg-[#0E1111]">
           {[0, 1, 2].map((i) => (
             <div
               key={i}
               className={`h-1.5 rounded-full transition ${
-                i <= step ? "bg-blue-600" : "bg-slate-300 dark:bg-slate-800"
+                i <= step
+                  ? "bg-[#0F766E] dark:bg-teal-500"
+                  : "bg-[#E4E1D8] dark:bg-[#272F2F]"
               }`}
             />
           ))}
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto p-6">
+        <div className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
           {user.isGuest && isSupabaseConfigured && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
-              <span>Sign in to save your report and enable AI photo matching.</span>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1] px-4 py-3 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-200">
+              <span>
+                Sign in to save your report and enable AI photo matching.
+              </span>
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="shrink-0 rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
+                className="shrink-0 rounded-lg bg-[#0F766E] px-3 py-1.5 font-semibold text-white hover:bg-[#0D5E57]"
               >
                 Sign in
               </button>
@@ -309,7 +330,7 @@ function ReportModalInner({
 
           {step === 0 && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {(["lost", "found"] as const).map((opt) => (
                   <button
                     key={opt}
@@ -318,15 +339,15 @@ function ReportModalInner({
                     className={`rounded-xl border px-4 py-3 text-left transition ${
                       type === opt
                         ? opt === "lost"
-                          ? "border-red-500 bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-200"
-                          : "border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200"
-                        : "border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                          ? "border-[#C2410C] bg-[#FFF1EB] text-[#9A3412] dark:border-orange-500 dark:bg-[#2E160B] dark:text-orange-200"
+                          : "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-500 dark:bg-[#0B2E2B] dark:text-teal-200"
+                        : "border-[#E4E1D8] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:hover:bg-[#1D2424]"
                     }`}
                   >
                     <div className="text-sm font-bold">
                       {opt === "lost" ? "I Lost Something" : "I Found Something"}
                     </div>
-                    <div className="text-xs opacity-75">
+                    <div className="text-xs opacity-80">
                       {opt === "lost"
                         ? "Alert others & scan found items"
                         : "Help reunite with the owner"}
@@ -338,33 +359,35 @@ function ReportModalInner({
               {/* Photos */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                     Photos (up to 4 — boosts AI matching)
                   </label>
-                  <span className="text-xs text-slate-400">
+                  <span className="tabular-nums text-xs text-[#71717A]">
                     {photos.length}/4
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {photos.map((p, idx) => {
                     const src = getPhotoSrc(p);
                     return (
                       <div
                         key={idx}
-                        className="relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800"
+                        className="relative aspect-[4/3] overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#1D2424]"
                       >
                         {src && (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
                             src={src}
                             alt="Upload preview"
+                            referrerPolicy="no-referrer"
                             className="h-full w-full object-cover"
                           />
                         )}
                         <button
                           type="button"
+                          aria-label="Remove photo"
                           onClick={() => removePhoto(idx)}
-                          className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 p-1 text-white hover:bg-red-600"
+                          className="absolute right-1.5 top-1.5 rounded-lg bg-zinc-900/75 p-1 text-white hover:bg-[#C2410C]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -372,7 +395,7 @@ function ReportModalInner({
                     );
                   })}
                   {photos.length < 4 && (
-                    <label className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-slate-300 text-slate-500 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-400">
+                    <label className="flex aspect-[4/3] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#D6D2C7] text-[#52525B] transition hover:border-[#0F766E] hover:text-[#0F766E] dark:border-[#272F2F] dark:text-zinc-400">
                       <Camera className="h-5 w-5" />
                       <span className="text-[11px] font-medium">Add photo</span>
                       <input
@@ -388,27 +411,29 @@ function ReportModalInner({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                   Item title *
                 </label>
                 <input
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g., Black Sony WF-1000XM5 earbuds case"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  placeholder="e.g., Black Sony wireless headphones"
+                  className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                 />
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                     Category
                   </label>
                   <select
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as ItemCategory)}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    onChange={(e) =>
+                      setCategory(e.target.value as ItemCategory)
+                    }
+                    className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                   >
                     {ITEM_CATEGORIES.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -419,7 +444,7 @@ function ReportModalInner({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                     Brand (optional)
                   </label>
                   <input
@@ -427,13 +452,13 @@ function ReportModalInner({
                     value={brand}
                     onChange={(e) => setBrand(e.target.value)}
                     placeholder="e.g., Apple, Hydro Flask, Coach"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1.5 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                   Primary color
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -442,14 +467,14 @@ function ReportModalInner({
                       key={c.name}
                       type="button"
                       onClick={() => setColorName(c.name)}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                         colorName === c.name
-                          ? "border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-200"
-                          : "border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                          ? "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-500 dark:bg-[#0B2E2B] dark:text-teal-200"
+                          : "border-[#E4E1D8] text-[#52525B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:text-zinc-300"
                       }`}
                     >
                       <span
-                        className="h-3 w-3 rounded-full border border-slate-300"
+                        className="h-3 w-3 rounded-full border border-black/15"
                         style={{ backgroundColor: c.hex }}
                       />
                       {c.name}
@@ -459,7 +484,7 @@ function ReportModalInner({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                   Description (helpful public clues)
                 </label>
                 <textarea
@@ -467,7 +492,7 @@ function ReportModalInner({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Describe size, material, or general condition (keep one unique detail secret for the verification step)."
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                 />
               </div>
             </div>
@@ -479,7 +504,7 @@ function ReportModalInner({
                 center={pickedPoint ?? DEFAULT_CENTER}
                 zoom={pickedPoint ? 15 : 12}
                 selectedPoint={pickedPoint}
-                heightClassName="h-64"
+                heightClassName="h-60 sm:h-64"
                 onMapClick={(pt) => {
                   setPickedPoint({ lat: pt.lat, lng: pt.lng });
                   if (!locationNote.trim()) {
@@ -488,28 +513,30 @@ function ReportModalInner({
                 }}
               />
 
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <MapPin className="h-4 w-4 text-blue-600" />
-                {pickedPoint
-                  ? `Selected coordinates: ${pickedPoint.lat.toFixed(4)}, ${pickedPoint.lng.toFixed(4)}`
-                  : "Search for a landmark or click directly on the map."}
+              <div className="flex items-center gap-2 text-xs text-[#71717A] dark:text-zinc-400">
+                <MapPin className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+                <span className="tabular-nums">
+                  {pickedPoint
+                    ? `Selected coordinates: ${pickedPoint.lat.toFixed(4)}, ${pickedPoint.lng.toFixed(4)}`
+                    : "Search for a landmark or click directly on the map."}
+                </span>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                   Place / area note
                 </label>
                 <input
                   type="text"
                   value={locationNote}
                   onChange={(e) => setLocationNote(e.target.value)}
-                  placeholder="e.g., Central Station Platform 2 or Oakwood Coffee patio"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  placeholder="e.g., Central Metro North Gate or Oakwood Park"
+                  className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1.5 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                   When did this happen?
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -524,10 +551,10 @@ function ReportModalInner({
                       key={opt.value}
                       type="button"
                       onClick={() => setHoursAgo(opt.value)}
-                      className={`rounded-xl border px-3 py-1.5 text-xs font-medium ${
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                         hoursAgo === opt.value
-                          ? "border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-200"
-                          : "border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                          ? "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-500 dark:bg-[#0B2E2B] dark:text-teal-200"
+                          : "border-[#E4E1D8] text-[#52525B] dark:border-[#272F2F] dark:text-zinc-300"
                       }`}
                     >
                       {opt.label}
@@ -540,9 +567,9 @@ function ReportModalInner({
 
           {step === 2 && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+              <div className="rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1] p-4 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-200">
                 <div className="flex items-center gap-2 font-semibold">
-                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  <ShieldCheck className="h-4 w-4" />
                   Private Ownership Check
                 </div>
                 <p className="mt-1 opacity-90">
@@ -553,7 +580,7 @@ function ReportModalInner({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-[#18181B] dark:text-zinc-200">
                   Verification question *
                 </label>
                 <textarea
@@ -561,12 +588,12 @@ function ReportModalInner({
                   value={verificationQuestion}
                   onChange={(e) => setVerificationQuestion(e.target.value)}
                   placeholder="e.g., What engraving or sticker is on the back?"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <span className="text-[11px] font-medium text-slate-500">
+                <span className="text-[11px] font-medium text-[#71717A]">
                   Quick suggestions:
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -575,7 +602,7 @@ function ReportModalInner({
                       key={tpl}
                       type="button"
                       onClick={() => setVerificationQuestion(tpl)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      className="rounded-lg border border-[#E4E1D8] bg-[#F8F7F4] px-2.5 py-1.5 text-left text-xs text-[#52525B] hover:bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-zinc-300"
                     >
                       {tpl}
                     </button>
@@ -586,19 +613,19 @@ function ReportModalInner({
           )}
 
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+            <div className="rounded-xl border border-[#C2410C]/30 bg-[#FFF1EB] px-3.5 py-2.5 text-xs text-[#9A3412] dark:border-orange-900/50 dark:bg-[#2E160B] dark:text-orange-200">
               {error}
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-slate-200 px-6 py-4 dark:border-slate-800">
+        <div className="flex items-center justify-between border-t border-[#E4E1D8] px-5 py-4 sm:px-6 dark:border-[#272F2F]">
           {step > 0 ? (
             <button
               type="button"
               onClick={() => setStep((s) => s - 1)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E4E1D8] px-4 py-2 text-sm font-medium text-[#18181B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
             >
               <ChevronLeft className="h-4 w-4" />
               Back
@@ -613,7 +640,7 @@ function ReportModalInner({
               onClick={() => {
                 if (validateStep(step)) setStep((s) => s + 1);
               }}
-              className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1 rounded-xl bg-[#0F766E] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0D5E57]"
             >
               Next
               <ChevronRight className="h-4 w-4" />
@@ -623,7 +650,7 @@ function ReportModalInner({
               type="button"
               disabled={submitting}
               onClick={handleSubmit}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0D5E57] disabled:opacity-60"
             >
               {submitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -635,6 +662,6 @@ function ReportModalInner({
           )}
         </div>
       </div>
-    </div>
+    </ModalFrame>
   );
 }

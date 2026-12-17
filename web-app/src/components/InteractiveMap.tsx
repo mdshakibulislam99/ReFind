@@ -124,16 +124,16 @@ function loadAmapScript(): Promise<boolean> {
 function pinColor(variant: MapPin["variant"]): string {
   switch (variant) {
     case "lost":
-      return "#DC2626";
+      return "#C2410C";
     case "found":
-      return "#059669";
+      return "#0F766E";
     case "reunited":
       return "#15803D";
     case "route":
       return "#D97706";
     case "selected":
     default:
-      return "#2563EB";
+      return "#0F766E";
   }
 }
 
@@ -301,10 +301,10 @@ export function InteractiveMap({
         const circle = new AMap.Circle({
           center: [selectedPoint.lng, selectedPoint.lat],
           radius: radiusMeters,
-          strokeColor: "#2563EB",
+          strokeColor: "#0F766E",
           strokeWeight: 1.5,
-          fillColor: "#3B82F6",
-          fillOpacity: 0.12,
+          fillColor: "#14B8A6",
+          fillOpacity: 0.14,
         });
         circle.setMap(map);
         amapOverlaysRef.current.push(circle);
@@ -368,10 +368,10 @@ export function InteractiveMap({
           const wgs = gcj02ToWgs84(selectedPoint.lat, selectedPoint.lng);
           L.circle([wgs.lat, wgs.lng], {
             radius: radiusMeters,
-            color: "#2563EB",
+            color: "#0F766E",
             weight: 1.5,
-            fillColor: "#3B82F6",
-            fillOpacity: 0.12,
+            fillColor: "#14B8A6",
+            fillOpacity: 0.14,
           }).addTo(group);
         }
 
@@ -517,13 +517,13 @@ export function InteractiveMap({
         <div className="relative z-20">
           <form onSubmit={handleSearch} className="flex gap-2">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={searchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-8 text-sm text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className="w-full rounded-xl border border-[#E4E1D8] bg-white py-2 pl-9 pr-8 text-sm text-[#18181B] outline-none focus:border-[#0F766E] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100"
               />
               {searchQuery && (
                 <button
@@ -532,7 +532,7 @@ export function InteractiveMap({
                     setSearchQuery("");
                     setSearchResults([]);
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#18181B]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -541,7 +541,7 @@ export function InteractiveMap({
             <button
               type="submit"
               disabled={searching}
-              className="rounded-xl bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-blue-600 dark:hover:bg-blue-500"
+              className="rounded-xl bg-[#0F766E] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
             >
               {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : "Find"}
             </button>
@@ -550,30 +550,30 @@ export function InteractiveMap({
               onClick={handleLocateMe}
               disabled={locating}
               title="Use my current location"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-3 py-2 text-sm font-medium text-[#18181B] hover:bg-[#F8F7F4] disabled:opacity-60 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
             >
               {locating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin text-[#0F766E]" />
               ) : (
-                <LocateFixed className="h-4 w-4 text-blue-600" />
+                <LocateFixed className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
               )}
               <span className="hidden sm:inline">GPS</span>
             </button>
           </form>
 
           {searchResults.length > 0 && (
-            <div className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+            <div className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-[#E4E1D8] bg-white p-1 shadow-lg dark:border-[#272F2F] dark:bg-[#151A1A]">
               {searchResults.map((place, idx) => (
                 <button
                   key={`${place.name}-${idx}`}
                   type="button"
                   onClick={() => handleSelectPlace(place)}
-                  className="flex w-full flex-col rounded-lg px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex w-full flex-col rounded-lg px-3 py-2 text-left hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
                 >
-                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <span className="text-sm font-medium text-[#18181B] dark:text-zinc-100">
                     {place.name}
                   </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                  <span className="text-xs text-[#71717A] dark:text-zinc-400">
                     {place.address}
                   </span>
                 </button>
@@ -584,25 +584,25 @@ export function InteractiveMap({
       )}
 
       {geoError && (
-        <p className="text-xs text-amber-600 dark:text-amber-400">{geoError}</p>
+        <p className="text-xs text-[#C2410C] dark:text-orange-400">{geoError}</p>
       )}
 
       <div
-        className={`relative isolate z-0 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-900 ${heightClassName}`}
+        className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#151A1A] ${heightClassName}`}
       >
         <div ref={containerRef} className="h-full w-full" />
         {AMAP_KEY && (
           <button
             type="button"
             onClick={() => setPreferOsm((v) => !v)}
-            className="absolute right-2.5 top-2.5 z-[500] rounded-lg border border-slate-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-sm backdrop-blur-xs hover:bg-white dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200"
+            className="absolute right-2.5 top-2.5 z-[500] rounded-lg border border-[#E4E1D8] bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-[#18181B] shadow-sm backdrop-blur-xs hover:bg-white dark:border-[#272F2F] dark:bg-[#151A1A]/90 dark:text-zinc-200"
           >
             {preferOsm ? "Switch to AMap" : "Switch to OSM"}
           </button>
         )}
         {!engineReady && (
-          <div className="absolute inset-0 flex items-center justify-center bg-slate-100/80 dark:bg-slate-900/80">
-            <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+          <div className="absolute inset-0 flex items-center justify-center bg-[#F8F7F4]/85 dark:bg-[#0E1111]/85">
+            <Loader2 className="h-6 w-6 animate-spin text-[#0F766E]" />
           </div>
         )}
       </div>

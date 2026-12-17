@@ -2,14 +2,11 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
+import { ArrowRight, MapPin, Plus, Route, Trash2 } from "lucide-react";
 import {
-  ArrowRight,
-  MapPin,
-  Plus,
-  Route,
-  Trash2,
-} from "lucide-react";
-import { InteractiveMap, type MapPin as CanvasPin } from "@/components/InteractiveMap";
+  InteractiveMap,
+  type MapPin as CanvasPin,
+} from "@/components/InteractiveMap";
 import { formatDayKey, useRefind } from "@/context/RefindContext";
 import {
   DEFAULT_CENTER,
@@ -32,7 +29,9 @@ export default function MapPage() {
   } = useRefind();
 
   const [pinFilter, setPinFilter] = useState<MapFilter>("all");
-  const [selectedDay, setSelectedDay] = useState(() => formatDayKey(new Date()));
+  const [selectedDay, setSelectedDay] = useState(() =>
+    formatDayKey(new Date()),
+  );
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [addingRouteStop, setAddingRouteStop] = useState(false);
 
@@ -112,232 +111,238 @@ export default function MapPage() {
   }, [dayStops, reports]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 rounded-3xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-            Live Map &amp; Route Retracer
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Explore open lost/found pins or retrace the places you visited to
-            spot nearby found items.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: "all", label: "All open" },
-              { id: "lost", label: "Lost" },
-              { id: "found", label: "Found" },
-              { id: "near_route", label: "Near route" },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setPinFilter(f.id)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
-                pinFilter === f.id
-                  ? "bg-slate-900 text-white dark:bg-blue-600"
-                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Map Canvas */}
-        <div className="space-y-4 lg:col-span-8">
-          <div className="rounded-3xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3 text-xs text-slate-500">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-red-600" />
-                  Lost
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />
-                  Found
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-amber-600" />
-                  Visited stop
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setAddingRouteStop((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                  addingRouteStop
-                    ? "bg-amber-600 text-white"
-                    : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {addingRouteStop
-                  ? "Click map or search to add stop..."
-                  : "Add route stop"}
-              </button>
-            </div>
-
-            <InteractiveMap
-              center={mapCenter}
-              zoom={13}
-              pins={mapPins}
-              routePoints={dayStops}
-              heightClassName="h-[460px]"
-              onPinClick={(id) => {
-                if (!id.startsWith("stop:")) setSelectedReportId(id);
-              }}
-              onMapClick={(pt) => {
-                if (!addingRouteStop) return;
-                addVisitedStop({
-                  label: pt.label.split("(")[0].trim() || "Visited spot",
-                  area: pt.label,
-                  lat: pt.lat,
-                  lng: pt.lng,
-                  visitedAt: `${selectedDay}T12:00:00.000Z`,
-                  source: "map",
-                });
-                setAddingRouteStop(false);
-              }}
-            />
+    <div className="min-h-full bg-white dark:bg-[#0E1111]">
+      <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:py-8">
+        {/* Header Bar */}
+        <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[#E4E1D8] bg-white p-5 sm:flex-row sm:items-center dark:border-[#272F2F] dark:bg-[#151A1A]">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-[#18181B] sm:text-2xl dark:text-white">
+              Live Map &amp; Route Retracer
+            </h1>
+            <p className="mt-1 text-xs text-[#52525B] sm:text-sm dark:text-zinc-400">
+              Explore open lost/found pins or log stops you visited to highlight
+              nearby found items.
+            </p>
           </div>
 
-          {selectedReport && (
-            <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center gap-3">
-                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
-                  {getPhotoSrc(selectedReport.photos[0]) ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={getPhotoSrc(selectedReport.photos[0])!}
-                      alt={selectedReport.title}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <MapPin className="m-auto h-full w-6 text-slate-400" />
-                  )}
-                </div>
-                <div>
-                  <span
-                    className={`text-[10px] font-bold uppercase ${
-                      selectedReport.type === "lost"
-                        ? "text-red-600"
-                        : "text-emerald-600"
-                    }`}
-                  >
-                    {selectedReport.type} • {selectedReport.caseCode}
-                  </span>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {selectedReport.title}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    {formatReportLocation(selectedReport)} •{" "}
-                    {formatRelativeTime(selectedReport.occurredAt)}
-                  </p>
-                </div>
-              </div>
-              <Link
-                href={`/cases/${encodeURIComponent(selectedReport.id)}`}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: "all", label: "All open" },
+                { id: "lost", label: "Lost" },
+                { id: "found", label: "Found" },
+                { id: "near_route", label: "Near route" },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setPinFilter(f.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  pinFilter === f.id
+                    ? "bg-[#0F766E] text-white dark:bg-teal-600"
+                    : "border border-[#E4E1D8] bg-[#F8F7F4] text-[#52525B] hover:text-[#18181B] dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-zinc-300"
+                }`}
               >
-                View details
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
-            </div>
-          )}
+                {f.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Route Retracer Panel */}
-        <div className="space-y-4 lg:col-span-4">
-          <div className="rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-                <Route className="h-4 w-4 text-amber-600" />
-                Visited Route
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Map Canvas */}
+          <div className="space-y-4 lg:col-span-8">
+            <div className="rounded-2xl border border-[#E4E1D8] bg-white p-4 dark:border-[#272F2F] dark:bg-[#151A1A]">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-4 text-xs text-[#52525B] dark:text-zinc-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#C2410C]" />
+                    Lost
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#0F766E]" />
+                    Found
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#D97706]" />
+                    Visited stop
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setAddingRouteStop((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    addingRouteStop
+                      ? "bg-[#D97706] text-white"
+                      : "border border-[#E4E1D8] bg-[#F8F7F4] text-[#18181B] hover:bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-zinc-200"
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {addingRouteStop
+                    ? "Click map or search to add stop..."
+                    : "Add route stop"}
+                </button>
               </div>
-              <input
-                type="date"
-                value={selectedDay}
-                onChange={(e) => setSelectedDay(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+
+              <InteractiveMap
+                center={mapCenter}
+                zoom={13}
+                pins={mapPins}
+                routePoints={dayStops}
+                heightClassName="h-[340px] sm:h-[460px]"
+                onPinClick={(id) => {
+                  if (!id.startsWith("stop:")) setSelectedReportId(id);
+                }}
+                onMapClick={(pt) => {
+                  if (!addingRouteStop) return;
+                  addVisitedStop({
+                    label: pt.label.split("(")[0].trim() || "Visited spot",
+                    area: pt.label,
+                    lat: pt.lat,
+                    lng: pt.lng,
+                    visitedAt: `${selectedDay}T12:00:00.000Z`,
+                    source: "map",
+                  });
+                  setAddingRouteStop(false);
+                }}
               />
             </div>
 
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-              Log stops you visited on this day to highlight found items nearby
-              and boost AI Match scoring.
-            </p>
-
-            {dayStops.length === 0 ? (
-              <div className="mt-4 rounded-2xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500 dark:border-slate-800">
-                No stops recorded for {selectedDay}. Click{" "}
-                <strong>Add route stop</strong> above, then search or click the
-                map.
-              </div>
-            ) : (
-              <div className="mt-4 space-y-2">
-                {dayStops.map((stop, idx) => (
-                  <div
-                    key={stop.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-slate-800"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {idx + 1}. {stop.label}
-                      </span>
-                      <p className="truncate text-[11px] text-slate-400">
-                        {stop.lat.toFixed(4)}, {stop.lng.toFixed(4)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => removeVisitedStop(stop.id)}
-                      className="text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+            {selectedReport && (
+              <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[#E4E1D8] bg-white p-4 sm:flex-row sm:items-center dark:border-[#272F2F] dark:bg-[#151A1A]">
+                <div className="flex items-center gap-3">
+                  <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-[#EFEDE8] dark:bg-[#1D2424]">
+                    {getPhotoSrc(selectedReport.photos[0]) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={getPhotoSrc(selectedReport.photos[0])!}
+                        alt={selectedReport.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <MapPin className="m-auto h-full w-6 text-[#71717A]" />
+                    )}
                   </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => clearVisitedStops(selectedDay)}
-                  className="text-xs font-medium text-red-600 hover:underline"
-                >
-                  Clear stops for this day
-                </button>
-              </div>
-            )}
-
-            {routeSuggestions.length > 0 && (
-              <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
-                  Found Items Along Route ({routeSuggestions.length})
-                </h3>
-                <div className="space-y-2">
-                  {routeSuggestions.map((s) => (
-                    <Link
-                      key={s.report.id}
-                      href={`/cases/${encodeURIComponent(s.report.id)}`}
-                      className="block rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 text-xs hover:bg-emerald-50 dark:border-emerald-900/50 dark:bg-emerald-950/20"
+                  <div className="min-w-0">
+                    <span
+                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                        selectedReport.type === "lost"
+                          ? "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300"
+                          : "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                      }`}
                     >
-                      <p className="font-semibold text-slate-900 dark:text-white">
-                        {s.report.title}
-                      </p>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        {formatDistance(s.distanceMeters)} from {s.stopLabel}
-                      </p>
-                    </Link>
-                  ))}
+                      {selectedReport.type} · {selectedReport.caseCode}
+                    </span>
+                    <h3 className="mt-1 truncate text-sm font-bold text-[#18181B] dark:text-white">
+                      {selectedReport.title}
+                    </h3>
+                    <p className="text-xs text-[#71717A] dark:text-zinc-400">
+                      {formatReportLocation(selectedReport)} ·{" "}
+                      {formatRelativeTime(selectedReport.occurredAt)}
+                    </p>
+                  </div>
                 </div>
+                <Link
+                  href={`/cases/${encodeURIComponent(selectedReport.id)}`}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D5E57]"
+                >
+                  View details
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
               </div>
             )}
+          </div>
+
+          {/* Route Retracer Panel */}
+          <div className="space-y-4 lg:col-span-4">
+            <div className="rounded-2xl border border-[#E4E1D8] bg-white p-5 dark:border-[#272F2F] dark:bg-[#151A1A]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-[#18181B] dark:text-white">
+                  <Route className="h-4 w-4 text-[#D97706]" />
+                  Visited Route
+                </div>
+                <input
+                  type="date"
+                  value={selectedDay}
+                  onChange={(e) => setSelectedDay(e.target.value)}
+                  className="tabular-nums rounded-lg border border-[#E4E1D8] bg-[#F8F7F4] px-2.5 py-1 text-xs text-[#18181B] dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-zinc-200"
+                />
+              </div>
+
+              <p className="mt-1.5 text-xs text-[#71717A] dark:text-zinc-400">
+                Log stops you visited on this day to highlight found items
+                nearby and boost AI Match scoring.
+              </p>
+
+              {dayStops.length === 0 ? (
+                <div className="mt-4 rounded-xl border border-dashed border-[#E4E1D8] bg-[#F8F7F4] p-5 text-center text-xs text-[#71717A] dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-zinc-400">
+                  No stops recorded for{" "}
+                  <span className="tabular-nums font-medium">{selectedDay}</span>.
+                  Click <strong>Add route stop</strong> above, then search or
+                  click the map.
+                </div>
+              ) : (
+                <div className="mt-4 space-y-2">
+                  {dayStops.map((stop, idx) => (
+                    <div
+                      key={stop.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[#E4E1D8] px-3 py-2 text-xs dark:border-[#272F2F]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[#18181B] dark:text-white">
+                          {idx + 1}. {stop.label}
+                        </span>
+                        <p className="tabular-nums truncate text-[11px] text-[#71717A]">
+                          {stop.lat.toFixed(4)}, {stop.lng.toFixed(4)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Remove stop"
+                        onClick={() => removeVisitedStop(stop.id)}
+                        className="text-[#71717A] hover:text-[#C2410C]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => clearVisitedStops(selectedDay)}
+                    className="text-xs font-semibold text-[#C2410C] hover:underline dark:text-orange-400"
+                  >
+                    Clear stops for this day
+                  </button>
+                </div>
+              )}
+
+              {routeSuggestions.length > 0 && (
+                <div className="mt-5 border-t border-[#E4E1D8] pt-4 dark:border-[#272F2F]">
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-[#0F766E] dark:text-teal-400">
+                    Found Items Along Route ({routeSuggestions.length})
+                  </h3>
+                  <div className="space-y-2">
+                    {routeSuggestions.map((s) => (
+                      <Link
+                        key={s.report.id}
+                        href={`/cases/${encodeURIComponent(s.report.id)}`}
+                        className="block rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1] p-2.5 text-xs hover:bg-[#D5ECE7] dark:border-teal-900/50 dark:bg-[#0B2E2B]"
+                      >
+                        <p className="font-semibold text-[#18181B] dark:text-white">
+                          {s.report.title}
+                        </p>
+                        <p className="tabular-nums text-[11px] text-[#52525B] dark:text-zinc-300">
+                          {formatDistance(s.distanceMeters)} from {s.stopLabel}
+                        </p>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

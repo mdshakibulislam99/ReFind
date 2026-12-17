@@ -1,0 +1,14 @@
+{
+  "name": "refind",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "npm --prefix web-app install --no-audit --no-fund",
+    "dev": "npm --prefix web-app run dev",
+    "build": "npm --prefix web-app run build",
+    "start": "npm --prefix web-app run start",
+    "lint": "npm --prefix web-app run lint",
+    "typecheck": "npm --prefix web-app run typecheck",
+    "test": "npm --prefix web-app run test"
+  }
+}

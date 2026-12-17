@@ -1,25 +1,34 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { AuthModal } from "@/components/AuthModal";
+import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
 import { ReportModal } from "@/components/ReportModal";
+import { ToastProvider } from "@/components/ToastProvider";
 import { RefindProvider } from "@/context/RefindContext";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const plusJakartaSans = Plus_Jakarta_Sans({
+  variable: "--font-sans",
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const jetbrainsMono = JetBrains_Mono({
+  variable: "--font-mono",
   subsets: ["latin"],
+  weight: ["400", "500", "600"],
 });
 
 export const metadata: Metadata = {
   title: "ReFind — Community Lost & Found",
   description:
     "Recover lost belongings and reunite found items using AI photo matching, area search, and private ownership verification.",
+  openGraph: {
+    title: "ReFind — Community Lost & Found",
+    description:
+      "Recover lost belongings and reunite found items using AI photo matching, area search, and private ownership verification.",
+  },
 };
 
 export default function RootLayout({
@@ -30,19 +39,20 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      <body className="min-h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <body className="min-h-full bg-white text-[#18181B] dark:bg-[#0E1111] dark:text-zinc-100">
         <RefindProvider>
-          <div className="flex min-h-screen flex-col pb-20 lg:pb-0">
-            <Navbar />
-            <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
-              {children}
-            </main>
-          </div>
-          <AuthModal />
-          <ReportModal />
+          <ToastProvider>
+            <div className="flex min-h-screen flex-col pb-14 md:pb-0">
+              <Navbar />
+              <main className="w-full flex-1">{children}</main>
+              <Footer />
+            </div>
+            <AuthModal />
+            <ReportModal />
+          </ToastProvider>
         </RefindProvider>
       </body>
     </html>

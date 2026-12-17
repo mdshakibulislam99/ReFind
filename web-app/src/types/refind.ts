@@ -209,3 +209,6 @@ export interface AccountStatePayload {
   darkMode: boolean;
   matchAlerts: boolean;
 }
+
+export const PENDING_MATCH_PHOTO_STORAGE_KEY = "refind_pending_match_photo_v1";
+

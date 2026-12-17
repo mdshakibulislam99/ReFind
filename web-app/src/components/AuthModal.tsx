@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { Loader2, Lock, Mail, User, X } from "lucide-react";
+import { ModalFrame } from "@/components/ModalFrame";
 import { useRefind } from "@/context/RefindContext";
 
 export function AuthModal() {
@@ -27,16 +28,22 @@ export function AuthModal() {
 
   if (pendingRecoveryModal) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <ModalFrame
+        open={pendingRecoveryModal}
+        onClose={() => setPendingRecoveryModal(false)}
+        ariaLabel="Set a new password"
+        maxWidthClassName="max-w-md"
+      >
+        <div className="p-6">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+            <h2 className="text-lg font-bold text-[#18181B] dark:text-white">
               Set a new password
             </h2>
             <button
               type="button"
+              aria-label="Close password recovery dialog"
               onClick={() => setPendingRecoveryModal(false)}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
             >
               <X className="h-5 w-5" />
             </button>
@@ -62,7 +69,7 @@ export function AuthModal() {
             className="space-y-4"
           >
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              <label className="mb-1 block text-xs font-medium text-[#52525B] dark:text-zinc-300">
                 New password
               </label>
               <input
@@ -72,25 +79,27 @@ export function AuthModal() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="At least 6 characters"
-                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3.5 py-2.5 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
               />
             </div>
-            {error && <p className="text-xs text-red-600">{error}</p>}
+            {error && (
+              <p className="text-xs text-[#C2410C] dark:text-orange-400">
+                {error}
+              </p>
+            )}
             <button
               type="submit"
               disabled={busy}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] py-2.5 text-sm font-semibold text-white hover:bg-[#0D5E57] disabled:opacity-60"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               Update Password
             </button>
           </form>
         </div>
-      </div>
+      </ModalFrame>
     );
   }
-
-  if (!authModalOpen) return null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -123,23 +132,23 @@ export function AuthModal() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Account authentication"
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
-      >
+    <ModalFrame
+      open={authModalOpen}
+      onClose={() => setAuthModalOpen(false)}
+      ariaLabel="Account authentication"
+      maxWidthClassName="max-w-md"
+    >
+      <div className="p-6">
         <div className="mb-5 flex items-start justify-between">
           <div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+            <h2 className="text-xl font-bold text-[#18181B] dark:text-white">
               {mode === "signin"
                 ? "Sign in to ReFind"
                 : mode === "signup"
                   ? "Create your account"
                   : "Reset password"}
             </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-1 text-xs text-[#71717A] dark:text-zinc-400">
               {mode === "forgot"
                 ? "We'll email you a recovery link."
                 : "Post lost/found items, run AI photo searches, and verify claims securely."}
@@ -149,7 +158,7 @@ export function AuthModal() {
             type="button"
             aria-label="Close sign in dialog"
             onClick={() => setAuthModalOpen(false)}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -158,47 +167,47 @@ export function AuthModal() {
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {mode === "signup" && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              <label className="mb-1 block text-xs font-medium text-[#52525B] dark:text-zinc-300">
                 Full name
               </label>
               <div className="relative">
-                <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Alex Chen"
-                  className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] py-2.5 pl-9 pr-3 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                 />
               </div>
             </div>
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+            <label className="mb-1 block text-xs font-medium text-[#52525B] dark:text-zinc-300">
               Email address
             </label>
             <div className="relative">
-              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] py-2.5 pl-9 pr-3 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
               />
             </div>
           </div>
 
           {mode !== "forgot" && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              <label className="mb-1 block text-xs font-medium text-[#52525B] dark:text-zinc-300">
                 Password
               </label>
               <div className="relative">
-                <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
                 <input
                   type="password"
                   required
@@ -206,20 +215,20 @@ export function AuthModal() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="w-full rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] py-2.5 pl-9 pr-3 text-sm text-[#18181B] outline-none focus:border-[#0F766E] focus:bg-white dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white"
                 />
               </div>
             </div>
           )}
 
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+            <div className="rounded-xl border border-[#C2410C]/30 bg-[#FFF1EB] px-3 py-2 text-xs text-[#9A3412] dark:border-orange-900/50 dark:bg-[#2E160B] dark:text-orange-200">
               {error}
             </div>
           )}
 
           {notice && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300">
+            <div className="rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1] px-3 py-2 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-300">
               {notice}
             </div>
           )}
@@ -227,7 +236,7 @@ export function AuthModal() {
           <button
             type="submit"
             disabled={busy}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] py-2.5 text-sm font-semibold text-white hover:bg-[#0D5E57] disabled:opacity-60"
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
             {mode === "signin"
@@ -238,7 +247,7 @@ export function AuthModal() {
           </button>
         </form>
 
-        <div className="mt-4 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+        <div className="mt-4 flex items-center justify-between text-xs text-[#71717A] dark:text-zinc-400">
           {mode === "signin" ? (
             <>
               <button
@@ -248,7 +257,7 @@ export function AuthModal() {
                   setError(null);
                   setNotice(null);
                 }}
-                className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+                className="font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
               >
                 Need an account? Sign up
               </button>
@@ -272,13 +281,13 @@ export function AuthModal() {
                 setError(null);
                 setNotice(null);
               }}
-              className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+              className="font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
             >
               Back to sign in
             </button>
           )}
         </div>
       </div>
-    </div>
+    </ModalFrame>
   );
 }
