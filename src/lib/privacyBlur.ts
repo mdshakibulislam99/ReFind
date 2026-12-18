@@ -628,6 +628,71 @@ export interface BackendRedactionResult {
   dataUrl: string;
   scan: DocumentPrivacyScan;
   method: "ai_image_edit" | "precision_box_fallback" | "local_code_fallback";
+  privateMatchRef?: string;
+}
+
+export async function stagePrivateMatchDoc(
+  originalDataUrl: string,
+): Promise<string | null> {
+  const { base64, mimeType } = splitDataUrl(originalDataUrl);
+  if (!base64) return null;
+  try {
+    const res = await fetch("/api/private-docs/stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ imageBase64: base64, mimeType }),
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { privateMatchRef?: unknown };
+    return typeof payload.privateMatchRef === "string"
+      ? payload.privateMatchRef
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function bindPrivateMatchDoc(params: {
+  reportId: string;
+  privateMatchRef?: string | null;
+  originalDataUrl?: string | null;
+}): Promise<boolean> {
+  const cleanId = params.reportId.trim();
+  if (!cleanId) return false;
+  try {
+    const payload: Record<string, string> = { reportId: cleanId };
+    if (params.privateMatchRef) {
+      payload.privateMatchRef = params.privateMatchRef;
+    }
+    if (params.originalDataUrl) {
+      const { base64, mimeType } = splitDataUrl(params.originalDataUrl);
+      if (base64) {
+        payload.imageBase64 = base64;
+        payload.mimeType = mimeType;
+      }
+    }
+    if (!payload.privateMatchRef && !payload.imageBase64) return false;
+    const res = await fetch("/api/private-docs/bind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deletePrivateMatchDoc(reportId: string): Promise<void> {
+  const cleanId = reportId.trim();
+  if (!cleanId) return;
+  try {
+    await fetch(`/api/private-docs/${encodeURIComponent(cleanId)}`, {
+      method: "DELETE",
+    });
+  } catch {
+    // best-effort cleanup
+  }
 }
 
 /**
@@ -718,6 +783,10 @@ export async function redactDocumentImageViaBackend(
         blob: finalBlob,
         dataUrl: finalDataUrl,
         method,
+        privateMatchRef:
+          typeof payload.privateMatchRef === "string"
+            ? payload.privateMatchRef
+            : undefined,
         scan: {
           isIdentityDocument: true,
           documentType:
@@ -744,11 +813,15 @@ export async function redactDocumentImageViaBackend(
   }
 
   // Step 5: Fallback — offscreen AI box scan + deterministic QR/barcode mosaic blur
-  const scan = await scanDocumentPrivacy(originalDataUrl);
+  const [scan, stagedRef] = await Promise.all([
+    scanDocumentPrivacy(originalDataUrl),
+    stagePrivateMatchDoc(originalDataUrl),
+  ]);
   const rendered = await applyRedactionBlur(originalDataUrl, scan.regions);
   return {
     blob: rendered.blob,
     dataUrl: rendered.dataUrl,
+    privateMatchRef: stagedRef ?? undefined,
     method:
       scan.model === "local-code-detector"
         ? "local_code_fallback"

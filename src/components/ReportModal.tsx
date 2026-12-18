@@ -34,13 +34,16 @@ import { DocumentBlurModal } from "@/components/DocumentBlurModal";
 import { FitImage } from "@/components/FitImage";
 import { InteractiveMap } from "@/components/InteractiveMap";
 import { ModalFrame } from "@/components/ModalFrame";
+import { PrivacyProtectionOverlay } from "@/components/PrivacyProtectionOverlay";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import { DEFAULT_CENTER, isCoordinateLabel } from "@/lib/geo";
 import { compressImageFile, getPhotoSrc } from "@/lib/matching";
 import {
   PRIVACY_BLUR_CATEGORIES,
+  bindPrivateMatchDoc,
   redactDocumentImageViaBackend,
+  stagePrivateMatchDoc,
   type DocumentPrivacyScan,
 } from "@/lib/privacyBlur";
 import { isSupabaseConfigured } from "@/lib/supabase";
@@ -248,6 +251,34 @@ function ReportModalInner({
   );
   const [editingBlurIdx, setEditingBlurIdx] = useState<number | null>(null);
   const [privacyWarning, setPrivacyWarning] = useState<string | null>(null);
+  const [blurMode, setBlurMode] = useState<"ai" | "manual">("ai");
+  const scanPromisesRef = useRef<
+    Map<number, Promise<DocumentPrivacyScan | null>>
+  >(new Map());
+  const scanAttemptedKeysRef = useRef<Set<string>>(new Set());
+  const photosRef = useRef<ItemPhoto[]>(photos);
+  const photoBlobsRef = useRef<Map<number, Blob>>(photoBlobs);
+  const rawPhotoUrlsRef = useRef<Map<number, string>>(rawPhotoUrls);
+  const privacyScansRef = useRef<Map<number, DocumentPrivacyScan>>(privacyScans);
+  const blurModeRef = useRef<"ai" | "manual">(blurMode);
+  const privateMatchRefsRef = useRef<Map<number, string>>(new Map());
+  const originalMatchUrlsRef = useRef<Map<number, string>>(new Map());
+
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+  useEffect(() => {
+    photoBlobsRef.current = photoBlobs;
+  }, [photoBlobs]);
+  useEffect(() => {
+    rawPhotoUrlsRef.current = rawPhotoUrls;
+  }, [rawPhotoUrls]);
+  useEffect(() => {
+    privacyScansRef.current = privacyScans;
+  }, [privacyScans]);
+  useEffect(() => {
+    blurModeRef.current = blurMode;
+  }, [blurMode]);
 
   const [pickedPoint, setPickedPoint] = useState<{
     lat: number;
@@ -407,10 +438,20 @@ function ReportModalInner({
     ? "hover:border-[#D44800]/65 dark:hover:border-orange-500"
     : "hover:border-[#0F766E]/65 dark:hover:border-teal-500";
 
-  async function runSmartPrivacyScan(
+  function photoKeyForScan(url: string): string {
+    return `${url.length}:${url.slice(-36)}`;
+  }
+
+  function runSmartPrivacyScan(
     idx: number,
     originalDataUrl: string,
+    force = false,
   ): Promise<DocumentPrivacyScan | null> {
+    const existingPromise = scanPromisesRef.current.get(idx);
+    if (existingPromise && !force) return existingPromise;
+
+    const fingerprint = photoKeyForScan(originalDataUrl);
+    scanAttemptedKeysRef.current.add(fingerprint);
     setPrivacyWarning(null);
     setScanningIndices((prev) => {
       const next = new Set(prev);
@@ -418,55 +459,97 @@ function ReportModalInner({
       return next;
     });
 
-    try {
-      // Backend saves original privately -> AI blurs sensitive info -> frontend auto-downloads blurred photo
-      const result = await redactDocumentImageViaBackend(originalDataUrl);
-      const { scan, dataUrl: blurredDataUrl, blob: blurredBlob } = result;
+    const task = (async (): Promise<DocumentPrivacyScan | null> => {
+      try {
+        // Backend saves original privately -> AI blurs sensitive info -> frontend auto-downloads blurred photo
+        const result = await redactDocumentImageViaBackend(originalDataUrl);
+        const {
+          scan,
+          dataUrl: blurredDataUrl,
+          blob: blurredBlob,
+          privateMatchRef,
+        } = result;
+        if (privateMatchRef) {
+          privateMatchRefsRef.current.set(idx, privateMatchRef);
+        }
 
-      setPrivacyScans((prev) => {
-        const next = new Map(prev);
-        next.set(idx, scan);
-        return next;
-      });
-      setPhotos((prev) =>
-        prev.map((item, i) =>
-          i === idx
-            ? {
-                ...item,
-                label: `Privacy-protected ${scan.documentType}`,
-                previewDataUrl: blurredDataUrl,
-              }
-            : item,
-        ),
-      );
-      setPhotoBlobs((prev) => {
-        const next = new Map(prev);
-        next.set(idx, blurredBlob);
-        return next;
-      });
-      setRawPhotoUrls((prev) => {
-        const next = new Map(prev);
-        // Replace with blurred output so "Adjust Blur" never exposes the original after AI protection
-        next.set(idx, blurredDataUrl);
-        return next;
-      });
+        // If user switched to manual blur and already saved this photo while AI was running, keep manual version
+        if (privacyScansRef.current.has(idx) && !force) {
+          return privacyScansRef.current.get(idx) ?? scan;
+        }
 
-      return scan;
-    } catch (err) {
-      setPrivacyWarning(
-        err instanceof Error
-          ? err.message
-          : "AI privacy blur failed. Please try again or use the Blur tool manually.",
-      );
-      return null;
-    } finally {
-      setScanningIndices((prev) => {
-        const next = new Set(prev);
-        next.delete(idx);
-        return next;
-      });
-    }
+        // Verify this slot still holds the photo we started scanning
+        if (rawPhotoUrlsRef.current.get(idx) !== originalDataUrl && !force) {
+          return null;
+        }
+
+        setPrivacyScans((prev) => {
+          const next = new Map(prev);
+          next.set(idx, scan);
+          privacyScansRef.current = next;
+          return next;
+        });
+        setPhotos((prev) => {
+          const next = prev.map((item, i) =>
+            i === idx
+              ? {
+                  ...item,
+                  label: `Privacy-protected ${scan.documentType}`,
+                  previewDataUrl: blurredDataUrl,
+                }
+              : item,
+          );
+          photosRef.current = next;
+          return next;
+        });
+        setPhotoBlobs((prev) => {
+          const next = new Map(prev);
+          next.set(idx, blurredBlob);
+          photoBlobsRef.current = next;
+          return next;
+        });
+        setRawPhotoUrls((prev) => {
+          const next = new Map(prev);
+          // Replace with blurred output so "Adjust Blur" never exposes the original after AI protection
+          next.set(idx, blurredDataUrl);
+          rawPhotoUrlsRef.current = next;
+          return next;
+        });
+        scanAttemptedKeysRef.current.add(photoKeyForScan(blurredDataUrl));
+
+        return scan;
+      } catch (err) {
+        setPrivacyWarning(
+          err instanceof Error
+            ? err.message
+            : "AI privacy blur failed. Please retry or use Blur manually.",
+        );
+        return null;
+      } finally {
+        scanPromisesRef.current.delete(idx);
+        setScanningIndices((prev) => {
+          const next = new Set(prev);
+          next.delete(idx);
+          return next;
+        });
+      }
+    })();
+
+    scanPromisesRef.current.set(idx, task);
+    return task;
   }
+
+  // Kick off background AI privacy blur automatically when ID/document photos are present in AI mode
+  useEffect(() => {
+    if (!shouldAutoPrivacyBlur || blurMode !== "ai" || submitting) return;
+    for (const [idx, url] of rawPhotoUrls.entries()) {
+      if (privacyScans.has(idx)) continue;
+      if (scanPromisesRef.current.has(idx)) continue;
+      if (scanAttemptedKeysRef.current.has(photoKeyForScan(url))) continue;
+      void runSmartPrivacyScan(idx, url);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blurMode, privacyScans, rawPhotoUrls, shouldAutoPrivacyBlur, submitting]);
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
@@ -506,9 +589,14 @@ function ReportModalInner({
         setRawPhotoUrls((prev) => {
           const next = new Map(prev);
           next.set(idx, dataUrl);
+          rawPhotoUrlsRef.current = next;
           return next;
         });
+        originalMatchUrlsRef.current.set(idx, dataUrl);
         setUploadingCount((prev) => Math.max(0, prev - 1));
+        if (shouldAutoPrivacyBlur && blurModeRef.current === "ai") {
+          void runSmartPrivacyScan(idx, dataUrl);
+        }
       }
     } catch (err) {
       setError(
@@ -545,8 +633,27 @@ function ReportModalInner({
         if (k < index) next.set(k, v);
         else if (k > index) next.set(k - 1, v);
       }
+      privacyScansRef.current = next;
       return next;
     });
+    const nextPromises = new Map<number, Promise<DocumentPrivacyScan | null>>();
+    for (const [k, v] of scanPromisesRef.current.entries()) {
+      if (k < index) nextPromises.set(k, v);
+      else if (k > index) nextPromises.set(k - 1, v);
+    }
+    scanPromisesRef.current = nextPromises;
+    const nextMatchRefs = new Map<number, string>();
+    for (const [k, v] of privateMatchRefsRef.current.entries()) {
+      if (k < index) nextMatchRefs.set(k, v);
+      else if (k > index) nextMatchRefs.set(k - 1, v);
+    }
+    privateMatchRefsRef.current = nextMatchRefs;
+    const nextOrigUrls = new Map<number, string>();
+    for (const [k, v] of originalMatchUrlsRef.current.entries()) {
+      if (k < index) nextOrigUrls.set(k, v);
+      else if (k > index) nextOrigUrls.set(k - 1, v);
+    }
+    originalMatchUrlsRef.current = nextOrigUrls;
   }
 
   function validateStep(current: number): boolean {
@@ -555,12 +662,6 @@ function ReportModalInner({
       if (isUploadingPhotos) {
         showValidationError(
           "Please wait a moment while your photos finish uploading.",
-        );
-        return false;
-      }
-      if (isPrivacyScanning) {
-        showValidationError(
-          "Please wait a moment while AI finishes blurring sensitive document details.",
         );
         return false;
       }
@@ -621,11 +722,18 @@ function ReportModalInner({
       showValidationError("Please wait while your photos finish uploading.");
       return;
     }
-    if (isPrivacyScanning) {
-      showValidationError(
-        "Please wait while AI finishes protecting sensitive document fields.",
+    if (shouldAutoPrivacyBlur && blurMode === "manual") {
+      const firstUnreviewed = photos.findIndex(
+        (_, idx) => rawPhotoUrls.has(idx) && !privacyScans.has(idx),
       );
-      return;
+      if (firstUnreviewed !== -1) {
+        setStep(0);
+        setEditingBlurIdx(firstUnreviewed);
+        showValidationError(
+          "Review and save your manual blur on this ID photo before publishing.",
+        );
+        return;
+      }
     }
     if (user.isGuest && isSupabaseConfigured) {
       setAuthModalOpen(true);
@@ -638,31 +746,45 @@ function ReportModalInner({
     setPrivacyWarning(null);
 
     try {
-      let finalPhotos = photos;
-      let finalPhotoBlobs = new Map(photoBlobs);
+      let finalPhotos = photosRef.current;
+      let finalPhotoBlobs = new Map(photoBlobsRef.current);
+      let didBlur = false;
 
-      // Run AI document privacy blur right at publish time so uploading stays instant
-      const indicesToBlur = shouldAutoPrivacyBlur
-        ? photos
-            .map((_, idx) => idx)
-            .filter(
-              (idx) => rawPhotoUrls.has(idx) && !privacyScans.has(idx),
-            )
-        : [];
+      // Await any background AI blur scans still in flight, then blur any remaining unblurred ID photos
+      if (shouldAutoPrivacyBlur && blurMode === "ai") {
+        const inFlight = Array.from(scanPromisesRef.current.values());
+        const remainingCount = photosRef.current.filter(
+          (_, idx) =>
+            rawPhotoUrlsRef.current.has(idx) && !privacyScansRef.current.has(idx),
+        ).length;
 
-      if (indicesToBlur.length > 0) {
-        setHasBlurStep(true);
-        setPublishStage("blurring");
-        setPublishProgress(6);
-        setBlurProgress({ current: 0, total: indicesToBlur.length });
+        if (inFlight.length > 0 || remainingCount > 0) {
+          didBlur = true;
+          setHasBlurStep(true);
+          setPublishStage("blurring");
+          setPublishProgress((prev) => Math.max(prev, inFlight.length > 0 ? 28 : 6));
+          setBlurProgress({
+            current: 0,
+            total: Math.max(inFlight.length, remainingCount),
+          });
+        }
 
-        const nextPhotos = [...photos];
-        const nextRawUrls = new Map(rawPhotoUrls);
-        const nextScans = new Map(privacyScans);
+        if (inFlight.length > 0) {
+          await Promise.allSettled(inFlight);
+        }
+
+        const latestRawUrls = new Map(rawPhotoUrlsRef.current);
+        const latestScans = new Map(privacyScansRef.current);
+        const latestPhotos = [...photosRef.current];
+        const latestBlobs = new Map(photoBlobsRef.current);
+
+        const indicesToBlur = latestPhotos
+          .map((_, idx) => idx)
+          .filter((idx) => latestRawUrls.has(idx) && !latestScans.has(idx));
 
         for (let stepIdx = 0; stepIdx < indicesToBlur.length; stepIdx++) {
           const photoIdx = indicesToBlur[stepIdx];
-          const originalDataUrl = nextRawUrls.get(photoIdx);
+          const originalDataUrl = latestRawUrls.get(photoIdx);
           if (!originalDataUrl) continue;
 
           setBlurProgress({
@@ -675,23 +797,30 @@ function ReportModalInner({
               scan,
               dataUrl: blurredDataUrl,
               blob: blurredBlob,
+              privateMatchRef,
             } = await redactDocumentImageViaBackend(originalDataUrl);
+            if (privateMatchRef) {
+              privateMatchRefsRef.current.set(photoIdx, privateMatchRef);
+            }
 
-            nextScans.set(photoIdx, scan);
-            nextPhotos[photoIdx] = {
-              ...nextPhotos[photoIdx],
+            latestScans.set(photoIdx, scan);
+            latestPhotos[photoIdx] = {
+              ...latestPhotos[photoIdx],
               label: `Privacy-protected ${scan.documentType}`,
               previewDataUrl: blurredDataUrl,
             };
-            finalPhotoBlobs.set(photoIdx, blurredBlob);
-            // Replace raw URL with blurred output so "Adjust Blur" never exposes the original afterward
-            nextRawUrls.set(photoIdx, blurredDataUrl);
+            latestBlobs.set(photoIdx, blurredBlob);
+            latestRawUrls.set(photoIdx, blurredDataUrl);
 
-            // Persist completed photo blur immediately so retrying publish skips already-protected photos
-            setPrivacyScans(new Map(nextScans));
-            setPhotos([...nextPhotos]);
-            setPhotoBlobs(new Map(finalPhotoBlobs));
-            setRawPhotoUrls(new Map(nextRawUrls));
+            setPrivacyScans(new Map(latestScans));
+            setPhotos([...latestPhotos]);
+            setPhotoBlobs(new Map(latestBlobs));
+            setRawPhotoUrls(new Map(latestRawUrls));
+            privacyScansRef.current = new Map(latestScans);
+            photosRef.current = [...latestPhotos];
+            photoBlobsRef.current = new Map(latestBlobs);
+            rawPhotoUrlsRef.current = new Map(latestRawUrls);
+
             const floorPct = Math.round(
               ((stepIdx + 1) / indicesToBlur.length) * 60,
             );
@@ -702,16 +831,17 @@ function ReportModalInner({
                 ? blurErr.message
                 : "AI privacy blur could not process this ID photo.";
             throw new Error(
-              `${msg} For your privacy, the unblurred photo was not published. Please try again or use the Blur tool on Step 1.`,
+              `${msg} For your privacy, the unblurred photo was not published. Try again or switch to "Blur manually".`,
             );
           }
         }
 
-        finalPhotos = nextPhotos;
+        finalPhotos = latestPhotos;
+        finalPhotoBlobs = latestBlobs;
       }
 
       setPublishStage("posting");
-      setPublishProgress((prev) => Math.max(prev, indicesToBlur.length > 0 ? 64 : 8));
+      setPublishProgress((prev) => Math.max(prev, didBlur ? 64 : 8));
       setBlurProgress(null);
 
       const colorMeta = findItemColor(colorName);
@@ -783,6 +913,17 @@ function ReportModalInner({
       };
 
       await createOrUpdateReport(report, finalPhotoBlobs);
+      if (shouldAutoPrivacyBlur) {
+        const ref = privateMatchRefsRef.current.get(0) ?? null;
+        const origUrl = originalMatchUrlsRef.current.get(0) ?? null;
+        if (ref || origUrl) {
+          await bindPrivateMatchDoc({
+            reportId: report.id,
+            privateMatchRef: ref,
+            originalDataUrl: origUrl,
+          }).catch(() => {});
+        }
+      }
       setPublishStage("done");
       setPublishProgress(100);
       await new Promise<void>((resolve) => setTimeout(resolve, 360));
@@ -1107,8 +1248,17 @@ function ReportModalInner({
 
                           {!isScanning && shouldAutoPrivacyBlur && !scan && src && (
                             <span className="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-zinc-950/75 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-2xs">
-                              <ShieldCheck className="h-2.5 w-2.5 text-teal-300" />
-                              <span>Blur on post</span>
+                              {blurMode === "manual" ? (
+                                <>
+                                  <EyeOff className="h-2.5 w-2.5 text-amber-300" />
+                                  <span>Needs blur</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ShieldCheck className="h-2.5 w-2.5 text-teal-300" />
+                                  <span>Auto-blur</span>
+                                </>
+                              )}
                             </span>
                           )}
 
@@ -1185,61 +1335,52 @@ function ReportModalInner({
                 )}
 
                 {(shouldAutoPrivacyBlur || privacyScans.size > 0) && (
-                  <div className="mt-3 space-y-2 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1]/60 p-3 text-xs dark:border-teal-900/50 dark:bg-[#0B2E2B]/50">
-                    <div className="flex items-start gap-2.5">
-                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-300" />
-                      <div className="min-w-0 flex-1 space-y-1">
+                  <div className="mt-2.5 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1]/60 px-3 py-2.5 text-xs dark:border-teal-900/50 dark:bg-[#0B2E2B]/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <ShieldCheck className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-300" />
                         <p className="font-semibold text-[#0F766E] dark:text-teal-200">
-                          Smart ID &amp; Document Privacy Blur on Publish
+                          ID Privacy Blur
                         </p>
-                        <p className="text-[11px] leading-relaxed text-[#18181B]/80 dark:text-zinc-300">
-                          Upload now and finish the steps quickly. When you
-                          publish, AI automatically blurs sensitive codes, ID
-                          numbers, and personal info while keeping the face
-                          photo &amp; name clear. You can also tap &ldquo;Blur&rdquo;
-                          anytime to adjust manually first.
-                        </p>
-                        {Array.from(privacyScans.entries()).map(
-                          ([idx, scan]) => {
-                            const hiddenLabels = scan.regions
-                              .filter((r) => r.enabled)
-                              .map((r) => r.label);
-                            return (
-                              <div
-                                key={idx}
-                                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/85 px-2.5 py-1.5 text-[11px] dark:bg-[#141A1A]/90"
-                              >
-                                <div className="min-w-0">
-                                  <span className="font-semibold text-[#18181B] dark:text-white">
-                                    Photo {idx + 1} ({scan.documentType}):
-                                  </span>{" "}
-                                  <span className="text-[#52525B] dark:text-zinc-400">
-                                    {hiddenLabels.length > 0
-                                      ? `Hidden ${hiddenLabels.join(", ")}`
-                                      : scan.summary}
-                                  </span>
-                                  {scan.keptVisible.length > 0 && (
-                                    <span className="ml-1 inline-flex items-center gap-0.5 text-[#0F766E] dark:text-teal-400">
-                                      <Sparkles className="h-2.5 w-2.5" />
-                                      Kept: {scan.keptVisible.join(", ")}
-                                    </span>
-                                  )}
-                                </div>
-                                {rawPhotoUrls.has(idx) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingBlurIdx(idx)}
-                                    className="shrink-0 font-semibold text-[#0F766E] hover:underline dark:text-teal-300"
-                                  >
-                                    Adjust Blur
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          },
-                        )}
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Privacy blur method"
+                        className="inline-flex rounded-lg border border-[#0F766E]/20 bg-white/85 p-0.5 dark:border-teal-800/60 dark:bg-[#141A1A]"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={blurMode === "ai"}
+                          onClick={() => setBlurMode("ai")}
+                          className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                            blurMode === "ai"
+                              ? "bg-[#0F766E] text-white dark:bg-teal-600"
+                              : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
+                          }`}
+                        >
+                          AI auto-blur
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={blurMode === "manual"}
+                          onClick={() => setBlurMode("manual")}
+                          className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                            blurMode === "manual"
+                              ? "bg-[#0F766E] text-white dark:bg-teal-600"
+                              : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
+                          }`}
+                        >
+                          Blur manually
+                        </button>
                       </div>
                     </div>
+                    <p className="mt-1.5 text-[11px] leading-snug text-[#18181B]/75 dark:text-zinc-300">
+                      {blurMode === "ai"
+                        ? isPrivacyScanning
+                          ? "Blurring ID details in the background..."
+                          : "Auto-blurs sensitive details. Tap “Blur” to adjust."
+                        : "Tap “Blur” on each ID photo to hide private details."}
+                    </p>
                   </div>
                 )}
 
@@ -2012,38 +2153,36 @@ function ReportModalInner({
           {step < 2 ? (
             <button
               type="button"
-              disabled={isPrivacyScanning || isUploadingPhotos}
+              disabled={isUploadingPhotos}
               onClick={() => {
                 if (validateStep(step)) setStep((s) => s + 1);
               }}
               className={`inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-5 text-[15px] font-bold text-white transition active:scale-[0.99] disabled:opacity-60 ${accentBtnClass}`}
             >
-              {(isUploadingPhotos || isPrivacyScanning) && (
+              {isUploadingPhotos && (
                 <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               )}
               <span>
                 {isUploadingPhotos
                   ? "Uploading Photos..."
-                  : isPrivacyScanning
-                    ? "Protecting Document..."
-                    : step === 0
-                      ? "Continue to location"
-                      : isLost
-                        ? "Continue to recovery"
-                        : "Continue to ownership"}
+                  : step === 0
+                    ? "Continue to location"
+                    : isLost
+                      ? "Continue to recovery"
+                      : "Continue to ownership"}
               </span>
-              {!isUploadingPhotos && !isPrivacyScanning && (
+              {!isUploadingPhotos && (
                 <ArrowRight className="h-4.5 w-4.5 shrink-0" />
               )}
             </button>
           ) : (
             <button
               type="button"
-              disabled={submitting || isPrivacyScanning || isUploadingPhotos}
+              disabled={submitting || isUploadingPhotos}
               onClick={handleSubmit}
               className={`inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-5 text-[15px] font-bold text-white transition active:scale-[0.99] disabled:opacity-60 ${accentBtnClass}`}
             >
-              {submitting || isUploadingPhotos || isPrivacyScanning ? (
+              {submitting || isUploadingPhotos ? (
                 publishStage === "done" ? (
                   <Check className="h-4.5 w-4.5 shrink-0 stroke-[2.5]" />
                 ) : (
@@ -2074,140 +2213,15 @@ function ReportModalInner({
         </div>
 
         {/* Posting / Privacy-Blur Loading Overlay */}
-        {submitting && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="absolute inset-0 z-30 flex flex-col items-center justify-center rounded-[28px] bg-white/95 px-6 text-center backdrop-blur-sm dark:bg-[#151A1A]/95"
-          >
-            <div className="relative flex h-16 w-16 items-center justify-center">
-              {publishStage !== "done" && (
-                <span
-                  className={`absolute inset-0 animate-ping rounded-full opacity-20 ${
-                    publishStage === "blurring"
-                      ? "bg-[#0F766E] dark:bg-teal-400"
-                      : isLost
-                        ? "bg-[#D44800] dark:bg-orange-400"
-                        : "bg-[#0F766E] dark:bg-teal-400"
-                  }`}
-                />
-              )}
-              <span
-                className={`relative flex h-16 w-16 items-center justify-center rounded-2xl shadow-sm transition-colors ${
-                  publishStage === "done"
-                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                    : publishStage === "blurring"
-                      ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : accentSoftIconBgClass
-                }`}
-              >
-                {publishStage === "done" ? (
-                  <Check className="h-7 w-7 stroke-[2.5]" />
-                ) : publishStage === "blurring" ? (
-                  <ShieldCheck className="h-7 w-7" />
-                ) : (
-                  <Loader2 className="h-7 w-7 animate-spin" />
-                )}
-              </span>
-            </div>
-
-            <h3 className="mt-5 text-lg font-extrabold tracking-[-0.02em] text-[#0F172A] dark:text-white">
-              {publishStage === "done"
-                ? editingReport
-                  ? "Changes saved!"
-                  : "Report published!"
-                : publishStage === "blurring"
-                  ? blurProgress && blurProgress.total > 1
-                    ? `Protecting ID photo ${blurProgress.current} of ${blurProgress.total}...`
-                    : "Protecting your ID photo..."
-                  : editingReport
-                    ? "Saving your changes..."
-                    : "Publishing your report..."}
-            </h3>
-
-            <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[#52525B] dark:text-zinc-400">
-              {publishStage === "done"
-                ? "Your listing is now live on ReFind."
-                : publishStage === "blurring"
-                  ? "AI is blurring sensitive numbers, QR codes, and private details while keeping the face photo and name clear. This can take a few seconds."
-                  : publishProgress >= 95
-                    ? "Still finishing AI indexing — hang tight, almost ready."
-                    : "Almost done — your report will appear in the community feed shortly."}
-            </p>
-
-            {hasBlurStep && (
-              <div className="mt-6 flex w-full max-w-xs items-center gap-3 text-xs font-semibold">
-                <span className="flex items-center gap-1.5 whitespace-nowrap text-[#0F766E] dark:text-teal-300">
-                  {publishStage === "blurring" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                  )}
-                  <span>Blur ID</span>
-                </span>
-                <span
-                  className={`h-[2px] flex-1 rounded-full transition-colors ${
-                    publishStage === "posting" || publishStage === "done"
-                      ? "bg-[#0F766E] dark:bg-teal-400"
-                      : "bg-zinc-200 dark:bg-[#272F2F]"
-                  }`}
-                />
-                <span
-                  className={`flex items-center gap-1.5 whitespace-nowrap ${
-                    publishStage === "done"
-                      ? "text-[#0F766E] dark:text-teal-300"
-                      : publishStage === "posting"
-                        ? accentStepTextClass
-                        : "text-zinc-400 dark:text-zinc-500"
-                  }`}
-                >
-                  {publishStage === "done" ? (
-                    <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                  ) : publishStage === "posting" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <span className="h-2 w-2 rounded-full bg-zinc-300 dark:bg-zinc-600" />
-                  )}
-                  <span>{editingReport ? "Save" : "Publish"}</span>
-                </span>
-              </div>
-            )}
-
-            <div className="mt-5 w-full max-w-xs">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
-                <span className="text-zinc-500 dark:text-zinc-400">
-                  {publishStage === "done"
-                    ? "Complete"
-                    : publishStage === "blurring"
-                      ? "Protecting privacy"
-                      : publishProgress >= 95
-                        ? "Finalizing..."
-                        : "Uploading & indexing"}
-                </span>
-                <span
-                  className={`tabular-nums ${
-                    publishStage === "done"
-                      ? "text-[#0F766E] dark:text-teal-300"
-                      : "text-[#0F172A] dark:text-white"
-                  }`}
-                >
-                  {Math.round(publishProgress)}%
-                </span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-[#222A2A]">
-                <div
-                  className={`h-full rounded-full transition-[width] ease-out ${
-                    publishStage === "done"
-                      ? "bg-[#0F766E] duration-150 dark:bg-teal-400"
-                      : publishStage === "blurring"
-                        ? "bg-[#0F766E] duration-200 dark:bg-teal-400"
-                        : `${accentLineClass} duration-200`
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(0, publishProgress))}%` }}
-                />
-              </div>
-            </div>
-          </div>
+        {submitting && publishStage !== "idle" && (
+          <PrivacyProtectionOverlay
+            publishStage={publishStage}
+            publishProgress={publishProgress}
+            blurProgress={blurProgress}
+            hasBlurStep={hasBlurStep}
+            editingReport={Boolean(editingReport)}
+            isLost={isLost}
+          />
         )}
       </div>
 
@@ -2220,7 +2234,7 @@ function ReportModalInner({
           onRescan={async () => {
             const rawUrl = rawPhotoUrls.get(editingBlurIdx);
             if (!rawUrl) return null;
-            return runSmartPrivacyScan(editingBlurIdx, rawUrl);
+            return runSmartPrivacyScan(editingBlurIdx, rawUrl, true);
           }}
           onApply={(nextRegions, blurredResult) => {
             const targetIdx = editingBlurIdx;
@@ -2240,20 +2254,32 @@ function ReportModalInner({
                 regions: nextRegions,
                 model: existing?.model,
               });
+              privacyScansRef.current = next;
               return next;
             });
-            setPhotos((prev) =>
-              prev.map((item, i) =>
+            setPhotos((prev) => {
+              const next = prev.map((item, i) =>
                 i === targetIdx
                   ? { ...item, previewDataUrl: blurredResult.dataUrl }
                   : item,
-              ),
-            );
+              );
+              photosRef.current = next;
+              return next;
+            });
             setPhotoBlobs((prev) => {
               const next = new Map(prev);
               next.set(targetIdx, blurredResult.blob);
+              photoBlobsRef.current = next;
               return next;
             });
+            const origForMatch =
+              originalMatchUrlsRef.current.get(targetIdx) ??
+              rawPhotoUrlsRef.current.get(targetIdx);
+            if (origForMatch && !privateMatchRefsRef.current.has(targetIdx)) {
+              void stagePrivateMatchDoc(origForMatch).then((ref) => {
+                if (ref) privateMatchRefsRef.current.set(targetIdx, ref);
+              });
+            }
             showToast("Privacy blur updated", "success");
           }}
         />

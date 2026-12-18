@@ -19,8 +19,9 @@ import {
   type RememberedLocation,
 } from "@/lib/geo";
 import { rankCandidates } from "@/lib/matching";
+import { deletePrivateMatchDoc } from "@/lib/privacyBlur";
 import {
-  browsePublicReports,
+  browsePublicReportsPage,
   deleteCloudReport,
   getSupabaseClient,
   isSupabaseConfigured,
@@ -273,6 +274,8 @@ interface RefindContextValue {
   alerts: AutoMatchAlert[];
   darkMode: boolean;
   loading: boolean;
+  loadingMore: boolean;
+  hasMoreReports: boolean;
   usingDemoFallback: boolean;
   cloudError: string | null;
   pendingRecoveryModal: boolean;
@@ -310,6 +313,7 @@ interface RefindContextValue {
   toggleSaved: (reportId: string) => void;
   isSaved: (reportId: string) => boolean;
   refreshData: () => Promise<void>;
+  loadMoreReports: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (
     name: string,
@@ -399,6 +403,8 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   const [alerts, setAlerts] = useState<AutoMatchAlert[]>([]);
   const [darkMode, setDarkMode] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [publicCursor, setPublicCursor] = useState<string | null>(null);
   const [usingDemoFallback, setUsingDemoFallback] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -793,6 +799,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
             serverClaims,
           );
         });
+        setPublicCursor(null);
         setUsingDemoFallback(true);
         setLoading(false);
         return;
@@ -842,12 +849,14 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
           if (typeof workspace.accountState.darkMode === "boolean") {
             setDarkMode(workspace.accountState.darkMode);
           }
+          setPublicCursor(workspace.nextPublicCursor);
           setUsingDemoFallback(false);
         } else {
           setUser(GUEST_USER);
-          const publicList = await browsePublicReports(true);
-          if (publicList.length > 0) {
-            setReports(applyServerThreads(publicList, serverThreads));
+          const page = await browsePublicReportsPage(null);
+          setPublicCursor(page.nextCursor);
+          if (page.reports.length > 0) {
+            setReports(applyServerThreads(page.reports, serverThreads));
             setUsingDemoFallback(false);
           } else {
             setReports([]);
@@ -860,6 +869,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
             ? err.message
             : "Could not reach cloud service.",
         );
+        setPublicCursor(null);
         setReports((prev) =>
           applyServerThreads(
             prev.length > 0 ? prev : DEMO_FALLBACK_REPORTS,
@@ -873,6 +883,34 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     },
     [computeAutoMatchAlerts],
   );
+
+  const loadMoreReports = useCallback(async () => {
+    if (!publicCursor || loadingMore || !isSupabaseConfigured) return;
+    setLoadingMore(true);
+    try {
+      const [page, serverThreads] = await Promise.all([
+        browsePublicReportsPage(publicCursor),
+        fetchAllChatThreads().catch(
+          () => ({}) as Record<string, HandoverMessage[]>,
+        ),
+      ]);
+      setPublicCursor(page.nextCursor);
+      if (page.reports.length > 0) {
+        setReports((prev) => {
+          const existingIds = new Set(prev.map((r) => r.id));
+          const fresh = page.reports.filter((r) => !existingIds.has(r.id));
+          if (fresh.length === 0) return prev;
+          return [...prev, ...applyServerThreads(fresh, serverThreads)];
+        });
+      }
+    } catch (err) {
+      setCloudError(
+        err instanceof Error ? err.message : "Could not load more reports.",
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, publicCursor]);
 
   useEffect(() => {
     const unsubscribe = chatSocket.subscribe((event) => {
@@ -1483,6 +1521,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       if (!user.isGuest && isSupabaseConfigured) {
         await deleteCloudReport(reportId);
       }
+      void deletePrivateMatchDoc(reportId);
       setReports((prev) => {
         const next = prev.filter((r) => r.id !== reportId);
         if (!isSupabaseConfigured) {
@@ -2254,6 +2293,8 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     alerts,
     darkMode,
     loading,
+    loadingMore,
+    hasMoreReports: Boolean(publicCursor) && isSupabaseConfigured,
     usingDemoFallback,
     cloudError,
     pendingRecoveryModal,
@@ -2283,6 +2324,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     toggleSaved,
     isSaved,
     refreshData,
+    loadMoreReports,
     signIn,
     signUp,
     resendConfirmationEmail,

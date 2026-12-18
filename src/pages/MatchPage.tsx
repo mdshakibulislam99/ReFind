@@ -29,6 +29,7 @@ import {
   NoMatchShowcase,
   type VerifiedMatchItem,
 } from "@/components/MatchResultShowcase";
+import { MatchScanningState } from "@/components/MatchScanningState";
 import { useToast } from "@/components/ToastProvider";
 import { formatDayKey, useRefind } from "@/context/RefindContext";
 import {
@@ -45,9 +46,10 @@ import {
   type PendingMatchPhotoPayload,
 } from "@/lib/matching";
 import {
+  classifyItemCategoryWithAi,
   isSupabaseConfigured,
-  matchProductsWithAi,
   searchPhotoInCloud,
+  verifyCompositeWithAi,
 } from "@/lib/supabase";
 import {
   ITEM_CATEGORIES,
@@ -306,6 +308,14 @@ export function MatchPage() {
   const [uploadingQueryPhoto, setUploadingQueryPhoto] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState("");
+  const [searchPhase, setSearchPhase] = useState<"analyzing" | "comparing">(
+    "analyzing",
+  );
+  const [compareIndex, setCompareIndex] = useState(0);
+  const [compareTotal, setCompareTotal] = useState(0);
+  const [detectedCategoryName, setDetectedCategoryName] = useState<
+    string | null
+  >(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchCompleted, setSearchCompleted] = useState(false);
   const [lastSearchedScope, setLastSearchedScope] = useState<
@@ -350,7 +360,6 @@ export function MatchPage() {
 
     if (!hydratedHomePhotoRef.current) {
       hydratedHomePhotoRef.current = true;
-      showToast("Photo loaded — pick an area or tap Find matches", "info");
     }
 
     const cleanupTimer = window.setTimeout(() => {
@@ -531,6 +540,10 @@ export function MatchPage() {
 
     const runId = ++searchRunIdRef.current;
     setSearching(true);
+    setSearchPhase("analyzing");
+    setCompareIndex(0);
+    setCompareTotal(0);
+    setDetectedCategoryName(null);
     setSearchError(null);
     setSearchCompleted(false);
     setLastSearchedScope(activeScope);
@@ -541,114 +554,120 @@ export function MatchPage() {
     setMobileStep("results");
 
     try {
-      let latestQueryProfile: Record<string, unknown> | undefined =
-        activeProfile;
-      let candidates: Array<{
-        report: ItemReport;
-        group: "nearby" | "outside_area";
-        distanceMeters: number;
-      }> = [];
+      // Step 1: Encode the uploaded photo & analyze its category first
+      setSearchProgress("Analyzing your uploaded photo...");
+      const encodedQuery = await imageSrcToBase64(activePreview, 768, 0.84);
+      if (runId !== searchRunIdRef.current) return;
 
-      if (!user.isGuest && isSupabaseConfigured) {
-        setSearchProgress("Fetching candidate reports...");
-        const res = await searchPhotoInCloud({
-          userId: user.id,
-          photoBlob: activeBlob,
-          queryProfile: activeProfile,
-          lat: activeCenter.lat,
-          lng: activeCenter.lng,
-          areaRadiusMeters: activeRadius,
-          routeStops: includeRoute ? dayStops : [],
-          reportType: activeScope,
+      let detectedCategory: ItemCategory | null =
+        sourceCaseReport?.category ?? null;
+      let detectedLabel: string | null = sourceCaseReport?.title ?? null;
+
+      if (!detectedCategory) {
+        const classified = await classifyItemCategoryWithAi({
+          imageBase64: encodedQuery.base64,
+          mimeType: encodedQuery.mimeType,
+          areaCoords: { lat: activeCenter.lat, lng: activeCenter.lng },
         });
         if (runId !== searchRunIdRef.current) return;
-        latestQueryProfile = res.queryProfile;
-        setQueryProfile(res.queryProfile);
-        candidates = res.nearby
-          .map((c) => {
-            const directDist = geoDistanceMeters(
-              activeCenter.lat,
-              activeCenter.lng,
-              c.report.lat,
-              c.report.lng,
-            );
-            let bestDist = directDist;
-            if (includeRoute && dayStops.length > 0) {
-              for (const stop of dayStops) {
-                const d = geoDistanceMeters(
-                  stop.lat,
-                  stop.lng,
-                  c.report.lat,
-                  c.report.lng,
-                );
-                if (d < bestDist) bestDist = d;
-              }
-            }
-            return {
-              report: c.report,
-              group: "nearby" as const,
-              distanceMeters: directDist,
-              sortDist: bestDist,
-            };
-          })
-          .filter(
-            (c) =>
+        detectedCategory = VALID_ITEM_CATEGORIES.has(classified.category)
+          ? classified.category
+          : "accessories";
+        detectedLabel = classified.itemLabel || null;
+      }
+
+      if (detectedLabel) {
+        setDetectedQueryItem(detectedLabel);
+      }
+
+      const detectedCategoryLabel = categoryLabel(detectedCategory);
+      setDetectedCategoryName(detectedCategoryLabel);
+      setSearchPhase("comparing");
+      setSearchProgress(
+        `Finding ${detectedCategoryLabel} reports nearby...`,
+      );
+
+      let latestQueryProfile: Record<string, unknown> | undefined =
+        activeProfile;
+      const candidatePool = new Map<string, ItemReport>();
+
+      // Include all loaded open reports matching the detected category
+      for (const r of openReports) {
+        if (
+          r.category === detectedCategory &&
+          (!activeExcludeId || r.id !== activeExcludeId) &&
+          (activeScope === "all" || r.type === activeScope) &&
+          Boolean(getFullPhotoSrc(r.photos[0]))
+        ) {
+          candidatePool.set(r.id, r);
+        }
+      }
+
+      // Also pull cloud matches when signed in with Supabase so older pages aren't missed
+      if (!user.isGuest && isSupabaseConfigured) {
+        try {
+          const res = await searchPhotoInCloud({
+            userId: user.id,
+            photoBlob: activeBlob,
+            queryProfile: activeProfile,
+            lat: activeCenter.lat,
+            lng: activeCenter.lng,
+            areaRadiusMeters: activeRadius,
+            routeStops: includeRoute ? dayStops : [],
+            reportType: activeScope,
+          });
+          if (runId !== searchRunIdRef.current) return;
+          latestQueryProfile = res.queryProfile;
+          setQueryProfile(res.queryProfile);
+          for (const c of res.nearby) {
+            if (
+              c.report.category === detectedCategory &&
               (!activeExcludeId || c.report.id !== activeExcludeId) &&
               (activeScope === "all" || c.report.type === activeScope) &&
-              c.sortDist <= activeRadius,
-          )
-          .sort((a, b) => a.sortDist - b.sortDist)
-          .slice(0, 16)
-          .map(({ report, group, distanceMeters }) => ({
-            report,
-            group,
-            distanceMeters,
-          }));
-      } else {
-        setSearchProgress("Preparing product photos for AI inspection...");
-        const eligible = openReports
-          .filter(
-            (r) =>
-              (!activeExcludeId || r.id !== activeExcludeId) &&
-              (activeScope === "all" || r.type === activeScope) &&
-              Boolean(getFullPhotoSrc(r.photos[0])),
-          )
-          .map((report) => {
-            const directDist = geoDistanceMeters(
-              activeCenter.lat,
-              activeCenter.lng,
-              report.lat,
-              report.lng,
-            );
-            let bestDist = directDist;
-            if (includeRoute && dayStops.length > 0) {
-              for (const stop of dayStops) {
-                const d = geoDistanceMeters(
-                  stop.lat,
-                  stop.lng,
-                  report.lat,
-                  report.lng,
-                );
-                if (d < bestDist) bestDist = d;
-              }
+              Boolean(getFullPhotoSrc(c.report.photos[0]))
+            ) {
+              candidatePool.set(c.report.id, c.report);
             }
-            return {
-              report,
-              group: "nearby" as const,
-              distanceMeters: directDist,
-              sortDist: bestDist,
-            };
-          })
-          .filter((c) => c.sortDist <= activeRadius)
-          .sort((a, b) => a.sortDist - b.sortDist)
-          .slice(0, 16);
+          }
+        } catch {
+          // Continue with already-loaded openReports in the detected category
+        }
+      }
 
-        candidates = eligible.map(({ report, group, distanceMeters }) => ({
+      const candidates = Array.from(candidatePool.values())
+        .map((report) => {
+          const directDist = geoDistanceMeters(
+            activeCenter.lat,
+            activeCenter.lng,
+            report.lat,
+            report.lng,
+          );
+          let bestDist = directDist;
+          if (includeRoute && dayStops.length > 0) {
+            for (const stop of dayStops) {
+              const d = geoDistanceMeters(
+                stop.lat,
+                stop.lng,
+                report.lat,
+                report.lng,
+              );
+              if (d < bestDist) bestDist = d;
+            }
+          }
+          return {
+            report,
+            group: "nearby" as "nearby" | "outside_area",
+            distanceMeters: directDist,
+            sortDist: bestDist,
+          };
+        })
+        .filter((c) => c.sortDist <= activeRadius)
+        .sort((a, b) => a.sortDist - b.sortDist)
+        .map(({ report, group, distanceMeters }) => ({
           report,
           group,
           distanceMeters,
         }));
-      }
 
       if (candidates.length === 0) {
         setCheckedCount(0);
@@ -658,9 +677,7 @@ export function MatchPage() {
         return;
       }
 
-      setSearchProgress("Encoding uncropped product photos...");
-      const encodedQuery = await imageSrcToBase64(activePreview, 768, 0.84);
-
+      // Prepare photos for every candidate in the detected category
       const encodedCandidates: Array<{
         cand: (typeof candidates)[number];
         imageBase64: string;
@@ -689,34 +706,61 @@ export function MatchPage() {
       if (runId !== searchRunIdRef.current) return;
 
       if (encodedCandidates.length === 0) {
-        throw new Error("Could not load candidate report images for AI matching.");
+        throw new Error(
+          `Could not load ${detectedCategoryLabel} photos for AI matching.`,
+        );
       }
 
+      // Step 2: Match one by one against every product in the detected category
       setCheckedCount(encodedCandidates.length);
-      setSearchProgress(
-        `AI analyzing foreground product across ${encodedCandidates.length} ${activeScope === "all" ? "open" : activeScope} report${encodedCandidates.length === 1 ? "" : "s"}...`,
-      );
+      setCompareTotal(encodedCandidates.length);
+      const verdicts: Record<string, AiMatchVerdict> = {};
+      let failedCount = 0;
+      let lastItemError = "";
 
-      const { verdicts } = await matchProductsWithAi({
-        queryImageBase64: encodedQuery.base64,
-        queryMimeType: encodedQuery.mimeType,
-        candidates: encodedCandidates.map((item) => ({
-          id: item.cand.report.id,
-          title: item.cand.report.title,
-          imageBase64: item.imageBase64,
-          mimeType: item.mimeType,
-        })),
-      });
+      for (let i = 0; i < encodedCandidates.length; i++) {
+        if (runId !== searchRunIdRef.current) return;
+        const item = encodedCandidates[i];
+        setCompareIndex(i + 1);
+        setSearchProgress(
+          `Checking ${i + 1} of ${encodedCandidates.length} ${detectedCategoryLabel} report${encodedCandidates.length === 1 ? "" : "s"}...`,
+        );
+        try {
+          const verdict = await verifyCompositeWithAi({
+            queryImageBase64: encodedQuery.base64,
+            queryMimeType: encodedQuery.mimeType,
+            candidateImageBase64: item.imageBase64,
+            candidateMimeType: item.mimeType,
+            queryTitle: detectedLabel || detectedCategoryLabel,
+            candidateTitle: item.cand.report.title,
+            candidateReportId: item.cand.report.id,
+            areaCoords: { lat: activeCenter.lat, lng: activeCenter.lng },
+          });
+          verdicts[item.cand.report.id] = verdict;
+        } catch (err) {
+          failedCount++;
+          lastItemError =
+            err instanceof Error ? err.message : "Item comparison failed.";
+        }
+      }
 
       if (runId !== searchRunIdRef.current) return;
 
+      if (Object.keys(verdicts).length === 0 && failedCount > 0) {
+        throw new Error(
+          lastItemError || "AI product matching failed for all items in this category.",
+        );
+      }
+
       setAiVerdicts((prev) => ({ ...prev, ...verdicts }));
 
-      // Extract detected product label from the first AI verdict that returned one
-      const firstDetected = Object.values(verdicts).find(
-        (v) => v.detectedQueryItem,
-      )?.detectedQueryItem;
-      setDetectedQueryItem(firstDetected ?? null);
+      // Extract detected product label from classification or first verdict
+      const firstDetected =
+        detectedLabel ||
+        Object.values(verdicts).find((v) => v.detectedQueryItem)
+          ?.detectedQueryItem ||
+        null;
+      setDetectedQueryItem(firstDetected);
 
       // STRICT ACCURACY FILTER: Show ONLY AI-verified exact product matches (>=90%), never similar variants
       const verified = encodedCandidates
@@ -755,6 +799,7 @@ export function MatchPage() {
           ? (profileCategoryRaw as ItemCategory)
           : null;
       const queryCategory: ItemCategory | null =
+        detectedCategory ??
         sourceCaseReport?.category ??
         verified[0]?.report.category ??
         inferCategoryFromLabel(firstDetected) ??
@@ -1427,7 +1472,8 @@ export function MatchPage() {
               >
                 <div>
                   <h2 className="text-base font-bold text-zinc-900 sm:text-lg dark:text-white">
-                    {searchCompleted && matchedReports.length === 1
+                    {searching ||
+                    (searchCompleted && matchedReports.length === 1)
                       ? "AI Match Result"
                       : "Matches"}
                   </h2>
@@ -1481,15 +1527,13 @@ export function MatchPage() {
 
                 {/* Scanning State — Never show unverified guesses while scanning */}
                 {searching && (
-                  <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl bg-zinc-50 px-6 py-10 text-center dark:bg-[#151A1A]">
-                    <Loader2 className="h-8 w-8 animate-spin text-[#0F766E] dark:text-teal-400" />
-                    <p className="mt-3 text-sm font-semibold text-zinc-900 dark:text-white">
-                      {searchProgress || "Scanning reported items..."}
-                    </p>
-                    <p className="mt-1 max-w-xs text-xs text-zinc-500 dark:text-zinc-400">
-                      Matching product details across nearby reports.
-                    </p>
-                  </div>
+                  <MatchScanningState
+                    phase={searchPhase}
+                    currentIndex={compareIndex}
+                    totalCount={compareTotal}
+                    categoryLabel={detectedCategoryName}
+                    statusText={searchProgress}
+                  />
                 )}
 
                 {/* Verified Matched Product Showcase */}

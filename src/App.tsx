@@ -77,7 +77,7 @@ function AppShell() {
 
   return (
     <div
-      className={`flex min-h-screen flex-col md:pt-16 md:pb-0 ${
+      className={`flex min-h-[100dvh] flex-col md:pt-16 md:pb-0 ${
         isMobileChatRoom
           ? "pt-0 pb-0"
           : "pt-14 pb-[calc(3.5rem+env(safe-area-inset-bottom))]"

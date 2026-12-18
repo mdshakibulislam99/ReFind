@@ -41,6 +41,7 @@ body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   text-rendering: optimizeLegibility;
+  overflow-x: clip;
 }
 
 code,
@@ -71,3 +72,38 @@ pre,
     transform: translateY(0);
   }
 }
+
+@keyframes scanSweep {
+  0%,
+  100% {
+    transform: translateY(-20px);
+  }
+  50% {
+    transform: translateY(18px);
+  }
+}
+
+@keyframes indeterminateSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.refind-scan-sweep {
+  animation: scanSweep 2.4s ease-in-out infinite;
+}
+
+.refind-indeterminate-bar {
+  animation: indeterminateSlide 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refind-scan-sweep,
+  .refind-indeterminate-bar {
+    animation: none;
+  }
+}
+

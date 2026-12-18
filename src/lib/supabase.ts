@@ -17,7 +17,7 @@ import type {
   VisualSearchResult,
 } from "@/types/refind";
 import { findItemColor } from "@/types/refind";
-import { detectUserInChina } from "@/lib/geo";
+import { detectUserInChina, isInChinaLocation } from "@/lib/geo";
 
 const SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL ?? "").trim();
 const SUPABASE_ANON_KEY = String(
@@ -235,6 +235,61 @@ export function normalizeItemReport(
 
 const claimIdsByReport = new Map<string, string>();
 
+export async function browsePublicReportsPage(
+  cursor?: string | null,
+): Promise<{
+  reports: ItemReport[];
+  nextCursor: string | null;
+}> {
+  const client = getSupabaseClient();
+  if (!client) return { reports: [], nextCursor: null };
+
+  let payload: {
+    reports?: Array<Record<string, unknown>>;
+    nextCursor?: string | null;
+  } | null = null;
+
+  const { data, error } = await client.functions.invoke("browse-reports", {
+    body: cursor ? { before: cursor } : {},
+  });
+
+  if (!error && data) {
+    payload = data as {
+      reports?: Array<Record<string, unknown>>;
+      nextCursor?: string | null;
+    };
+  } else {
+    // Fallback via same-origin Express proxy to avoid browser CORS / preflight blocks
+    const { data: sessionData } = await client.auth
+      .getSession()
+      .catch(() => ({ data: { session: null } }));
+    const accessToken = sessionData.session?.access_token;
+    const proxyRes = await fetch("/api/supabase/browse-reports", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: JSON.stringify(cursor ? { before: cursor } : {}),
+    }).catch(() => null);
+
+    if (proxyRes?.ok) {
+      payload = (await proxyRes.json()) as {
+        reports?: Array<Record<string, unknown>>;
+        nextCursor?: string | null;
+      };
+    } else {
+      throw new Error(error?.message || "Could not load public listings.");
+    }
+  }
+
+  const rows = Array.isArray(payload?.reports) ? payload.reports : [];
+  return {
+    reports: rows.map((r) => normalizeItemReport(r)),
+    nextCursor: payload?.nextCursor ?? null,
+  };
+}
+
 export async function browsePublicReports(
   firstPageOnly = false,
 ): Promise<ItemReport[]> {
@@ -245,52 +300,10 @@ export async function browsePublicReports(
   let cursor: string | null = null;
 
   while (true) {
-    let payload: {
-      reports?: Array<Record<string, unknown>>;
-      nextCursor?: string | null;
-    } | null = null;
-
-    const { data, error } = await client.functions.invoke("browse-reports", {
-      body: cursor ? { before: cursor } : {},
-    });
-
-    if (!error && data) {
-      payload = data as {
-        reports?: Array<Record<string, unknown>>;
-        nextCursor?: string | null;
-      };
-    } else {
-      // Fallback via same-origin Express proxy to avoid browser CORS / preflight blocks
-      const { data: sessionData } = await client.auth
-        .getSession()
-        .catch(() => ({ data: { session: null } }));
-      const accessToken = sessionData.session?.access_token;
-      const proxyRes = await fetch("/api/supabase/browse-reports", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        },
-        body: JSON.stringify(cursor ? { before: cursor } : {}),
-      }).catch(() => null);
-
-      if (proxyRes?.ok) {
-        payload = (await proxyRes.json()) as {
-          reports?: Array<Record<string, unknown>>;
-          nextCursor?: string | null;
-        };
-      } else {
-        throw new Error(error?.message || "Could not load public listings.");
-      }
-    }
-
-    const rows = Array.isArray(payload?.reports) ? payload.reports : [];
-    for (const r of rows) {
-      all.push(normalizeItemReport(r));
-    }
-    const nextCursor = payload?.nextCursor ?? null;
-    if (firstPageOnly || !nextCursor || rows.length === 0) break;
-    cursor = nextCursor;
+    const page = await browsePublicReportsPage(cursor);
+    all.push(...page.reports);
+    if (firstPageOnly || !page.nextCursor || page.reports.length === 0) break;
+    cursor = page.nextCursor;
   }
 
   return all;
@@ -409,9 +422,10 @@ function sortClaimsForView(claims: ReportClaim[]): ReportClaim[] {
 export async function loadAccountWorkspace(user: User): Promise<{
   reports: ItemReport[];
   accountState: Partial<AccountStatePayload>;
+  nextPublicCursor: string | null;
 }> {
   const client = getSupabaseClient();
-  if (!client) return { reports: [], accountState: {} };
+  if (!client) return { reports: [], accountState: {}, nextPublicCursor: null };
 
   const claimsQueryPrimary = client
     .from("report_claims")
@@ -421,7 +435,7 @@ export async function loadAccountWorkspace(user: User): Promise<{
     .or(`report_owner_id.eq.${user.id},claimant_id.eq.${user.id}`)
     .order("updated_at", { ascending: false });
 
-  const [stateRes, myReports, publicReports, initialClaimsRes, claimedSummariesRes] =
+  const [stateRes, myReports, publicPage, initialClaimsRes, claimedSummariesRes] =
     await Promise.all([
       client
         .from("user_account_state")
@@ -429,13 +443,17 @@ export async function loadAccountWorkspace(user: User): Promise<{
         .eq("owner_id", user.id)
         .maybeSingle(),
       loadMyCloudReports(user.id),
-      browsePublicReports(false).catch(() => [] as ItemReport[]),
+      browsePublicReportsPage(null).catch(() => ({
+        reports: [] as ItemReport[],
+        nextCursor: null as string | null,
+      })),
       claimsQueryPrimary,
       client.rpc("get_claimed_report_summaries").then(
         (res) => res,
         () => ({ data: null, error: null }),
       ),
     ]);
+  const publicReports = publicPage.reports;
 
   let claimsRows: Array<Record<string, unknown>> =
     (initialClaimsRes.data as Array<Record<string, unknown>> | null) ?? [];
@@ -707,6 +725,7 @@ export async function loadAccountWorkspace(user: User): Promise<{
     reports: Array.from(byId.values()),
     accountState:
       (stateRes.data?.state as Partial<AccountStatePayload> | undefined) ?? {},
+    nextPublicCursor: publicPage.nextCursor,
   };
 }
 
@@ -995,6 +1014,42 @@ function parseAiVerdict(payload: Record<string, unknown>): AiMatchVerdict {
   };
 }
 
+export async function classifyItemCategoryWithAi(params: {
+  imageBase64: string;
+  mimeType?: string;
+  areaCoords?: { lat: number; lng: number };
+}): Promise<{ category: ItemCategory; itemLabel: string; model: string }> {
+  const inChina = params.areaCoords
+    ? isInChinaLocation(params.areaCoords.lat, params.areaCoords.lng)
+    : await detectUserInChina();
+  const res = await fetch("/api/vision/classify-category", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      imageBase64: params.imageBase64,
+      mimeType: params.mimeType ?? "image/jpeg",
+      preferBigModel: inChina,
+      region: inChina ? "CN" : "GLOBAL",
+    }),
+  });
+  const payload = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      typeof payload.error === "string"
+        ? payload.error
+        : "AI category detection failed.",
+    );
+  }
+  return {
+    category: (typeof payload.category === "string"
+      ? payload.category
+      : "accessories") as ItemCategory,
+    itemLabel:
+      typeof payload.item_label === "string" ? payload.item_label.trim() : "",
+    model: typeof payload.model === "string" ? payload.model : "AI Vision",
+  };
+}
+
 export async function verifyCompositeWithAi(params: {
   compositeBase64?: string;
   queryImageBase64?: string;
@@ -1003,6 +1058,8 @@ export async function verifyCompositeWithAi(params: {
   candidateMimeType?: string;
   queryTitle: string;
   candidateTitle: string;
+  candidateReportId?: string;
+  areaCoords?: { lat: number; lng: number };
 }): Promise<AiMatchVerdict> {
   const client = getSupabaseClient();
   if (client && params.compositeBase64) {
@@ -1021,8 +1078,10 @@ export async function verifyCompositeWithAi(params: {
     }
   }
 
-  // Location-based AI routing: China -> BigModel first, Global -> Gemini first (with automatic server failover)
-  const inChina = await detectUserInChina();
+  // Location-based AI routing: selected map area takes priority over device/IP hint
+  const inChina = params.areaCoords
+    ? isInChinaLocation(params.areaCoords.lat, params.areaCoords.lng)
+    : await detectUserInChina();
   const res = await fetch("/api/vision/verify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1040,6 +1099,9 @@ export async function verifyCompositeWithAi(params: {
         : {}),
       queryTitle: params.queryTitle,
       candidateTitle: params.candidateTitle,
+      ...(params.candidateReportId
+        ? { candidateReportId: params.candidateReportId }
+        : {}),
       preferBigModel: inChina,
       region: inChina ? "CN" : "GLOBAL",
     }),
@@ -1058,6 +1120,7 @@ export async function verifyCompositeWithAi(params: {
 export async function matchProductsWithAi(params: {
   queryImageBase64: string;
   queryMimeType?: string;
+  areaCoords?: { lat: number; lng: number };
   candidates: Array<{
     id: string;
     title: string;
@@ -1070,7 +1133,9 @@ export async function matchProductsWithAi(params: {
   failedCount: number;
   error?: string;
 }> {
-  const inChina = await detectUserInChina();
+  const inChina = params.areaCoords
+    ? isInChinaLocation(params.areaCoords.lat, params.areaCoords.lng)
+    : await detectUserInChina();
   const res = await fetch("/api/vision/match", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

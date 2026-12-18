@@ -4,7 +4,7 @@ import {
   Backpack,
   BookOpen,
   Camera,
-  ChevronsDown,
+  ChevronDown,
   Coffee,
   Droplets,
   Dumbbell,
@@ -51,7 +51,6 @@ import {
   serializePendingMatchPhoto,
 } from "@/lib/matching";
 import {
-  FEATURED_CATEGORY_IDS,
   ITEM_CATEGORIES,
   PENDING_MATCH_PHOTO_STORAGE_KEY,
   type ItemCategory,
@@ -113,6 +112,9 @@ export function DiscoverPage() {
   const {
     reports,
     loading,
+    loadingMore,
+    hasMoreReports,
+    loadMoreReports,
     userLocation,
     locationStatus,
     refreshUserLocation,
@@ -161,23 +163,12 @@ export function DiscoverPage() {
     });
   }, [areaModalOpen, userLocation]);
 
-  const featuredCategories = useMemo(
+  const activeCategory = useMemo(
     () =>
-      FEATURED_CATEGORY_IDS.map((id) =>
-        ITEM_CATEGORIES.find((c) => c.id === id),
-      ).filter((c): c is (typeof ITEM_CATEGORIES)[number] => Boolean(c)),
-    [],
-  );
-
-  const moreCategories = useMemo(
-    () =>
-      ITEM_CATEGORIES.filter((c) => !FEATURED_CATEGORY_IDS.includes(c.id)),
-    [],
-  );
-
-  const activeMoreCategory = useMemo(
-    () => moreCategories.find((c) => c.id === categoryFilter) ?? null,
-    [categoryFilter, moreCategories],
+      categoryFilter === "all"
+        ? null
+        : (ITEM_CATEGORIES.find((c) => c.id === categoryFilter) ?? null),
+    [categoryFilter],
   );
 
   const filteredReports = useMemo(() => {
@@ -594,8 +585,8 @@ export function DiscoverPage() {
             </div>
           </div>
 
-          {/* Primary filters: full-width non-scrolling status bar + compact area/sort controls */}
-          <div className="mt-2.5 flex flex-col gap-2 md:mt-4 md:flex-row md:items-center md:justify-between">
+          {/* Primary filters: status bar + 3-option row (Location, Category, Recent) */}
+          <div className="mt-2.5 flex flex-col gap-2.5 border-b border-[#E4E1D8] pb-3 md:mt-4 md:flex-row md:items-center md:justify-between md:pb-4 dark:border-[#272F2F]">
             <div
               role="tablist"
               aria-label="Filter by status"
@@ -629,113 +620,157 @@ export function DiscoverPage() {
               })}
             </div>
 
-            <div className="grid grid-cols-2 gap-2 md:flex md:items-center">
-              <div
-                className={`flex h-8 min-w-0 items-center overflow-hidden rounded-xl border transition sm:h-9 ${
+            <div className="grid grid-cols-3 gap-2 md:flex md:items-center">
+              {/* Location */}
+              <button
+                type="button"
+                onClick={() => {
+                  draftPickedManuallyRef.current = Boolean(areaCenter);
+                  const initialCenter =
+                    areaCenter ??
+                    (userLocation
+                      ? {
+                          lat: userLocation.lat,
+                          lng: userLocation.lng,
+                          label: userLocation.label,
+                        }
+                      : reports[0]
+                        ? {
+                            lat: reports[0].lat,
+                            lng: reports[0].lng,
+                            label: formatReportLocation(reports[0]),
+                          }
+                        : {
+                            ...DEFAULT_CENTER,
+                            label: "City Center",
+                          });
+                  setDraftPoint(initialCenter);
+                  setDraftRadiusMeters(areaRadiusMeters);
+                  setAreaModalOpen(true);
+                  if (!userLocation) {
+                    void refreshUserLocation({ interactive: false });
+                  }
+                }}
+                aria-pressed={Boolean(areaCenter)}
+                className={`inline-flex h-10 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs transition sm:h-9 sm:px-3.5 ${
                   areaCenter
-                    ? "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-600 dark:bg-[#0B2E2B] dark:text-teal-300"
-                    : "border-[#E4E1D8] bg-white text-[#52525B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300"
+                    ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : "border-[#E4E1D8] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F8F7F4] hover:text-[#18181B] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300 dark:hover:bg-[#1D2424] dark:hover:text-white"
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    draftPickedManuallyRef.current = Boolean(areaCenter);
-                    const initialCenter =
-                      areaCenter ??
-                      (userLocation
-                        ? {
-                            lat: userLocation.lat,
-                            lng: userLocation.lng,
-                            label: userLocation.label,
-                          }
-                        : reports[0]
-                          ? {
-                              lat: reports[0].lat,
-                              lng: reports[0].lng,
-                              label: formatReportLocation(reports[0]),
-                            }
-                          : {
-                              ...DEFAULT_CENTER,
-                              label: "City Center",
-                            });
-                    setDraftPoint(initialCenter);
-                    setDraftRadiusMeters(areaRadiusMeters);
-                    setAreaModalOpen(true);
-                    if (!userLocation) {
-                      void refreshUserLocation({ interactive: false });
-                    }
-                  }}
-                  className="inline-flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-semibold sm:px-3 md:justify-start"
-                >
-                  <MapPin className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    {areaCenter
-                      ? `Within ${formatRadiusLabel(areaRadiusMeters)}`
-                      : "Area radius"}
-                  </span>
-                </button>
-                {areaCenter && (
+                <MapPin className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {areaCenter
+                    ? formatRadiusLabel(areaRadiusMeters)
+                    : "Location"}
+                </span>
+              </button>
+
+              {/* Category */}
+              {(() => {
+                const ActiveCatIcon = activeCategory
+                  ? categoryIcon(activeCategory.id)
+                  : LayoutGrid;
+                return (
                   <button
                     type="button"
-                    aria-label="Clear area filter"
-                    onClick={() => {
-                      setAreaCenter(null);
-                      if (sortOrder === "nearest") setSortOrder("recent");
-                    }}
-                    className="flex h-full shrink-0 items-center justify-center border-l border-[#0F766E]/20 px-2 text-[#0F766E] transition hover:bg-[#0F766E]/10 dark:border-teal-700/60 dark:text-teal-300"
+                    aria-haspopup="dialog"
+                    aria-expanded={moreCategoriesOpen}
+                    aria-pressed={Boolean(activeCategory)}
+                    onClick={() => setMoreCategoriesOpen(true)}
+                    className={`inline-flex h-10 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs transition sm:h-9 sm:px-3.5 ${
+                      activeCategory
+                        ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                        : "border-[#E4E1D8] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F8F7F4] hover:text-[#18181B] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300 dark:hover:bg-[#1D2424] dark:hover:text-white"
+                    }`}
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <ActiveCatIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate sm:hidden">
+                      {activeCategory ? activeCategory.shortLabel : "Category"}
+                    </span>
+                    <span className="hidden truncate sm:inline">
+                      {activeCategory ? activeCategory.label : "Category"}
+                    </span>
                   </button>
-                )}
-              </div>
+                );
+              })()}
 
-              <div className="flex h-8 min-w-0 items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-2.5 text-xs sm:h-9 sm:px-3 dark:border-[#272F2F] dark:bg-[#151A1A]">
-                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
+              {/* Recent / Sort */}
+              <div className="relative flex h-10 min-w-0 items-center justify-center rounded-xl border border-[#E4E1D8] bg-white text-xs text-[#52525B] transition hover:border-[#D8D4C8] hover:bg-[#F8F7F4] sm:h-9 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300 dark:hover:bg-[#1D2424]">
+                <SlidersHorizontal className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 shrink-0 text-[#52525B] sm:left-3 dark:text-zinc-400" />
                 <select
                   aria-label="Sort reports"
                   value={sortOrder}
                   onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-                  className="h-full w-full min-w-0 cursor-pointer bg-transparent font-semibold text-[#18181B] outline-none dark:text-zinc-200"
+                  className="h-full w-full min-w-0 cursor-pointer appearance-none bg-transparent pl-7 pr-6 text-center text-xs font-medium text-[#18181B] outline-none sm:pl-8 sm:pr-7 dark:text-zinc-200"
                 >
                   <option value="recent">Recent</option>
-                  {areaCenter && <option value="nearest">Nearest first</option>}
-                  <option value="newest">Newest first</option>
-                  <option value="oldest">Oldest first</option>
+                  {areaCenter && <option value="nearest">Nearest</option>}
+                  <option value="newest">Newest</option>
+                  <option value="oldest">Oldest</option>
                   <option value="title">Title A–Z</option>
                 </select>
+                <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 shrink-0 text-[#71717A] sm:right-2.5" />
               </div>
             </div>
           </div>
 
-          {areaCenter && (
+          {(areaCenter || activeCategory) && (
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0F766E]/25 bg-[#F2FAF8] px-3.5 py-2 text-xs text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2220] dark:text-teal-300">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <MapPin className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  Showing listings within{" "}
-                  <strong className="tabular-nums">
-                    {formatRadiusLabel(areaRadiusMeters)}
-                  </strong>{" "}
-                  of <strong>{areaCenter.label}</strong>
-                </span>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                {areaCenter && (
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Within{" "}
+                      <strong className="tabular-nums">
+                        {formatRadiusLabel(areaRadiusMeters)}
+                      </strong>{" "}
+                      of <strong>{areaCenter.label}</strong>
+                    </span>
+                  </span>
+                )}
+                {areaCenter && activeCategory && (
+                  <span aria-hidden="true" className="opacity-45">
+                    ·
+                  </span>
+                )}
+                {activeCategory && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="font-semibold">
+                      {activeCategory.label}
+                    </span>
+                  </span>
+                )}
               </div>
               <div className="flex shrink-0 items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftPoint(areaCenter);
-                    setDraftRadiusMeters(areaRadiusMeters);
-                    setAreaModalOpen(true);
-                  }}
-                  className="font-semibold underline-offset-2 hover:underline"
-                >
-                  Adjust
-                </button>
+                {areaCenter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftPoint(areaCenter);
+                      setDraftRadiusMeters(areaRadiusMeters);
+                      setAreaModalOpen(true);
+                    }}
+                    className="font-semibold underline-offset-2 hover:underline"
+                  >
+                    Adjust
+                  </button>
+                )}
+                {activeCategory && (
+                  <button
+                    type="button"
+                    onClick={() => setMoreCategoriesOpen(true)}
+                    className="font-semibold underline-offset-2 hover:underline"
+                  >
+                    Change
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setAreaCenter(null);
+                    setCategoryFilter("all");
                     if (sortOrder === "nearest") setSortOrder("recent");
                   }}
                   className="font-semibold text-[#52525B] hover:text-[#18181B] dark:text-zinc-300 dark:hover:text-white"
@@ -745,79 +780,6 @@ export function DiscoverPage() {
               </div>
             </div>
           )}
-
-          {/* Structured category selector: compact horizontal 2x3 capsule grid on mobile, single row on desktop */}
-          <div
-            role="group"
-            aria-label="Filter by category"
-            className="mt-2.5 grid grid-cols-3 gap-1.5 border-b border-[#E4E1D8] pb-3 sm:mt-4 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:pb-4 dark:border-[#272F2F]"
-          >
-            <button
-              type="button"
-              aria-pressed={categoryFilter === "all"}
-              onClick={() => setCategoryFilter("all")}
-              className={`flex h-8 flex-row items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] transition sm:h-auto sm:px-3 sm:py-1.5 sm:text-xs ${
-                categoryFilter === "all"
-                  ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                  : "border-[#ECE9E1] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">All</span>
-            </button>
-
-            {featuredCategories.map((cat) => {
-              const Icon = categoryIcon(cat.id);
-              const active = categoryFilter === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setCategoryFilter(cat.id)}
-                  className={`flex h-8 flex-row items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] transition sm:h-auto sm:px-3 sm:py-1.5 sm:text-xs ${
-                    active
-                      ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "border-[#ECE9E1] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate sm:hidden">{cat.shortLabel}</span>
-                  <span className="hidden whitespace-nowrap sm:inline">
-                    {cat.label}
-                  </span>
-                </button>
-              );
-            })}
-
-            {(() => {
-              const MoreIcon = activeMoreCategory
-                ? categoryIcon(activeMoreCategory.id)
-                : ChevronsDown;
-              const isMoreActive = Boolean(activeMoreCategory);
-              return (
-                <button
-                  type="button"
-                  aria-haspopup="dialog"
-                  aria-expanded={moreCategoriesOpen}
-                  onClick={() => setMoreCategoriesOpen(true)}
-                  className={`flex h-8 flex-row items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] transition sm:h-auto sm:px-3 sm:py-1.5 sm:text-xs ${
-                    isMoreActive
-                      ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "border-[#ECE9E1] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <MoreIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate sm:hidden">
-                    {activeMoreCategory ? activeMoreCategory.shortLabel : "More"}
-                  </span>
-                  <span className="hidden whitespace-nowrap sm:inline">
-                    {activeMoreCategory ? activeMoreCategory.label : "More"}
-                  </span>
-                </button>
-              );
-            })()}
-          </div>
 
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-3 py-20 text-[#71717A]">
@@ -856,6 +818,19 @@ export function DiscoverPage() {
                 >
                   Report Lost / Found
                 </button>
+                {hasMoreReports && (
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => void loadMoreReports()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F766E]/30 bg-white px-4 py-2 text-xs font-semibold text-[#0F766E] hover:bg-[#F2FAF8] disabled:opacity-60 dark:border-teal-700/60 dark:bg-[#151A1A] dark:text-teal-300 dark:hover:bg-[#0B2220]"
+                  >
+                    {loadingMore && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {loadingMore ? "Loading more..." : "Load more reports"}
+                  </button>
+                )}
               </div>
             </div>
           ) : viewMode === "split" ? (
@@ -870,6 +845,21 @@ export function DiscoverPage() {
                     onSelect={(r) => setSelectedPinReportId(r.id)}
                   />
                 ))}
+                {hasMoreReports && (
+                  <div className="col-span-full flex justify-center pt-2">
+                    <button
+                      type="button"
+                      disabled={loadingMore}
+                      onClick={() => void loadMoreReports()}
+                      className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-[#E4E1D8] bg-white px-5 py-2.5 text-sm font-semibold text-[#18181B] shadow-2xs transition hover:border-[#0F766E]/40 hover:bg-[#F8F7F4] active:scale-[0.99] disabled:opacity-60 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:border-teal-700 dark:hover:bg-[#1D2424]"
+                    >
+                      {loadingMore && (
+                        <Loader2 className="h-4 w-4 animate-spin text-[#0F766E] dark:text-teal-400" />
+                      )}
+                      {loadingMore ? "Loading more..." : "Load more reports"}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="lg:col-span-5">
@@ -930,11 +920,28 @@ export function DiscoverPage() {
               </div>
             </div>
           ) : (
-            <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:mt-6 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
-              {filteredReports.map((report) => (
-                <ItemCard key={report.id} report={report} />
-              ))}
-            </div>
+            <>
+              <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:mt-6 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
+                {filteredReports.map((report) => (
+                  <ItemCard key={report.id} report={report} />
+                ))}
+              </div>
+              {hasMoreReports && (
+                <div className="mt-6 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => void loadMoreReports()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E4E1D8] bg-white px-6 py-2.5 text-sm font-semibold text-[#18181B] shadow-2xs transition hover:border-[#0F766E]/40 hover:bg-[#F8F7F4] active:scale-[0.99] disabled:opacity-60 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:border-teal-700 dark:hover:bg-[#1D2424]"
+                  >
+                    {loadingMore && (
+                      <Loader2 className="h-4 w-4 animate-spin text-[#0F766E] dark:text-teal-400" />
+                    )}
+                    {loadingMore ? "Loading more..." : "Load more reports"}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>
@@ -1132,49 +1139,52 @@ export function DiscoverPage() {
         </div>
       </ModalFrame>
 
-      {/* More Categories Popup (matching the exact category tile style) */}
+      {/* Category Picker Popup (all item categories) */}
       <ModalFrame
         open={moreCategoriesOpen}
         onClose={() => setMoreCategoriesOpen(false)}
-        ariaLabel="More categories"
+        ariaLabel="Filter by category"
         maxWidthClassName="max-w-md"
       >
         <div className="p-5 sm:p-6">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold text-[#18181B] dark:text-white">
-                More Categories
+                Categories
               </h3>
               <p className="mt-0.5 text-xs text-[#71717A] dark:text-zinc-400">
-                Browse every lost &amp; found item category
+                Choose a category to filter nearby reports
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
-              {categoryFilter !== "all" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategoryFilter("all");
-                    setMoreCategoriesOpen(false);
-                  }}
-                  className="rounded-lg border border-[#E4E1D8] px-2.5 py-1 text-xs font-semibold text-[#0F766E] transition hover:bg-[#E6F4F1] dark:border-[#272F2F] dark:text-teal-300 dark:hover:bg-[#0B2E2B]"
-                >
-                  Show All
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setMoreCategoriesOpen(false)}
-                aria-label="Close categories"
-                className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setMoreCategoriesOpen(false)}
+              aria-label="Close categories"
+              className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
+            >
+              <X className="h-5 w-5" />
+            </button>
           </div>
 
           <div className="mt-4 grid grid-cols-3 gap-2">
-            {moreCategories.map((cat) => {
+            <button
+              type="button"
+              aria-pressed={categoryFilter === "all"}
+              onClick={() => {
+                setCategoryFilter("all");
+                setMoreCategoriesOpen(false);
+              }}
+              className={`flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-center text-[11px] transition ${
+                categoryFilter === "all"
+                  ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                  : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
+              }`}
+            >
+              <LayoutGrid className="h-4.5 w-4.5 shrink-0" />
+              <span className="max-w-full truncate">All</span>
+            </button>
+
+            {ITEM_CATEGORIES.map((cat) => {
               const Icon = categoryIcon(cat.id);
               const active = categoryFilter === cat.id;
               return (
