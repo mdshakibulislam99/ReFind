@@ -677,6 +677,24 @@ export function MePage() {
                 />
               </button>
             </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-[#E4E1D8]/70 pt-3.5 dark:border-[#272F2F]">
+              <div>
+                <p className="text-sm font-semibold text-[#18181B] dark:text-white">
+                  Welcome guide
+                </p>
+                <p className="text-xs text-[#71717A] dark:text-zinc-400">
+                  Replay the 3-step ReFind introduction.
+                </p>
+              </div>
+              <Link
+                to="/onboarding"
+                onClick={() => setSettingsOpen(false)}
+                className="inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-xl border border-[#E4E1D8] bg-white px-3 text-xs font-semibold text-[#0F766E] transition hover:bg-[#E6F4F1] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-teal-400 dark:hover:bg-[#0B2E2B]"
+              >
+                Replay
+              </Link>
+            </div>
           </div>
 
           {/* Password & Security */}

@@ -1,5 +1,12 @@
-import React, { useEffect } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { AuthModal } from "@/components/AuthModal";
 import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
@@ -11,6 +18,10 @@ import { DiscoverPage } from "@/pages/DiscoverPage";
 import { MatchPage } from "@/pages/MatchPage";
 import { MessagesPage } from "@/pages/MessagesPage";
 import { MePage } from "@/pages/MePage";
+import {
+  OnboardingPage,
+  hasCompletedOnboarding,
+} from "@/pages/OnboardingPage";
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -34,8 +45,35 @@ function AuthRouteRedirect({ mode }: { mode: "signin" | "signup" | "forgot" }) {
 
 function AppShell() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { openAuthModal } = useRefind();
+  const [onboardingDone, setOnboardingDone] = useState<boolean>(() =>
+    hasCompletedOnboarding(),
+  );
+
+  const isOnboardingRoute = pathname === "/onboarding";
+  const showOnboarding = isOnboardingRoute || (!onboardingDone && pathname === "/");
   const isMobileChatRoom =
     pathname.startsWith("/messages/") && pathname.length > "/messages/".length;
+
+  const handleOnboardingComplete = (options?: { openSignIn?: boolean }) => {
+    setOnboardingDone(true);
+    if (pathname !== "/") {
+      navigate("/", { replace: true });
+    }
+    if (options?.openSignIn) {
+      window.setTimeout(() => openAuthModal("signin"), 60);
+    }
+  };
+
+  if (showOnboarding) {
+    return (
+      <>
+        <OnboardingPage onComplete={handleOnboardingComplete} />
+        <AuthModal />
+      </>
+    );
+  }
 
   return (
     <div
@@ -49,6 +87,10 @@ function AppShell() {
       <main className="w-full flex-1">
         <Routes>
           <Route path="/" element={<DiscoverPage />} />
+          <Route
+            path="/onboarding"
+            element={<OnboardingPage onComplete={handleOnboardingComplete} />}
+          />
           <Route path="/match" element={<MatchPage />} />
           <Route path="/messages" element={<MessagesPage />} />
           <Route path="/messages/:reportId" element={<MessagesPage />} />

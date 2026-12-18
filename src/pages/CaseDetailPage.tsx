@@ -678,9 +678,8 @@ export function CaseDetailPage() {
                         AI Match Check
                       </h2>
                       <p className="mt-0.5 text-xs leading-relaxed text-[#52525B] dark:text-zinc-300">
-                        {report.type === "lost"
-                          ? "Automatically scan open Found posts to check if anyone found this item."
-                          : "Automatically scan open Lost reports to check if the owner posted about it."}
+                        Automatically scan all open Lost and Found reports to
+                        find visual matches in this area.
                       </p>
                       <div className="mt-3">
                         {report.photos[0] ? (
@@ -689,11 +688,7 @@ export function CaseDetailPage() {
                             className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
                           >
                             <ScanSearch className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              {report.type === "lost"
-                                ? "Find Matching Found Posts"
-                                : "Find Matching Lost Posts"}
-                            </span>
+                            <span>Find All Matching Posts</span>
                           </Link>
                         ) : (
                           <button
@@ -1213,9 +1208,8 @@ export function CaseDetailPage() {
                           AI Match Check
                         </h2>
                         <p className="mt-0.5 text-xs leading-relaxed text-[#52525B] dark:text-zinc-300">
-                          {report.type === "lost"
-                            ? "Automatically scan open Found posts to check if anyone found this item."
-                            : "Automatically scan open Lost reports to check if the owner posted about it."}
+                          Automatically scan all open Lost and Found reports to
+                          find visual matches in this area.
                         </p>
                       </div>
                     </div>
@@ -1227,11 +1221,7 @@ export function CaseDetailPage() {
                         className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
                       >
                         <ScanSearch className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          {report.type === "lost"
-                            ? "Find Matching Found Posts"
-                            : "Find Matching Lost Posts"}
-                        </span>
+                        <span>Find All Matching Posts</span>
                       </Link>
                     ) : (
                       <button

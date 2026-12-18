@@ -143,7 +143,7 @@ export function MatchPage() {
     Record<string, unknown> | undefined
   >(undefined);
   const [searchScope, setSearchScope] = useState<"all" | "found" | "lost">(
-    "found",
+    "all",
   );
   const [searchCenter, setSearchCenter] = useState<{
     lat: number;
@@ -182,6 +182,9 @@ export function MatchPage() {
   const [searchProgress, setSearchProgress] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchCompleted, setSearchCompleted] = useState(false);
+  const [lastSearchedScope, setLastSearchedScope] = useState<
+    "all" | "found" | "lost"
+  >("all");
   const [checkedCount, setCheckedCount] = useState(0);
   const [detectedQueryItem, setDetectedQueryItem] = useState<string | null>(
     null,
@@ -197,6 +200,7 @@ export function MatchPage() {
   >([]);
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
   const hydratedHomePhotoRef = useRef(false);
+  const searchRunIdRef = useRef(0);
 
   // Hydrate photo passed from homepage hero upload (StrictMode-safe via router state + deferred storage cleanup)
   useEffect(() => {
@@ -302,6 +306,9 @@ export function MatchPage() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    searchRunIdRef.current += 1;
+    setSearching(false);
+    setSearchProgress("");
     setSearchError(null);
     setSearchCompleted(false);
     setMatchedReports([]);
@@ -332,6 +339,9 @@ export function MatchPage() {
   }
 
   function handleClearQueryPhoto() {
+    searchRunIdRef.current += 1;
+    setSearching(false);
+    setSearchProgress("");
     setQueryPreview(null);
     setQueryBlob(null);
     setQueryMeta(null);
@@ -344,6 +354,29 @@ export function MatchPage() {
     setExpandedMatchId(null);
     setSearchError(null);
     setMobileStep("setup");
+  }
+
+  function handleSelectScope(
+    nextScope: "all" | "found" | "lost",
+    options?: { forceRun?: boolean },
+  ) {
+    const changed = nextScope !== searchScope;
+    setSearchScope(nextScope);
+
+    if (!changed && !options?.forceRun) return;
+
+    const canRerun = Boolean(queryPreview && queryBlob);
+    if (options?.forceRun || (canRerun && (searchCompleted || searching))) {
+      void handleRunPhotoSearch({
+        overrideRadius: radiusMeters,
+        overrideScope: nextScope,
+      });
+    } else if (changed) {
+      setMatchedReports([]);
+      setExpandedMatchId(null);
+      setSearchCompleted(false);
+      setCheckedCount(0);
+    }
   }
 
   async function handleRunPhotoSearch(options?: {
@@ -373,9 +406,11 @@ export function MatchPage() {
       return;
     }
 
+    const runId = ++searchRunIdRef.current;
     setSearching(true);
     setSearchError(null);
     setSearchCompleted(false);
+    setLastSearchedScope(activeScope);
     setDetectedQueryItem(null);
     setMatchedReports([]);
     setExpandedMatchId(null);
@@ -400,6 +435,7 @@ export function MatchPage() {
           routeStops: includeRoute ? dayStops : [],
           reportType: activeScope,
         });
+        if (runId !== searchRunIdRef.current) return;
         setQueryProfile(res.queryProfile);
         candidates = [
           ...res.nearby.map((c) => ({
@@ -413,7 +449,11 @@ export function MatchPage() {
             distanceMeters: c.distanceMeters,
           })),
         ]
-          .filter((c) => !activeExcludeId || c.report.id !== activeExcludeId)
+          .filter(
+            (c) =>
+              (!activeExcludeId || c.report.id !== activeExcludeId) &&
+              (activeScope === "all" || c.report.type === activeScope),
+          )
           .slice(0, 16);
       } else {
         setSearchProgress("Preparing product photos for AI inspection...");
@@ -498,13 +538,15 @@ export function MatchPage() {
         }),
       );
 
+      if (runId !== searchRunIdRef.current) return;
+
       if (encodedCandidates.length === 0) {
         throw new Error("Could not load candidate report images for AI matching.");
       }
 
       setCheckedCount(encodedCandidates.length);
       setSearchProgress(
-        `AI analyzing foreground product across ${encodedCandidates.length} report${encodedCandidates.length === 1 ? "" : "s"}...`,
+        `AI analyzing foreground product across ${encodedCandidates.length} ${activeScope === "all" ? "open" : activeScope} report${encodedCandidates.length === 1 ? "" : "s"}...`,
       );
 
       const { verdicts } = await matchProductsWithAi({
@@ -517,6 +559,8 @@ export function MatchPage() {
           mimeType: item.mimeType,
         })),
       });
+
+      if (runId !== searchRunIdRef.current) return;
 
       setAiVerdicts((prev) => ({ ...prev, ...verdicts }));
 
@@ -561,13 +605,16 @@ export function MatchPage() {
       setExpandedMatchId(verified[0]?.report.id ?? null);
       setSearchCompleted(true);
     } catch (err) {
+      if (runId !== searchRunIdRef.current) return;
       setSearchError(
         err instanceof Error ? err.message : "AI product search failed.",
       );
       setMobileStep("setup");
     } finally {
-      setSearching(false);
-      setSearchProgress("");
+      if (runId === searchRunIdRef.current) {
+        setSearching(false);
+        setSearchProgress("");
+      }
     }
   }
 
@@ -579,8 +626,7 @@ export function MatchPage() {
     if (!target) return;
 
     autoTriggeredReportIdRef.current = initialReportId;
-    const oppositeScope: "found" | "lost" =
-      target.type === "lost" ? "found" : "lost";
+    const defaultScope: "all" = "all";
     const nextCenter = {
       lat: target.lat,
       lng: target.lng,
@@ -588,7 +634,7 @@ export function MatchPage() {
     };
 
     setSourceCaseReport(target);
-    setSearchScope(oppositeScope);
+    setSearchScope(defaultScope);
     setSearchCenter(nextCenter);
     setSearchError(null);
     setSearchCompleted(false);
@@ -636,7 +682,7 @@ export function MatchPage() {
             overrideBlob: blob,
             overrideCenter: nextCenter,
             overrideRadius: radiusMeters,
-            overrideScope: oppositeScope,
+            overrideScope: defaultScope,
             excludeReportId: target.id,
           });
         }
@@ -678,7 +724,7 @@ export function MatchPage() {
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm dark:text-zinc-400">
               {sourceCaseReport
-                ? `Checking ${sourceCaseReport.type === "lost" ? "Found" : "Lost"} posts matching "${sourceCaseReport.title}".`
+                ? `Checking ${searchScope === "all" ? "all open" : searchScope === "found" ? "Found" : "Lost"} posts matching "${sourceCaseReport.title}".`
                 : "Upload a photo and pick an area to find matching reports."}
             </p>
           </div>
@@ -750,6 +796,35 @@ export function MatchPage() {
               >
                 Edit
               </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                Look in
+              </span>
+              <div className="grid flex-1 max-w-[230px] grid-cols-3 rounded-lg bg-zinc-100 p-0.5 dark:bg-[#151A1A]">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "found", label: "Found" },
+                    { id: "lost", label: "Lost" },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    disabled={uploadingQueryPhoto}
+                    onClick={() => handleSelectScope(s.id)}
+                    className={`min-h-[28px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition disabled:opacity-50 ${
+                      searchScope === s.id
+                        ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
+                        : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -1018,16 +1093,17 @@ export function MatchPage() {
                     <div className="grid flex-1 max-w-[230px] grid-cols-3 rounded-lg bg-zinc-100 p-0.5 dark:bg-[#151A1A]">
                       {(
                         [
+                          { id: "all", label: "All" },
                           { id: "found", label: "Found" },
                           { id: "lost", label: "Lost" },
-                          { id: "all", label: "All" },
                         ] as const
                       ).map((s) => (
                         <button
                           key={s.id}
                           type="button"
-                          onClick={() => setSearchScope(s.id)}
-                          className={`min-h-[28px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition ${
+                          disabled={uploadingQueryPhoto}
+                          onClick={() => handleSelectScope(s.id)}
+                          className={`min-h-[28px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition disabled:opacity-50 ${
                             searchScope === s.id
                               ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
                               : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
@@ -1086,7 +1162,13 @@ export function MatchPage() {
                   ) : (
                     <>
                       <Sparkles className="h-4 w-4 shrink-0" />
-                      <span>Find matches</span>
+                      <span>
+                        {searchScope === "all"
+                          ? "Find matches"
+                          : searchScope === "found"
+                            ? "Find Found matches"
+                            : "Find Lost matches"}
+                      </span>
                     </>
                   )}
                 </button>
@@ -1107,7 +1189,12 @@ export function MatchPage() {
                       : "Matches"}
                   </h2>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Showing AI-verified product matches.
+                    {(searchCompleted ? lastSearchedScope : searchScope) === "all"
+                      ? "Showing AI-verified matches from all open reports."
+                      : (searchCompleted ? lastSearchedScope : searchScope) ===
+                          "found"
+                        ? "Showing AI-verified matches from open Found reports."
+                        : "Showing AI-verified matches from open Lost reports."}
                   </p>
                 </div>
                 {searchCompleted && (
@@ -1133,8 +1220,12 @@ export function MatchPage() {
                     </p>
                     <p className="mt-1 max-w-xs text-xs text-zinc-500 dark:text-zinc-400">
                       {queryPreview
-                        ? "Click Find matches to compare against open reports."
-                        : "Select an item photo and area to start scanning."}
+                        ? searchScope === "all"
+                          ? "Click Find matches to compare against all open Lost and Found reports."
+                          : searchScope === "found"
+                            ? "Click Find Found matches to compare against open Found reports."
+                            : "Click Find Lost matches to compare against open Lost reports."
+                        : "Select an item photo, area, and Look in option to start scanning."}
                     </p>
                   </div>
                 )}
@@ -1328,20 +1419,16 @@ export function MatchPage() {
                     </p>
                     <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
                       {detectedQueryItem
-                        ? `AI detected "${detectedQueryItem}" and inspected ${checkedCount} ${searchScope === "all" ? "open" : searchScope} report${checkedCount === 1 ? "" : "s"}, but none matched this exact product.`
-                        : `AI inspected ${checkedCount} ${searchScope === "all" ? "open" : searchScope} report${checkedCount === 1 ? "" : "s"} by product appearance and found no match.`}
+                        ? `AI detected "${detectedQueryItem}" and inspected ${checkedCount} ${lastSearchedScope === "all" ? "open" : lastSearchedScope} report${checkedCount === 1 ? "" : "s"}, but none matched this exact product.`
+                        : `AI inspected ${checkedCount} ${lastSearchedScope === "all" ? "open" : lastSearchedScope} report${checkedCount === 1 ? "" : "s"} by product appearance and found no match.`}
                     </p>
                     <div className="mt-4 flex flex-wrap justify-center gap-2">
-                      {searchScope !== "all" && (
+                      {lastSearchedScope !== "all" && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSearchScope("all");
-                            void handleRunPhotoSearch({
-                              overrideRadius: radiusMeters,
-                              overrideScope: "all",
-                            });
-                          }}
+                          onClick={() =>
+                            handleSelectScope("all", { forceRun: true })
+                          }
                           className="min-h-[38px] rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D5E57]"
                         >
                           Check all open reports
