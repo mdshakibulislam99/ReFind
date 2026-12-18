@@ -108,9 +108,16 @@ export function Navbar() {
     };
   }, [notifOpen]);
 
+  const isMobileChatRoom =
+    pathname.startsWith("/messages/") && pathname.length > "/messages/".length;
+
   return (
     <>
-      <header className="fixed top-0 left-0 right-0 z-40 border-b border-[#E4E1D8] bg-white/95 backdrop-blur-md dark:border-[#272F2F] dark:bg-[#151A1A]/95">
+      <header
+        className={`fixed top-0 left-0 right-0 z-40 border-b border-[#E4E1D8] bg-white/95 backdrop-blur-md dark:border-[#272F2F] dark:bg-[#151A1A]/95 ${
+          isMobileChatRoom ? "hidden md:block" : ""
+        }`}
+      >
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 md:h-16">
           <div className="flex h-full items-center gap-7 lg:gap-9">
             <Link
@@ -321,10 +328,11 @@ export function Navbar() {
         </div>
       </header>
 
-      <nav
-        aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#E4E1D8] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden dark:border-[#272F2F] dark:bg-[#151A1A]/95"
-      >
+      {!isMobileChatRoom && (
+        <nav
+          aria-label="Mobile navigation"
+          className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#E4E1D8] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden dark:border-[#272F2F] dark:bg-[#151A1A]/95"
+        >
         <div className="grid h-14 grid-cols-5 items-center px-1">
           {MOBILE_NAV_ITEMS.slice(0, 2).map((item) => {
             const active =
@@ -388,6 +396,7 @@ export function Navbar() {
           })}
         </div>
       </nav>
+      )}
     </>
   );
 }

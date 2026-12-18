@@ -28,6 +28,7 @@ interface CaseChatPanelProps {
   embedded?: boolean;
   /** Optional slim banner rendered right above the message stream */
   topBanner?: React.ReactNode;
+  variant?: "default" | "mobile-clean";
   className?: string;
   listHeightClass?: string;
 }
@@ -39,6 +40,40 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+function formatClockTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d
+    .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
+function formatGroupSeparator(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const isToday = d.toDateString() === now.toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday = d.toDateString() === yesterday.toDateString();
+  const time = formatClockTime(iso);
+  if (isToday) return time;
+  if (isYesterday) return `Yesterday · ${time}`;
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} · ${time}`;
+}
+
+function shouldShowGroupSeparator(prevIso: string | null, currIso: string): boolean {
+  if (!prevIso) return true;
+  const prevDate = new Date(prevIso);
+  const currDate = new Date(currIso);
+  if (Number.isNaN(prevDate.getTime()) || Number.isNaN(currDate.getTime())) {
+    return false;
+  }
+  if (prevDate.toDateString() !== currDate.toDateString()) return true;
+  return currDate.getTime() - prevDate.getTime() >= 30 * 60 * 1000;
+}
+
 export function CaseChatPanel({
   report,
   claim = null,
@@ -46,6 +81,7 @@ export function CaseChatPanel({
   showOpenInInboxLink = false,
   embedded = false,
   topBanner,
+  variant = "default",
   className = "",
   listHeightClass = "min-h-[260px] max-h-[380px]",
 }: CaseChatPanelProps) {
@@ -269,7 +305,11 @@ export function CaseChatPanel({
 
       {/* Message Stream */}
       <div
-        className={`flex-1 space-y-3 overflow-y-auto bg-[#FAF9F6] px-4 py-4 dark:bg-[#0F1414] sm:px-5 ${listHeightClass}`}
+        className={`flex-1 overflow-y-auto ${
+          variant === "mobile-clean"
+            ? "space-y-2.5 bg-white px-4 py-4 dark:bg-[#0E1111]"
+            : "space-y-3 bg-[#FAF9F6] px-4 py-4 dark:bg-[#0F1414] sm:px-5"
+        } ${listHeightClass}`}
       >
         {messages.length === 0 ? (
           <div className="flex h-full min-h-[210px] flex-col items-center justify-center py-4 text-center">
@@ -300,6 +340,126 @@ export function CaseChatPanel({
               </div>
             )}
           </div>
+        ) : variant === "mobile-clean" ? (
+          messages.map((m, idx) => {
+            const isMine = m.senderId === user.id;
+            const prev = idx > 0 ? messages[idx - 1] : null;
+            const showSeparator = shouldShowGroupSeparator(
+              prev?.timestamp ?? null,
+              m.timestamp,
+            );
+            const isSameSenderAsPrev =
+              !showSeparator && prev?.senderId === m.senderId;
+
+            return (
+              <React.Fragment key={m.id}>
+                {showSeparator && (
+                  <div className="py-2 text-center">
+                    <span className="tabular-nums text-[11px] font-medium text-[#71717A] dark:text-zinc-400">
+                      {formatGroupSeparator(m.timestamp)}
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  className={`flex ${isMine ? "justify-end" : "justify-start"} ${
+                    isSameSenderAsPrev ? "-mt-1" : ""
+                  }`}
+                >
+                  <div
+                    className={`flex max-w-[82%] flex-col ${
+                      isMine ? "items-end" : "items-start"
+                    }`}
+                  >
+                    {!isMine && !claim && report.isMine && !isSameSenderAsPrev && (
+                      <span className="mb-1 px-1.5 text-[11px] font-semibold text-[#71717A] dark:text-zinc-400">
+                        {m.senderName}
+                      </span>
+                    )}
+
+                    <div
+                      className={`px-4 py-2.5 text-[14.5px] leading-relaxed ${
+                        isMine
+                          ? "rounded-[20px] rounded-br-[4px] bg-[#0F766E] text-white"
+                          : "rounded-[20px] rounded-bl-[4px] bg-[#F2F2F4] text-[#18181B] dark:bg-[#192020] dark:text-zinc-100"
+                      }`}
+                    >
+                      {m.isVerificationAnswer && (
+                        <div
+                          className={`mb-1.5 flex items-center gap-1 text-[11px] font-semibold ${
+                            isMine
+                              ? "text-teal-100"
+                              : "text-[#0F766E] dark:text-teal-400"
+                          }`}
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          <span>Ownership verification answer</span>
+                        </div>
+                      )}
+
+                      {m.text && (
+                        <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                      )}
+
+                      {m.proofPhotoUrl && (
+                        <div className={m.text ? "mt-2" : ""}>
+                          <button
+                            type="button"
+                            onClick={() => setZoomPhotoUrl(m.proofPhotoUrl!)}
+                            className="group relative block overflow-hidden rounded-xl border border-black/10 bg-black/5 text-left dark:border-white/10"
+                          >
+                            <img
+                              src={m.proofPhotoUrl}
+                              alt={
+                                claim?.handoverPhotoUrl &&
+                                m.proofPhotoUrl === claim.handoverPhotoUrl
+                                  ? "Handover security photo"
+                                  : "Private ownership proof"
+                              }
+                              className="max-h-48 w-full max-w-[220px] object-cover transition group-hover:opacity-95"
+                            />
+                            <div className="flex items-center justify-between gap-2 bg-black/65 px-2.5 py-1 text-[10px] font-medium text-white">
+                              <span className="inline-flex items-center gap-1">
+                                <Lock className="h-3 w-3" />
+                                {claim?.handoverPhotoUrl &&
+                                m.proofPhotoUrl === claim.handoverPhotoUrl
+                                  ? "Handover photo"
+                                  : "Private proof"}
+                              </span>
+                              <ZoomIn className="h-3 w-3 shrink-0" />
+                            </div>
+                          </button>
+                        </div>
+                      )}
+
+                      {m.suggestedMeetup && (
+                        <div
+                          className={`mt-2 flex items-center gap-1.5 border-t pt-1.5 text-xs ${
+                            isMine
+                              ? "border-white/20 text-teal-50"
+                              : "border-[#E4E1D8] text-[#52525B] dark:border-[#272F2F] dark:text-zinc-300"
+                          }`}
+                        >
+                          <MapPin className="h-3.5 w-3.5 shrink-0" />
+                          <span>Meetup: {m.suggestedMeetup}</span>
+                        </div>
+                      )}
+
+                      <div
+                        className={`mt-1 text-right tabular-nums text-[10px] leading-none ${
+                          isMine
+                            ? "text-white/75"
+                            : "text-[#71717A] dark:text-zinc-400"
+                        }`}
+                      >
+                        {formatClockTime(m.timestamp)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </React.Fragment>
+            );
+          })
         ) : (
           messages.map((m, idx) => {
             const isMine = m.senderId === user.id;
@@ -430,12 +590,24 @@ export function CaseChatPanel({
 
       {/* Unified Composer / Auth Gate */}
       {report.status === "reunited" ? (
-        <div className="flex items-center gap-2 border-t border-[#E4E1D8] bg-emerald-50/70 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-[#272F2F] dark:bg-emerald-950/30 dark:text-emerald-300 sm:px-5">
+        <div
+          className={`flex items-center gap-2 border-t border-[#E4E1D8] bg-emerald-50/70 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-[#272F2F] dark:bg-emerald-950/30 dark:text-emerald-300 sm:px-5 ${
+            variant === "mobile-clean"
+              ? "pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+              : ""
+          }`}
+        >
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>This case is reunited. Messaging is closed.</span>
         </div>
       ) : user.isGuest ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4E1D8] bg-white px-4 py-3.5 dark:border-[#272F2F] dark:bg-[#141A1A] sm:px-5">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 border-t border-[#E4E1D8] bg-white px-4 py-3.5 dark:border-[#272F2F] dark:bg-[#141A1A] sm:px-5 ${
+            variant === "mobile-clean"
+              ? "pb-[calc(0.85rem+env(safe-area-inset-bottom))]"
+              : ""
+          }`}
+        >
           <div className="flex items-center gap-2 text-xs text-[#52525B] dark:text-zinc-300">
             <Lock className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-400" />
             <span>Sign in to send messages in this conversation.</span>
@@ -451,7 +623,11 @@ export function CaseChatPanel({
       ) : (
         <form
           onSubmit={handleSend}
-          className="border-t border-[#E4E1D8] bg-white p-3 dark:border-[#272F2F] dark:bg-[#141A1A] sm:px-4"
+          className={
+            variant === "mobile-clean"
+              ? "shrink-0 bg-white px-3 pt-2 pb-[calc(0.65rem+env(safe-area-inset-bottom))] dark:bg-[#141A1A]"
+              : "border-t border-[#E4E1D8] bg-white p-3 dark:border-[#272F2F] dark:bg-[#141A1A] sm:px-4"
+          }
         >
           {stagedProof && (
             <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1]/60 p-2 dark:border-teal-900/50 dark:bg-[#0B2E2B]/50">
@@ -514,37 +690,28 @@ export function CaseChatPanel({
             className="hidden"
           />
 
-          <div className="flex items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] px-1.5 py-1.5 transition focus-within:border-[#0F766E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0F1414] dark:focus-within:border-teal-500 dark:focus-within:bg-[#151B1B]">
+          <div
+            className={
+              variant === "mobile-clean"
+                ? "flex items-center gap-1 rounded-full bg-[#F2F2F4] px-2 py-1.5 transition focus-within:ring-2 focus-within:ring-[#0F766E]/20 dark:bg-[#192020] dark:focus-within:ring-teal-500/25"
+                : "flex items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] px-1.5 py-1.5 transition focus-within:border-[#0F766E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0F1414] dark:focus-within:border-teal-500 dark:focus-within:bg-[#151B1B]"
+            }
+          >
             <button
               type="button"
               onClick={() => setShowMeetupInput((v) => !v)}
               title="Add meetup spot"
               aria-label="Add meetup spot"
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+              className={`flex shrink-0 items-center justify-center transition ${
+                variant === "mobile-clean" ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
+              } ${
                 showMeetupInput
                   ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
                   : "text-[#71717A] hover:bg-zinc-200/60 hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               }`}
             >
-              <MapPin className="h-4 w-4" />
+              <MapPin className={variant === "mobile-clean" ? "h-[18px] w-[18px]" : "h-4 w-4"} />
             </button>
-
-            {canAttachPrivatePhoto && (
-              <button
-                type="button"
-                disabled={compressingPhoto}
-                onClick={() => fileInputRef.current?.click()}
-                title="Attach private ownership proof photo"
-                aria-label="Attach private ownership proof photo"
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
-                  stagedProof
-                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                    : "text-[#71717A] hover:bg-zinc-200/60 hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                }`}
-              >
-                <Camera className="h-4 w-4" />
-              </button>
-            )}
 
             <input
               ref={resolvedInputRef}
@@ -553,17 +720,42 @@ export function CaseChatPanel({
               onChange={(e) => setText(e.target.value)}
               placeholder={
                 stagedProof
-                  ? "Add a note with your proof photo (optional)..."
-                  : "Write a message..."
+                  ? "Add a note with your proof..."
+                  : variant === "mobile-clean"
+                    ? "Message"
+                    : "Write a message..."
               }
-              className="h-8 min-w-0 flex-1 bg-transparent px-1 text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              className={`min-w-0 flex-1 bg-transparent px-1 text-[#18181B] placeholder:text-[#71717A] focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500 ${
+                variant === "mobile-clean" ? "h-9 text-[15px]" : "h-8 text-sm"
+              }`}
             />
+
+            {canAttachPrivatePhoto && (
+              <button
+                type="button"
+                disabled={compressingPhoto}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach private ownership proof photo"
+                aria-label="Attach private ownership proof photo"
+                className={`flex shrink-0 items-center justify-center transition ${
+                  variant === "mobile-clean" ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
+                } ${
+                  stagedProof
+                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : "text-[#71717A] hover:bg-zinc-200/60 hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Camera className={variant === "mobile-clean" ? "h-[18px] w-[18px]" : "h-4 w-4"} />
+              </button>
+            )}
 
             <button
               type="submit"
               disabled={sending || compressingPhoto || (!text.trim() && !stagedProof)}
               aria-label="Send message"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0F766E] text-white transition hover:bg-[#0D5E57] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"
+              className={`flex shrink-0 items-center justify-center bg-[#0F766E] text-white transition hover:bg-[#0D5E57] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600 ${
+                variant === "mobile-clean" ? "h-9 w-9 rounded-full" : "h-8 w-8 rounded-lg"
+              }`}
             >
               <ArrowUp className="h-4 w-4 stroke-[2.25]" />
             </button>
