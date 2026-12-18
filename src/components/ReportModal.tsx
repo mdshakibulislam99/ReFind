@@ -157,6 +157,7 @@ function ReportModalInner({
   const [verificationQuestion, setVerificationQuestion] = useState(
     editingReport?.verificationQuestion ?? "",
   );
+  const [uploadingCount, setUploadingCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -164,6 +165,7 @@ function ReportModalInner({
   const shouldAutoPrivacyBlur =
     !isLost && PRIVACY_BLUR_CATEGORIES.has(category);
   const isPrivacyScanning = scanningIndices.size > 0;
+  const isUploadingPhotos = uploadingCount > 0;
   const accentBtnClass = isLost
     ? "bg-[#C2410C] hover:bg-[#9A3412] dark:bg-orange-600 dark:hover:bg-orange-500"
     : "bg-[#0F766E] hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500";
@@ -251,36 +253,46 @@ function ReportModalInner({
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
     if (files.length === 0) return;
     setError(null);
 
     const remaining = 4 - photos.length;
     const selected = files.slice(0, remaining);
+    if (selected.length === 0) return;
 
+    setUploadingCount(selected.length);
     try {
-      const nextPhotos = [...photos];
-      const nextBlobs = new Map(photoBlobs);
-      const nextRawUrls = new Map(rawPhotoUrls);
-      const newlyAdded: Array<{ idx: number; dataUrl: string }> = [];
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
 
+      let currentIndex = photos.length;
       for (const file of selected) {
-        const idx = nextPhotos.length;
+        const idx = currentIndex;
+        currentIndex += 1;
         const { blob, dataUrl } = await compressImageFile(file);
-        nextPhotos.push({
-          label: `${type === "lost" ? "Lost" : "Found"} item photo`,
-          previewDataUrl: dataUrl,
+        setPhotos((prev) => [
+          ...prev,
+          {
+            label: `${type === "lost" ? "Lost" : "Found"} item photo`,
+            previewDataUrl: dataUrl,
+          },
+        ]);
+        setPhotoBlobs((prev) => {
+          const next = new Map(prev);
+          next.set(idx, blob);
+          return next;
         });
-        nextBlobs.set(idx, blob);
-        nextRawUrls.set(idx, dataUrl);
-        newlyAdded.push({ idx, dataUrl });
-      }
-      setPhotos(nextPhotos);
-      setPhotoBlobs(nextBlobs);
-      setRawPhotoUrls(nextRawUrls);
+        setRawPhotoUrls((prev) => {
+          const next = new Map(prev);
+          next.set(idx, dataUrl);
+          return next;
+        });
+        setUploadingCount((prev) => Math.max(0, prev - 1));
 
-      if (shouldAutoPrivacyBlur && newlyAdded.length > 0) {
-        for (const item of newlyAdded) {
-          void runSmartPrivacyScan(item.idx, item.dataUrl);
+        if (shouldAutoPrivacyBlur) {
+          void runSmartPrivacyScan(idx, dataUrl);
         }
       }
     } catch (err) {
@@ -290,7 +302,7 @@ function ReportModalInner({
           : "Could not process selected photo.",
       );
     } finally {
-      e.target.value = "";
+      setUploadingCount(0);
     }
   }
 
@@ -325,6 +337,10 @@ function ReportModalInner({
   function validateStep(current: number): boolean {
     setError(null);
     if (current === 0) {
+      if (isUploadingPhotos) {
+        setError("Please wait a moment while your photos finish uploading.");
+        return false;
+      }
       if (isPrivacyScanning) {
         setError(
           "Please wait a moment while AI finishes blurring sensitive document details.",
@@ -374,6 +390,10 @@ function ReportModalInner({
 
   async function handleSubmit() {
     if (!validateStep(2)) return;
+    if (isUploadingPhotos) {
+      setError("Please wait while your photos finish uploading.");
+      return;
+    }
     if (isPrivacyScanning) {
       setError(
         "Please wait while AI finishes protecting sensitive document fields.",
@@ -640,7 +660,26 @@ function ReportModalInner({
                   </span>
                 </div>
 
-                {photos.length === 0 ? (
+                {photos.length === 0 && isUploadingPhotos ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-center gap-4 rounded-xl border border-[#0F766E]/35 bg-[#E6F4F1]/65 px-4 py-4 dark:border-teal-800/60 dark:bg-[#0B2E2B]/60"
+                  >
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    </span>
+                    <div className="min-w-0 flex-1 text-left">
+                      <p className="text-sm font-semibold text-[#0F766E] dark:text-teal-200">
+                        Uploading &amp; optimizing {uploadingCount}{" "}
+                        {uploadingCount === 1 ? "photo" : "photos"}...
+                      </p>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#0F766E]/15 dark:bg-teal-950">
+                        <div className="h-full w-2/3 animate-pulse rounded-full bg-[#0F766E] dark:bg-teal-400" />
+                      </div>
+                    </div>
+                  </div>
+                ) : photos.length === 0 ? (
                   <label className="flex cursor-pointer items-center gap-4 rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50/70 px-4 py-4 transition hover:border-[#0F766E] hover:bg-zinc-50 dark:border-[#323D3D] dark:bg-[#101414] dark:hover:border-teal-500">
                     <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#0F766E] shadow-2xs ring-1 ring-zinc-200/80 dark:bg-[#1D2424] dark:text-teal-400 dark:ring-[#272F2F]">
                       <Camera className="h-5 w-5" />
@@ -655,7 +694,7 @@ function ReportModalInner({
                     </div>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept="image/*"
                       multiple
                       onChange={handleFileSelect}
                       className="hidden"
@@ -730,7 +769,20 @@ function ReportModalInner({
                         </div>
                       );
                     })}
-                    {photos.length < 4 && (
+                    {Array.from({
+                      length: Math.min(uploadingCount, Math.max(0, 4 - photos.length)),
+                    }).map((_, uIdx) => (
+                      <div
+                        key={`uploading-${uIdx}`}
+                        className="flex aspect-[4/3] flex-col items-center justify-center gap-1.5 rounded-xl border border-[#0F766E]/35 bg-[#E6F4F1]/60 px-2 text-center text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2E2B]/55 dark:text-teal-300"
+                      >
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                        <span className="text-[11px] font-semibold">
+                          Uploading...
+                        </span>
+                      </div>
+                    ))}
+                    {photos.length + uploadingCount < 4 && (
                       <label className="flex aspect-[4/3] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50/70 text-zinc-500 transition hover:border-[#0F766E] hover:text-[#0F766E] dark:border-[#323D3D] dark:bg-[#101414] dark:text-zinc-400 dark:hover:border-teal-500 dark:hover:text-teal-400">
                         <Plus className="h-4 w-4" />
                         <span className="text-[11px] font-semibold">
@@ -738,8 +790,9 @@ function ReportModalInner({
                         </span>
                         <input
                           type="file"
-                          accept="image/jpeg,image/png,image/webp"
+                          accept="image/*"
                           multiple
+                          disabled={isUploadingPhotos}
                           onChange={handleFileSelect}
                           className="hidden"
                         />
@@ -1178,34 +1231,47 @@ function ReportModalInner({
           {step < 2 ? (
             <button
               type="button"
-              disabled={isPrivacyScanning}
+              disabled={isPrivacyScanning || isUploadingPhotos}
               onClick={() => {
                 if (validateStep(step)) setStep((s) => s + 1);
               }}
               className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition disabled:opacity-60 ${accentBtnClass}`}
             >
+              {(isUploadingPhotos || isPrivacyScanning) && (
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              )}
               <span>
-                {isPrivacyScanning
-                  ? "Protecting Document..."
-                  : step === 0
-                    ? "Continue to Location"
-                    : "Continue to Verification"}
+                {isUploadingPhotos
+                  ? "Uploading Photos..."
+                  : isPrivacyScanning
+                    ? "Protecting Document..."
+                    : step === 0
+                      ? "Continue to Location"
+                      : "Continue to Verification"}
               </span>
-              <ArrowRight className="h-4 w-4 shrink-0" />
+              {!isUploadingPhotos && !isPrivacyScanning && (
+                <ArrowRight className="h-4 w-4 shrink-0" />
+              )}
             </button>
           ) : (
             <button
               type="button"
-              disabled={submitting || isPrivacyScanning}
+              disabled={submitting || isPrivacyScanning || isUploadingPhotos}
               onClick={handleSubmit}
               className={`inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition disabled:opacity-60 ${accentBtnClass}`}
             >
-              {submitting ? (
+              {submitting || isUploadingPhotos || isPrivacyScanning ? (
                 <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               ) : (
                 <Check className="h-4 w-4 shrink-0" />
               )}
-              <span>{editingReport ? "Save Changes" : "Publish Report"}</span>
+              <span>
+                {isUploadingPhotos
+                  ? "Uploading Photos..."
+                  : editingReport
+                    ? "Save Changes"
+                    : "Publish Report"}
+              </span>
             </button>
           )}
         </div>

@@ -44,7 +44,7 @@ export function MePage() {
     toggleDarkMode,
     toggleMatchAlerts,
     clearVisitedStops,
-    setAuthModalOpen,
+    openAuthModal,
     openReportModal,
     updateProfileName,
     updatePassword,
@@ -296,13 +296,22 @@ export function MePage() {
 
             <div className="flex items-center gap-2 sm:shrink-0">
               {user.isGuest ? (
-                <button
-                  type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="inline-flex h-10 w-full items-center justify-center whitespace-nowrap rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] sm:w-auto sm:text-sm dark:bg-teal-600 dark:hover:bg-teal-500"
-                >
-                  Sign In / Sign Up
-                </button>
+                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal("signin")}
+                    className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-xl border border-[#E4E1D8] bg-white px-4 text-xs font-semibold text-[#18181B] transition hover:bg-[#F8F7F4] sm:text-sm dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal("signup")}
+                    className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] sm:text-sm dark:bg-teal-600 dark:hover:bg-teal-500"
+                  >
+                    Create Account
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -530,7 +539,7 @@ export function MePage() {
                   type="button"
                   onClick={() => {
                     setSettingsOpen(false);
-                    setAuthModalOpen(true);
+                    openAuthModal("signin");
                   }}
                   className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-[#0F766E] px-3.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
                 >
@@ -721,6 +730,7 @@ export function MePage() {
                 >
                   <input
                     type="password"
+                    autoComplete="new-password"
                     required
                     minLength={6}
                     value={newPassword}
@@ -731,6 +741,7 @@ export function MePage() {
                   />
                   <input
                     type="password"
+                    autoComplete="new-password"
                     required
                     minLength={6}
                     value={confirmPassword}

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -21,6 +21,7 @@ import {
   InteractiveMap,
   type MapPin as CanvasMapPin,
 } from "@/components/InteractiveMap";
+import { useToast } from "@/components/ToastProvider";
 import { formatDayKey, useRefind } from "@/context/RefindContext";
 import {
   DEFAULT_CENTER,
@@ -32,6 +33,8 @@ import {
   getFullPhotoSrc,
   getPhotoSrc,
   imageSrcToBase64,
+  parsePendingMatchPhoto,
+  type PendingMatchPhotoPayload,
 } from "@/lib/matching";
 import {
   isSupabaseConfigured,
@@ -82,23 +85,31 @@ function formatShortDate(isoDate: string): string {
 
 function getVerifiedMatchTier(verdict: AiMatchVerdict): {
   label: string;
-  tone: "strong" | "high";
+  tone: "exact" | "strong" | "possible";
 } {
-  if (verdict.verdict === "Exact Match" || verdict.confidence >= 85) {
+  if (verdict.confidence >= 95) {
     return {
       label: `Exact product match · ${verdict.confidence}%`,
+      tone: "exact",
+    };
+  }
+  if (verdict.confidence >= 85) {
+    return {
+      label: `Strong visual match · ${verdict.confidence}%`,
       tone: "strong",
     };
   }
   return {
-    label: `Verified product match · ${verdict.confidence}%`,
-    tone: "high",
+    label: `Possible match · ${verdict.confidence}%`,
+    tone: "possible",
   };
 }
 
 export function MatchPage() {
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const initialReportId = searchParams.get("reportId");
+  const { showToast } = useToast();
 
   const { user, reports, loading, stopsForDay, setAuthModalOpen, openReportModal } =
     useRefind();
@@ -136,6 +147,7 @@ export function MatchPage() {
   const [includeRoute, setIncludeRoute] = useState(true);
   const routeDayKey = formatDayKey(new Date());
 
+  const [uploadingQueryPhoto, setUploadingQueryPhoto] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -154,27 +166,51 @@ export function MatchPage() {
     }>
   >([]);
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
+  const hydratedHomePhotoRef = useRef(false);
 
-  // Hydrate photo passed from homepage hero upload (only when not opening a specific case)
+  // Hydrate photo passed from homepage hero upload (StrictMode-safe via router state + deferred storage cleanup)
   useEffect(() => {
     if (initialReportId || typeof window === "undefined") return;
-    const saved = window.sessionStorage.getItem(PENDING_MATCH_PHOTO_STORAGE_KEY);
-    if (!saved) return;
-    window.sessionStorage.removeItem(PENDING_MATCH_PHOTO_STORAGE_KEY);
-    const blob = dataUrlToBlob(saved);
+    const statePayload = (
+      location.state as { pendingPhoto?: PendingMatchPhotoPayload } | null
+    )?.pendingPhoto;
+    const storagePayload = parsePendingMatchPhoto(
+      window.sessionStorage.getItem(PENDING_MATCH_PHOTO_STORAGE_KEY),
+    );
+    const payload = statePayload ?? storagePayload;
+    if (!payload) return;
+
+    const blob = dataUrlToBlob(payload.dataUrl);
     if (!blob) return;
-    const timer = setTimeout(() => {
-      setQueryPreview(saved);
-      setQueryBlob(blob);
-      setQueryMeta({
-        name: "uploaded-item.jpg",
-        format: "JPG",
-        sizeBytes: blob.size,
-      });
-      setSourceCaseReport(null);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [initialReportId]);
+
+    setQueryPreview(payload.dataUrl);
+    setQueryBlob(blob);
+    setQueryMeta({
+      name: payload.name || "uploaded-item.jpg",
+      format: payload.format || "JPG",
+      sizeBytes: payload.sizeBytes ?? blob.size,
+    });
+    setQueryProfile(undefined);
+    setSourceCaseReport(null);
+    setSearchError(null);
+
+    if (!hydratedHomePhotoRef.current) {
+      hydratedHomePhotoRef.current = true;
+      showToast("Photo loaded — pick an area or tap Find matches", "info");
+    }
+
+    const cleanupTimer = window.setTimeout(() => {
+      try {
+        window.sessionStorage.removeItem(PENDING_MATCH_PHOTO_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    }, 80);
+
+    return () => {
+      window.clearTimeout(cleanupTimer);
+    };
+  }, [initialReportId, location.state, showToast]);
 
   const openReports = useMemo(
     () => reports.filter((r) => r.status === "open" && !r.flagged),
@@ -209,7 +245,7 @@ export function MatchPage() {
         lat: m.report.lat,
         lng: m.report.lng,
         label: `MATCH (${m.verdict.confidence}%): ${m.report.title}`,
-        variant: "selected",
+        variant: m.report.id === expandedMatchId ? "selected" : m.report.type,
       }));
     }
     return openReports
@@ -234,13 +270,18 @@ export function MatchPage() {
     e: React.ChangeEvent<HTMLInputElement>,
   ) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setSearchError(null);
     setSearchCompleted(false);
     setMatchedReports([]);
     setDetectedQueryItem(null);
     setExpandedMatchId(null);
+    setUploadingQueryPhoto(true);
     try {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
       const { blob, dataUrl } = await compressImageFile(file);
       const ext = file.name.split(".").pop()?.toUpperCase() || "JPG";
       setQueryBlob(blob);
@@ -256,7 +297,7 @@ export function MatchPage() {
         err instanceof Error ? err.message : "Could not load image.",
       );
     } finally {
-      e.target.value = "";
+      setUploadingQueryPhoto(false);
     }
   }
 
@@ -534,6 +575,7 @@ export function MatchPage() {
     }
 
     let cancelled = false;
+    setUploadingQueryPhoto(true);
     (async () => {
       try {
         const resp = await fetch(photoSrc);
@@ -573,6 +615,10 @@ export function MatchPage() {
           setSearchError(
             "Could not load the photo from this post automatically. Upload a photo manually to search.",
           );
+        }
+      } finally {
+        if (!cancelled) {
+          setUploadingQueryPhoto(false);
         }
       }
     })();
@@ -679,13 +725,13 @@ export function MatchPage() {
         )}
 
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
-          {/* Left Column: Direct on White Canvas, No Outer Box */}
+          {/* Left Column: Direct on White Canvas, Scrollable Controls + Pinned CTA */}
           <section
-            className={`flex-col justify-between lg:col-span-5 lg:h-full lg:overflow-y-auto lg:border-r lg:border-zinc-200 lg:pr-8 dark:lg:border-[#272F2F] ${
+            className={`min-h-0 flex-col lg:col-span-5 lg:h-full lg:border-r lg:border-zinc-200 lg:pr-8 dark:lg:border-[#272F2F] ${
               mobileStep === "results" ? "hidden lg:flex" : "flex"
             }`}
           >
-              <div className="space-y-4">
+              <div className="min-h-0 flex-1 space-y-4 lg:overflow-y-auto lg:pr-1">
                 {/* 1. Item Photo */}
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -695,55 +741,98 @@ export function MatchPage() {
                   </div>
 
                   {queryPreview ? (
-                    <div className="mt-2.5 flex items-center gap-3.5 rounded-xl border-2 border-dashed border-[#0F766E]/40 bg-zinc-50/60 p-2.5 dark:border-teal-500/40 dark:bg-[#151A1A]">
-                      <div className="h-18 w-22 shrink-0 overflow-hidden rounded-lg bg-zinc-100 dark:bg-[#1D2424]">
+                    <div className="mt-2.5 flex items-center gap-3.5 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-2.5 dark:border-[#272F2F] dark:bg-[#151A1A]">
+                      <div className="relative h-18 w-22 shrink-0 overflow-hidden rounded-lg bg-zinc-100 dark:bg-[#1D2424]">
                         <img
                           src={queryPreview}
                           alt="Uploaded query item"
                           referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover"
+                          className={`h-full w-full object-cover transition ${
+                            uploadingQueryPhoto ? "opacity-50 blur-[1px]" : ""
+                          }`}
                         />
+                        {uploadingQueryPhoto && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-zinc-950/35">
+                            <Loader2 className="h-5 w-5 animate-spin text-white" />
+                          </div>
+                        )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
-                              {queryMeta?.name ?? "item-photo.jpg"}
+                              {uploadingQueryPhoto
+                                ? "Uploading photo..."
+                                : queryMeta?.name ?? "item-photo.jpg"}
                             </p>
                             <p className="tabular-nums text-xs text-zinc-500 dark:text-zinc-400">
-                              {queryMeta?.format ?? "JPG"} ·{" "}
-                              {formatFileSize(queryMeta?.sizeBytes ?? 0)}
+                              {uploadingQueryPhoto
+                                ? "Optimizing image for AI match"
+                                : `${queryMeta?.format ?? "JPG"} · ${formatFileSize(queryMeta?.sizeBytes ?? 0)}`}
                             </p>
                           </div>
                           <button
                             type="button"
+                            disabled={uploadingQueryPhoto}
                             onClick={handleClearQueryPhoto}
                             aria-label="Clear selected image"
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-[#1D2424] dark:hover:text-white"
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-[#1D2424] dark:hover:text-white"
                           >
                             <X className="h-4 w-4" />
                           </button>
                         </div>
 
                         <div className="mt-2 flex items-center gap-2">
-                          <label className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-200/80 dark:bg-[#1D2424] dark:text-zinc-200 dark:hover:bg-[#272F2F]">
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            <span>Replace</span>
+                          <label
+                            className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1 text-xs font-semibold text-zinc-800 transition dark:bg-[#1D2424] dark:text-zinc-200 ${
+                              uploadingQueryPhoto
+                                ? "cursor-wait opacity-60"
+                                : "cursor-pointer hover:bg-zinc-200/80 dark:hover:bg-[#272F2F]"
+                            }`}
+                          >
+                            {uploadingQueryPhoto ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0F766E] dark:text-teal-400" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {uploadingQueryPhoto ? "Uploading..." : "Replace"}
+                            </span>
                             <input
                               type="file"
-                              accept="image/jpeg,image/png,image/webp"
+                              accept="image/*"
+                              disabled={uploadingQueryPhoto}
                               onChange={handleQueryPhotoUpload}
                               className="hidden"
                             />
                           </label>
                           <button
                             type="button"
+                            disabled={uploadingQueryPhoto}
                             onClick={handleClearQueryPhoto}
-                            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-zinc-500 transition hover:bg-[#FFF1EB] hover:text-[#C2410C] dark:text-zinc-400 dark:hover:bg-[#2E160B] dark:hover:text-orange-300"
+                            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-zinc-500 transition hover:bg-[#FFF1EB] hover:text-[#C2410C] disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-[#2E160B] dark:hover:text-orange-300"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             <span>Remove</span>
                           </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : uploadingQueryPhoto ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="mt-2.5 flex h-20 items-center gap-3.5 rounded-xl border border-[#0F766E]/35 bg-[#E6F4F1]/65 px-4 dark:border-teal-800/60 dark:bg-[#0B2E2B]/65"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-[#0F766E] shadow-2xs dark:bg-[#151A1A] dark:text-teal-400">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      </span>
+                      <div className="min-w-0 flex-1 text-left">
+                        <p className="text-sm font-semibold text-[#0F766E] dark:text-teal-200">
+                          Uploading &amp; optimizing photo...
+                        </p>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#0F766E]/15 dark:bg-teal-950">
+                          <div className="h-full w-2/3 animate-pulse rounded-full bg-[#0F766E] dark:bg-teal-400" />
                         </div>
                       </div>
                     </div>
@@ -762,7 +851,7 @@ export function MatchPage() {
                       </div>
                       <input
                         type="file"
-                        accept="image/jpeg,image/png,image/webp"
+                        accept="image/*"
                         onChange={handleQueryPhotoUpload}
                         className="hidden"
                       />
@@ -788,10 +877,17 @@ export function MatchPage() {
                     selectedPoint={searchCenter}
                     radiusMeters={radiusMeters}
                     routePoints={includeRoute ? dayStops : []}
-                    heightClassName="h-44 sm:h-48 lg:h-[clamp(185px,27vh,275px)]"
+                    heightClassName="h-44 sm:h-48 lg:h-[clamp(175px,24vh,245px)]"
                     searchPlaceholder="Search area or stop..."
                     onMapClick={(pt) => setSearchCenter(pt)}
                     onPinClick={(id) => {
+                      if (
+                        searchCompleted &&
+                        matchedReports.some((m) => m.report.id === id)
+                      ) {
+                        setExpandedMatchId(id);
+                        return;
+                      }
                       const hit = openReports.find((r) => r.id === id);
                       if (hit) {
                         setSearchCenter({
@@ -873,7 +969,7 @@ export function MatchPage() {
                 </div>
               </div>
 
-              <div className="mt-3 space-y-2 pt-1">
+              <div className="mt-3 shrink-0 space-y-2 border-t border-zinc-100 bg-white pt-3 dark:border-[#272F2F] dark:bg-[#0E1111]">
                 {searchError && (
                   <p
                     role="alert"
@@ -885,7 +981,7 @@ export function MatchPage() {
 
                 <button
                   type="button"
-                  disabled={searching}
+                  disabled={searching || uploadingQueryPhoto}
                   onClick={() => void handleRunPhotoSearch()}
                   className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
                 >
@@ -895,6 +991,11 @@ export function MatchPage() {
                       <span className="truncate">
                         {searchProgress || "Searching..."}
                       </span>
+                    </>
+                  ) : uploadingQueryPhoto ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                      <span>Uploading photo...</span>
                     </>
                   ) : (
                     <>
@@ -1002,9 +1103,11 @@ export function MatchPage() {
                               <div className="flex items-center justify-between gap-2 text-xs">
                                 <span
                                   className={`inline-flex items-center gap-1 font-semibold ${
-                                    tier.tone === "strong"
+                                    tier.tone === "exact"
                                       ? "text-[#0F766E] dark:text-teal-400"
-                                      : "text-[#115E59] dark:text-teal-300"
+                                      : tier.tone === "strong"
+                                        ? "text-[#115E59] dark:text-teal-300"
+                                        : "text-zinc-600 dark:text-zinc-400"
                                   }`}
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -1051,11 +1154,11 @@ export function MatchPage() {
                           </button>
 
                           {isExpanded && (
-                            <div className="mt-2 space-y-2.5 rounded-xl bg-[#E6F4F1]/60 p-3.5 dark:bg-[#0B2E2B]/50">
+                            <div className="mt-2.5 space-y-3 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-4 dark:border-[#272F2F] dark:bg-[#141A1A]">
                               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                 <span className="font-semibold text-zinc-900 dark:text-white">
                                   {verdict.verdict} · {verdict.confidence}%
-                                  product confidence
+                                  visual confidence
                                 </span>
                                 <span className="text-zinc-500 dark:text-zinc-400">
                                   {categoryLabel(item.report.category)} ·{" "}
@@ -1067,38 +1170,61 @@ export function MatchPage() {
                                 </span>
                               </div>
 
+                              {queryPreview && thumb && (
+                                <div className="grid grid-cols-2 gap-2.5">
+                                  <div className="overflow-hidden rounded-lg border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#0E1111]">
+                                    <div className="h-24 w-full overflow-hidden bg-zinc-100 dark:bg-[#1D2424]">
+                                      <img
+                                        src={queryPreview}
+                                        alt="Your uploaded item"
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    </div>
+                                    <p className="px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                                      Your photo
+                                    </p>
+                                  </div>
+                                  <div className="overflow-hidden rounded-lg border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#0E1111]">
+                                    <div className="h-24 w-full overflow-hidden bg-zinc-100 dark:bg-[#1D2424]">
+                                      <img
+                                        src={thumb}
+                                        alt={item.report.title}
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    </div>
+                                    <p className="px-2.5 py-1 text-[11px] font-medium text-[#0F766E] dark:text-teal-400">
+                                      {item.report.type === "found"
+                                        ? "Found report"
+                                        : "Lost report"}
+                                    </p>
+                                  </div>
+                                </div>
+                              )}
+
                               {verdict.reasoning && (
-                                <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-200">
+                                <p className="max-w-prose text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
                                   {verdict.reasoning}
                                 </p>
                               )}
 
-                              {verdict.matchingFeatures.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {verdict.matchingFeatures
-                                    .slice(0, 5)
-                                    .map((feat, idx) => (
-                                      <span
-                                        key={idx}
-                                        className="rounded-md bg-white/90 px-2 py-0.5 text-[11px] font-medium text-[#0F766E] dark:bg-[#151A1A] dark:text-teal-300"
-                                      >
-                                        {feat}
-                                      </span>
-                                    ))}
-                                </div>
-                              )}
-
-                              <Link
-                                to={`/cases/${encodeURIComponent(item.report.id)}`}
-                                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
-                              >
-                                <span>
-                                  {item.report.type === "found"
-                                    ? "Verify ownership"
-                                    : "Open case details"}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  {item.report.caseCode}
                                 </span>
-                                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                              </Link>
+                                <Link
+                                  to={`/cases/${encodeURIComponent(item.report.id)}`}
+                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
+                                >
+                                  <span>
+                                    {item.report.type === "found"
+                                      ? "Verify ownership"
+                                      : "Open case details"}
+                                  </span>
+                                  <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                                </Link>
+                              </div>
                             </div>
                           )}
                         </div>

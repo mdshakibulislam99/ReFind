@@ -43,7 +43,11 @@ import {
   formatReportLocation,
   geoDistanceMeters,
 } from "@/lib/geo";
-import { compressImageFile, getPhotoSrc } from "@/lib/matching";
+import {
+  compressImageFile,
+  getPhotoSrc,
+  serializePendingMatchPhoto,
+} from "@/lib/matching";
 import {
   FEATURED_CATEGORY_IDS,
   ITEM_CATEGORIES,
@@ -274,19 +278,36 @@ export function DiscoverPage() {
 
   async function handleQuickPhotoFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setUploadingPhoto(true);
     try {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
       const { dataUrl } = await compressImageFile(file);
+      const ext = file.name.split(".").pop()?.toUpperCase() || "JPG";
+      const pendingPhoto = {
+        dataUrl,
+        name: file.name,
+        format: ext,
+        sizeBytes: file.size,
+      };
       if (typeof window !== "undefined") {
-        window.sessionStorage.setItem(PENDING_MATCH_PHOTO_STORAGE_KEY, dataUrl);
+        try {
+          window.sessionStorage.setItem(
+            PENDING_MATCH_PHOTO_STORAGE_KEY,
+            serializePendingMatchPhoto(pendingPhoto),
+          );
+        } catch {
+          // Ignore sessionStorage quota errors; router state still carries the photo
+        }
       }
-      navigate("/match");
+      navigate("/match", { state: { pendingPhoto } });
     } catch {
       showToast("Could not read that photo. Try JPEG, PNG, or WebP.", "error");
     } finally {
       setUploadingPhoto(false);
-      e.target.value = "";
     }
   }
 
@@ -442,16 +463,22 @@ export function DiscoverPage() {
                 )}
                 <label
                   title="Upload photo to run AI Match"
-                  className="cursor-pointer rounded-lg p-1.5 text-[#52525B] transition hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
+                  aria-busy={uploadingPhoto}
+                  className={`cursor-pointer rounded-lg p-1.5 transition ${
+                    uploadingPhoto
+                      ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400"
+                      : "text-[#52525B] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
+                  }`}
                 >
                   {uploadingPhoto ? (
-                    <Loader2 className="h-[18px] w-[18px] animate-spin text-[#0F766E]" />
+                    <Loader2 className="h-[18px] w-[18px] animate-spin text-[#0F766E] dark:text-teal-400" />
                   ) : (
                     <Camera className="h-[18px] w-[18px]" />
                   )}
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/*"
+                    disabled={uploadingPhoto}
                     onChange={(e) => void handleQuickPhotoFile(e)}
                     className="hidden"
                   />
@@ -466,6 +493,17 @@ export function DiscoverPage() {
                 <span className="hidden sm:inline">Search</span>
               </button>
             </form>
+
+            {uploadingPhoto && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mt-2.5 flex items-center gap-2.5 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1] px-3.5 py-2 text-xs font-medium text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2E2B] dark:text-teal-300"
+              >
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                <span>Uploading and preparing photo for AI Match...</span>
+              </div>
+            )}
           </div>
         </div>
 

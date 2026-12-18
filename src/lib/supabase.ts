@@ -990,6 +990,7 @@ export async function matchProductsWithAi(params: {
     title: string;
     imageBase64: string;
     mimeType?: string;
+    compositeImageBase64?: string;
   }>;
 }): Promise<{
   verdicts: Record<string, AiMatchVerdict>;
@@ -1007,6 +1008,9 @@ export async function matchProductsWithAi(params: {
         title: c.title,
         imageBase64: c.imageBase64,
         mimeType: c.mimeType ?? "image/jpeg",
+        ...(c.compositeImageBase64
+          ? { compositeImageBase64: c.compositeImageBase64 }
+          : {}),
       })),
     }),
   });

@@ -34,7 +34,7 @@ export function Navbar() {
     darkMode,
     toggleDarkMode,
     openReportModal,
-    setAuthModalOpen,
+    openAuthModal,
     alerts,
     unreadNotificationsCount,
     unreadMessagesCount,
@@ -296,7 +296,7 @@ export function Navbar() {
             {user.isGuest ? (
               <button
                 type="button"
-                onClick={() => setAuthModalOpen(true)}
+                onClick={() => openAuthModal("signin")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E4E1D8] bg-white px-2.5 text-xs font-semibold text-[#18181B] transition hover:bg-[#F8F7F4] sm:h-9 sm:border-transparent sm:bg-transparent sm:text-sm dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 sm:dark:border-transparent sm:dark:bg-transparent sm:dark:hover:bg-[#1D2424]"
               >
                 <User className="h-3.5 w-3.5 sm:hidden" />

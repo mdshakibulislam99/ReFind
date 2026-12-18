@@ -49,8 +49,55 @@ interface LocalAccountRecord {
   id: string;
   name: string;
   email: string;
-  password: string;
+  salt?: string;
+  passwordHash?: string;
+  password?: string;
   memberCode: string;
+}
+
+async function hashLocalPassword(
+  password: string,
+  salt: string,
+): Promise<string> {
+  if (typeof window !== "undefined" && window.crypto?.subtle) {
+    const encoded = new TextEncoder().encode(`${salt}:${password}`);
+    const digest = await window.crypto.subtle.digest("SHA-256", encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return `${salt}:${password}`;
+}
+
+function createRandomSalt(): string {
+  if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return Math.random().toString(36).slice(2);
+}
+
+function formatSupabaseAuthError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("invalid login credentials")) {
+    return "Incorrect email or password.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Please confirm your email address before signing in.";
+  }
+  if (lower.includes("user already registered")) {
+    return "An account with this email already exists. Please sign in or reset your password.";
+  }
+  if (lower.includes("password should be at least")) {
+    return "Password must be at least 6 characters.";
+  }
+  if (lower.includes("rate limit") || lower.includes("too many requests")) {
+    return "Too many attempts. Please wait a moment and try again.";
+  }
+  return message;
 }
 
 function createGuestUser(): UserProfile {
@@ -220,6 +267,8 @@ interface RefindContextValue {
   cloudError: string | null;
   pendingRecoveryModal: boolean;
   authModalOpen: boolean;
+  authModalMode: "signin" | "signup" | "forgot";
+  authRedirectError: string | null;
   reportModalOpen: boolean;
   reportModalInitialType: "lost" | "found";
   editingReport: ItemReport | null;
@@ -228,6 +277,8 @@ interface RefindContextValue {
   unreadByReport: Record<string, number>;
   roomPresence: Record<string, ChatParticipant[]>;
   setAuthModalOpen: (open: boolean) => void;
+  openAuthModal: (mode?: "signin" | "signup" | "forgot") => void;
+  clearAuthRedirectError: () => void;
   setPendingRecoveryModal: (open: boolean) => void;
   openReportModal: (
     type?: "lost" | "found",
@@ -245,8 +296,10 @@ interface RefindContextValue {
     email: string,
     password: string,
   ) => Promise<{ needsEmailConfirmation: boolean }>;
+  resendConfirmationEmail: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
+  resetLocalPassword: (email: string, newPassword: string) => Promise<void>;
   updatePassword: (password: string) => Promise<void>;
   updateProfileName: (name: string) => Promise<void>;
   createOrUpdateReport: (
@@ -329,6 +382,12 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   const [usingDemoFallback, setUsingDemoFallback] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<
+    "signin" | "signup" | "forgot"
+  >("signin");
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(
+    null,
+  );
   const [pendingRecoveryModal, setPendingRecoveryModal] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportModalInitialType, setReportModalInitialType] = useState<
@@ -719,6 +778,24 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashRaw = window.location.hash.startsWith("#")
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(hashRaw);
+      const errDesc =
+        searchParams.get("error_description") ||
+        hashParams.get("error_description");
+      if (errDesc && errDesc.trim()) {
+        setAuthRedirectError(errDesc.trim());
+        setAuthModalMode("signin");
+        setAuthModalOpen(true);
+        const cleanUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, cleanUrl);
+      }
+    }
+
     const timer = setTimeout(() => {
       void refreshData(false);
     }, 0);
@@ -728,13 +805,16 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     const { data: sub } = client.auth.onAuthStateChange((event) => {
       if (event === "PASSWORD_RECOVERY") {
         setPendingRecoveryModal(true);
+        setAuthModalOpen(false);
         return;
       }
-      if (
-        event === "SIGNED_IN" ||
-        event === "SIGNED_OUT" ||
-        event === "USER_UPDATED"
-      ) {
+      if (event === "SIGNED_IN") {
+        setAuthModalOpen(false);
+        setAuthRedirectError(null);
+        void refreshData(true);
+        return;
+      }
+      if (event === "SIGNED_OUT" || event === "USER_UPDATED") {
         void refreshData(true);
       }
     });
@@ -744,6 +824,18 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       sub.subscription.unsubscribe();
     };
   }, [refreshData]);
+
+  const openAuthModal = useCallback(
+    (mode: "signin" | "signup" | "forgot" = "signin") => {
+      setAuthModalMode(mode);
+      setAuthModalOpen(true);
+    },
+    [],
+  );
+
+  const clearAuthRedirectError = useCallback(() => {
+    setAuthRedirectError(null);
+  }, []);
 
   const openReportModal = useCallback(
     (type: "lost" | "found" = "lost", editing: ItemReport | null = null) => {
@@ -820,16 +912,45 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(
     async (email: string, password: string) => {
       const normalizedEmail = email.trim().toLowerCase();
+      if (!normalizedEmail) {
+        throw new Error("Please enter your email address.");
+      }
       const client = getSupabaseClient();
       if (!client) {
         const accounts = readLocalAccounts();
         const found = accounts.find((a) => a.email === normalizedEmail);
-        if (!found || found.password !== password) {
+        if (!found) {
           throw new Error(
-            found
-              ? "Incorrect password for this local account."
-              : "No local account found for that email. Sign up to create one.",
+            "No local account found for that email. Create an account to sign in.",
           );
+        }
+        let matches = false;
+        if (found.passwordHash && found.salt) {
+          const candidateHash = await hashLocalPassword(password, found.salt);
+          matches = candidateHash === found.passwordHash;
+        } else if (typeof found.password === "string") {
+          matches = found.password === password;
+          if (matches) {
+            const salt = createRandomSalt();
+            const passwordHash = await hashLocalPassword(password, salt);
+            writeLocalAccounts(
+              accounts.map((a) =>
+                a.id === found.id
+                  ? {
+                      id: a.id,
+                      name: a.name,
+                      email: a.email,
+                      memberCode: a.memberCode,
+                      salt,
+                      passwordHash,
+                    }
+                  : a,
+              ),
+            );
+          }
+        }
+        if (!matches) {
+          throw new Error("Incorrect email or password.");
         }
         const localProfile: UserProfile = {
           id: found.id,
@@ -856,7 +977,8 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         email: normalizedEmail,
         password,
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(formatSupabaseAuthError(error.message));
+      setAuthRedirectError(null);
       setAuthModalOpen(false);
     },
     [alerts, darkMode, persistLocal, savedIds, visitedStops],
@@ -865,19 +987,34 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   const signUp = useCallback(
     async (name: string, email: string, password: string) => {
       const normalizedEmail = email.trim().toLowerCase();
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        throw new Error("Please enter your full name.");
+      }
+      if (!normalizedEmail) {
+        throw new Error("Please enter your email address.");
+      }
+      if (password.length < 6) {
+        throw new Error("Password must be at least 6 characters.");
+      }
       const client = getSupabaseClient();
       if (!client) {
         const accounts = readLocalAccounts();
         if (accounts.some((a) => a.email === normalizedEmail)) {
-          throw new Error("A local account with this email already exists.");
+          throw new Error(
+            "An account with this email already exists. Please sign in instead.",
+          );
         }
         const id = `local-${Date.now()}`;
         const memberCode = `RF-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+        const salt = createRandomSalt();
+        const passwordHash = await hashLocalPassword(password, salt);
         const created: LocalAccountRecord = {
           id,
-          name: name.trim(),
+          name: trimmedName,
           email: normalizedEmail,
-          password,
+          salt,
+          passwordHash,
           memberCode,
         };
         writeLocalAccounts([...accounts, created]);
@@ -906,20 +1043,52 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         email: normalizedEmail,
         password,
         options: {
-          data: { full_name: name.trim() },
+          data: { full_name: trimmedName },
           emailRedirectTo:
             typeof window !== "undefined" ? window.location.origin : undefined,
         },
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(formatSupabaseAuthError(error.message));
+      if (
+        data.user &&
+        Array.isArray(data.user.identities) &&
+        data.user.identities.length === 0
+      ) {
+        throw new Error(
+          "An account with this email already exists. Please sign in or reset your password.",
+        );
+      }
       const needsEmailConfirmation = !data.session;
       if (!needsEmailConfirmation) {
+        setAuthRedirectError(null);
         setAuthModalOpen(false);
       }
       return { needsEmailConfirmation };
     },
     [alerts, darkMode, persistLocal, savedIds, visitedStops],
   );
+
+  const resendConfirmationEmail = useCallback(async (email: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new Error("Enter your email address first.");
+    }
+    const client = getSupabaseClient();
+    if (!client) {
+      throw new Error(
+        "Confirmation emails require Supabase cloud configuration.",
+      );
+    }
+    const { error } = await client.auth.resend({
+      type: "signup",
+      email: normalizedEmail,
+      options: {
+        emailRedirectTo:
+          typeof window !== "undefined" ? window.location.origin : undefined,
+      },
+    });
+    if (error) throw new Error(formatSupabaseAuthError(error.message));
+  }, []);
 
   const signOut = useCallback(async () => {
     const client = getSupabaseClient();
@@ -933,21 +1102,63 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   }, [alerts, darkMode, persistLocal, refreshData, savedIds, visitedStops]);
 
   const sendPasswordReset = useCallback(async (email: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new Error("Please enter your email address.");
+    }
     const client = getSupabaseClient();
     if (!client) {
       throw new Error(
         "Password recovery emails require Supabase cloud configuration.",
       );
     }
-    const { error } = await client.auth.resetPasswordForEmail(
-      email.trim().toLowerCase(),
-      {
-        redirectTo:
-          typeof window !== "undefined" ? window.location.origin : undefined,
-      },
-    );
-    if (error) throw new Error(error.message);
+    const { error } = await client.auth.resetPasswordForEmail(normalizedEmail, {
+      redirectTo:
+        typeof window !== "undefined" ? window.location.origin : undefined,
+    });
+    if (error) throw new Error(formatSupabaseAuthError(error.message));
   }, []);
+
+  const resetLocalPassword = useCallback(
+    async (email: string, newPassword: string) => {
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!normalizedEmail) {
+        throw new Error("Please enter your email address.");
+      }
+      if (newPassword.length < 6) {
+        throw new Error("Password must be at least 6 characters.");
+      }
+      const client = getSupabaseClient();
+      if (client) {
+        await sendPasswordReset(normalizedEmail);
+        return;
+      }
+      const accounts = readLocalAccounts();
+      const target = accounts.find((a) => a.email === normalizedEmail);
+      if (!target) {
+        throw new Error(
+          "No local account found for that email address in this browser.",
+        );
+      }
+      const salt = createRandomSalt();
+      const passwordHash = await hashLocalPassword(newPassword, salt);
+      writeLocalAccounts(
+        accounts.map((a) =>
+          a.id === target.id
+            ? {
+                id: a.id,
+                name: a.name,
+                email: a.email,
+                memberCode: a.memberCode,
+                salt,
+                passwordHash,
+              }
+            : a,
+        ),
+      );
+    },
+    [sendPasswordReset],
+  );
 
   const updatePassword = useCallback(
     async (password: string) => {
@@ -964,13 +1175,26 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         if (!found) {
           throw new Error("Local account record not found.");
         }
+        const salt = createRandomSalt();
+        const passwordHash = await hashLocalPassword(password, salt);
         writeLocalAccounts(
-          accounts.map((a) => (a.id === user.id ? { ...a, password } : a)),
+          accounts.map((a) =>
+            a.id === user.id
+              ? {
+                  id: a.id,
+                  name: a.name,
+                  email: a.email,
+                  memberCode: a.memberCode,
+                  salt,
+                  passwordHash,
+                }
+              : a,
+          ),
         );
         return;
       }
       const { error } = await client.auth.updateUser({ password });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(formatSupabaseAuthError(error.message));
       setPendingRecoveryModal(false);
     },
     [user.id, user.isGuest],
@@ -1843,6 +2067,8 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     cloudError,
     pendingRecoveryModal,
     authModalOpen,
+    authModalMode,
+    authRedirectError,
     reportModalOpen,
     reportModalInitialType,
     editingReport,
@@ -1851,6 +2077,8 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     unreadByReport,
     roomPresence,
     setAuthModalOpen,
+    openAuthModal,
+    clearAuthRedirectError,
     setPendingRecoveryModal,
     openReportModal,
     closeReportModal,
@@ -1861,8 +2089,10 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     refreshData,
     signIn,
     signUp,
+    resendConfirmationEmail,
     signOut,
     sendPasswordReset,
+    resetLocalPassword,
     updatePassword,
     updateProfileName,
     createOrUpdateReport,

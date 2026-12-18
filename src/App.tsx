@@ -5,7 +5,7 @@ import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
 import { ReportModal } from "@/components/ReportModal";
 import { ToastProvider } from "@/components/ToastProvider";
-import { RefindProvider } from "@/context/RefindContext";
+import { RefindProvider, useRefind } from "@/context/RefindContext";
 import { CaseDetailPage } from "@/pages/CaseDetailPage";
 import { DiscoverPage } from "@/pages/DiscoverPage";
 import { MatchPage } from "@/pages/MatchPage";
@@ -18,6 +18,18 @@ function ScrollToTop() {
     window.scrollTo(0, 0);
   }, [pathname]);
   return null;
+}
+
+function AuthRouteRedirect({ mode }: { mode: "signin" | "signup" | "forgot" }) {
+  const { user, openAuthModal } = useRefind();
+
+  useEffect(() => {
+    if (user.isGuest) {
+      openAuthModal(mode);
+    }
+  }, [mode, openAuthModal, user.isGuest]);
+
+  return <Navigate to={user.isGuest ? "/" : "/me"} replace />;
 }
 
 function AppShell() {
@@ -42,6 +54,20 @@ function AppShell() {
           <Route path="/messages/:reportId" element={<MessagesPage />} />
           <Route path="/me" element={<MePage />} />
           <Route path="/my-cases" element={<Navigate to="/me" replace />} />
+          <Route path="/login" element={<AuthRouteRedirect mode="signin" />} />
+          <Route
+            path="/register"
+            element={<AuthRouteRedirect mode="signup" />}
+          />
+          <Route path="/signup" element={<AuthRouteRedirect mode="signup" />} />
+          <Route
+            path="/forgot-password"
+            element={<AuthRouteRedirect mode="forgot" />}
+          />
+          <Route
+            path="/reset-password"
+            element={<AuthRouteRedirect mode="forgot" />}
+          />
           <Route path="/cases/:id" element={<CaseDetailPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -538,14 +538,22 @@ function normalizeVerdict(
     confidence >= 65 &&
     (verdict === "Exact Match" || verdict === "Likely Match");
 
+  const finalVerdict = isSameItem
+    ? verdict
+    : verdict === "Exact Match" || verdict === "Likely Match"
+      ? "Uncertain"
+      : verdict;
+
+  const normalizedConfidence = isSameItem
+    ? confidence
+    : finalVerdict === "Different Item"
+      ? Math.min(25, confidence >= 65 ? 100 - confidence : confidence)
+      : Math.min(64, confidence);
+
   return {
     is_same_item: isSameItem,
-    confidence,
-    verdict: isSameItem
-      ? verdict
-      : verdict === "Exact Match" || verdict === "Likely Match"
-        ? "Uncertain"
-        : verdict,
+    confidence: normalizedConfidence,
+    verdict: finalVerdict,
     detected_query_item:
       typeof parsed.detected_query_item === "string"
         ? parsed.detected_query_item.trim().slice(0, 120)
@@ -646,96 +654,200 @@ async function verifyPairWithGemini(params: {
   return normalizeVerdict(parsed, GEMINI_VISION_MODEL);
 }
 
+async function callBigModelJsonWithRetry(params: {
+  model: string;
+  content: unknown[];
+  maxTokens?: number;
+  label: string;
+}): Promise<Record<string, unknown>> {
+  const apiKey = (process.env.ZHIPU_API_KEY ?? "").trim();
+  if (!apiKey) {
+    throw new Error("No vision API key is configured on the server.");
+  }
+
+  const delays = [0, 450, 1200];
+  let lastError: Error = new Error(`${params.label} failed.`);
+
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+    }
+    try {
+      const response = await fetch(BIGMODEL_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: params.model,
+          temperature: 0.1,
+          max_tokens: params.maxTokens ?? 512,
+          messages: [{ role: "user", content: params.content }],
+        }),
+        signal: AbortSignal.timeout(35_000),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        const retriable = response.status === 429 || response.status >= 500;
+        lastError = new Error(
+          `BigModel API failed (${response.status})${errBody ? `: ${errBody.slice(0, 140)}` : "."}`,
+        );
+        if (retriable && attempt < delays.length - 1) {
+          continue;
+        }
+        throw lastError;
+      }
+
+      const payload = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = payload.choices?.[0]?.message?.content ?? "";
+      const start = text.indexOf("{");
+      const end = text.lastIndexOf("}");
+      if (start < 0 || end <= start) {
+        lastError = new Error(`${params.label} did not contain JSON.`);
+        if (attempt < delays.length - 1) {
+          continue;
+        }
+        throw lastError;
+      }
+
+      const parsed = JSON.parse(text.slice(start, end + 1)) as Record<
+        string,
+        unknown
+      >;
+      return parsed;
+    } catch (err) {
+      lastError =
+        err instanceof Error ? err : new Error(`${params.label} failed.`);
+      if (attempt === delays.length - 1) {
+        throw lastError;
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+function getConfiguredBigModel(): string {
+  const configuredModel = (
+    process.env.ZHIPU_VISION_MODEL ?? "glm-4v-flash"
+  ).trim();
+  return ALLOWED_VISION_MODELS.includes(configuredModel)
+    ? configuredModel
+    : "glm-4v-flash";
+}
+
+async function describeQueryProductWithBigModel(
+  imageBase64: string,
+  mimeType = "image/jpeg",
+): Promise<string> {
+  const model = getConfiguredBigModel();
+  const parsed = await callBigModelJsonWithRetry({
+    model,
+    maxTokens: 280,
+    label: "BigModel query inspection",
+    content: [
+      {
+        type: "image_url",
+        image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+      },
+      {
+        type: "text",
+        text: `Identify ONLY the main foreground object/product in this photo (ignore background, desk, floor, lighting). Return ONLY valid JSON: {"item_type":"exact product type (e.g. over-ear wireless headphones, house keys, backpack, wallet, water bottle)","color":"main colors","brand":"visible brand or unknown","material":"visible material","distinctive_features":["2-4 specific visible hardware, strap, logo, or shape details"]}`,
+      },
+    ],
+  });
+  const itemType = String(parsed.item_type ?? "").trim();
+  const color = String(parsed.color ?? "").trim();
+  const brand = String(parsed.brand ?? "").trim();
+  const material = String(parsed.material ?? "").trim();
+  const features = Array.isArray(parsed.distinctive_features)
+    ? parsed.distinctive_features.map(String).filter(Boolean).join(", ")
+    : "";
+  return [itemType, color, brand && brand !== "unknown" ? brand : "", material, features]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 async function verifyPairWithBigModel(params: {
   compositeImageBase64?: string;
   queryImageBase64?: string;
   queryMimeType?: string;
   candidateImageBase64?: string;
   candidateMimeType?: string;
+  queryDescription?: string;
+  candidateTitle?: string;
 }): Promise<RawVerdictResponse> {
-  const apiKey = (process.env.ZHIPU_API_KEY ?? "").trim();
-  if (!apiKey) {
-    throw new Error("No vision API key is configured on the server.");
-  }
+  const model = getConfiguredBigModel();
 
-  const configuredModel = (
-    process.env.ZHIPU_VISION_MODEL ?? "glm-4v-flash"
-  ).trim();
-  const model = ALLOWED_VISION_MODELS.includes(configuredModel)
-    ? configuredModel
-    : "glm-4v-flash";
+  // glm-4v-flash only reliably attends to a single unsplit image per request.
+  // Always prefer extracting the query item's product profile separately and comparing
+  // it against the single candidate image; only fall back to composite if separate images aren't provided.
+  if (params.queryImageBase64 && params.candidateImageBase64) {
+    const queryDesc =
+      params.queryDescription ||
+      (await describeQueryProductWithBigModel(
+        params.queryImageBase64,
+        params.queryMimeType ?? "image/jpeg",
+      ));
 
-  const content =
-    params.queryImageBase64 && params.candidateImageBase64
-      ? [
-          {
-            type: "image_url",
-            image_url: {
-              url: `data:${params.queryMimeType ?? "image/jpeg"};base64,${params.queryImageBase64}`,
-            },
-          },
-          {
-            type: "image_url",
-            image_url: {
-              url: `data:${params.candidateMimeType ?? "image/jpeg"};base64,${params.candidateImageBase64}`,
-            },
-          },
-          {
-            type: "text",
-            text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}\nReturn ONLY valid JSON: {"is_same_item":true,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":"product name","matching_features":["product detail"],"differences":["product mismatch"],"reasoning":"concise product-only explanation"}`,
-          },
-        ]
-      : [
-          {
-            type: "image_url",
-            image_url: {
-              url: `data:image/png;base64,${params.compositeImageBase64 ?? ""}`,
-            },
-          },
-          {
-            type: "text",
-            text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}\nLEFT is query item, RIGHT is candidate item. Return ONLY valid JSON: {"is_same_item":true,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":"product name","matching_features":["product detail"],"differences":["product mismatch"],"reasoning":"concise product-only explanation"}`,
-          },
-        ];
-
-  const response = await fetch(BIGMODEL_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
+    const parsed = await callBigModelJsonWithRetry({
       model,
-      temperature: 0.1,
-      max_tokens: 512,
-      messages: [{ role: "user", content }],
-    }),
-    signal: AbortSignal.timeout(35_000),
-  });
-
-  if (!response.ok) {
-    throw new Error(`BigModel API failed (${response.status}).`);
+      maxTokens: 512,
+      label: "BigModel response",
+      content: [
+        {
+          type: "image_url",
+          image_url: {
+            url: `data:${params.candidateMimeType ?? "image/jpeg"};base64,${params.candidateImageBase64}`,
+          },
+        },
+        {
+          type: "text",
+          text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}\nQUERY ITEM (from user's lost-item photo): ${queryDesc}.\nCANDIDATE ITEM is shown in the attached photo${params.candidateTitle ? ` (reported title: "${params.candidateTitle}")` : ""}.\nCompare the attached candidate photo strictly against the QUERY ITEM description above. If they are different item types, colors, or models, set is_same_item: false, verdict: "Different Item", and confidence: 0 (confidence MUST mean match likelihood: 0 = totally different item, 100 = identical item). Return ONLY valid JSON: {"is_same_item":true,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":${JSON.stringify(queryDesc.split(" · ")[0] || "query item")},"matching_features":["shared detail"],"differences":["specific difference"],"reasoning":"concise product-only explanation"}`,
+        },
+      ],
+    });
+    if (typeof parsed.is_same_item !== "boolean") {
+      throw new Error("BigModel response omitted is_same_item.");
+    }
+    return normalizeVerdict(parsed, model);
   }
 
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const text = payload.choices?.[0]?.message?.content ?? "";
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) {
-    throw new Error("BigModel response did not contain JSON.");
+  if (params.compositeImageBase64) {
+    const compMime = params.compositeImageBase64.startsWith("iVBORw")
+      ? "image/png"
+      : "image/jpeg";
+    const anchorNote = params.queryDescription
+      ? `\nVerified LEFT query product profile: ${params.queryDescription}.`
+      : "";
+    const parsed = await callBigModelJsonWithRetry({
+      model,
+      maxTokens: 512,
+      label: "BigModel response",
+      content: [
+        {
+          type: "image_url",
+          image_url: {
+            url: `data:${compMime};base64,${params.compositeImageBase64}`,
+          },
+        },
+        {
+          type: "text",
+          text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}${anchorNote}\nThis image is split side-by-side: LEFT panel is the Query Item, RIGHT panel is the Candidate Item. Compare the foreground product on the LEFT against the foreground product on the RIGHT. If they are different item types (for example headphones vs keys, or headphones vs backpack), you MUST set is_same_item: false, verdict: "Different Item", and confidence: 0. Return ONLY valid JSON: {"is_same_item":true,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":"left product name","matching_features":["product detail"],"differences":["product mismatch"],"reasoning":"concise product-only explanation comparing left and right"}`,
+        },
+      ],
+    });
+    if (typeof parsed.is_same_item !== "boolean") {
+      throw new Error("BigModel response omitted is_same_item.");
+    }
+    return normalizeVerdict(parsed, model);
   }
 
-  const parsed = JSON.parse(text.slice(start, end + 1)) as Record<
-    string,
-    unknown
-  >;
-  if (typeof parsed.is_same_item !== "boolean") {
-    throw new Error("BigModel response omitted is_same_item.");
-  }
-
-  return normalizeVerdict(parsed, model);
+  throw new Error("No image supplied for BigModel verification.");
 }
 
 async function runVisionComparison(params: {
@@ -746,6 +858,7 @@ async function runVisionComparison(params: {
   compositeImageBase64?: string;
   queryTitle?: string;
   candidateTitle?: string;
+  queryDescription?: string;
 }): Promise<RawVerdictResponse> {
   if (getGeminiClient()) {
     return verifyPairWithGemini(params);
@@ -866,6 +979,11 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
       imageBase64:
         typeof c.imageBase64 === "string" ? c.imageBase64.trim() : "",
       mimeType: normalizeMimeType(c.mimeType),
+      compositeImageBase64:
+        typeof c.compositeImageBase64 === "string" &&
+        isValidBase64Image(c.compositeImageBase64.trim())
+          ? c.compositeImageBase64.trim()
+          : undefined,
     }))
     .filter((c) => c.id.length > 0 && isValidBase64Image(c.imageBase64));
 
@@ -876,10 +994,23 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
     return;
   }
 
+  const usingGemini = Boolean(getGeminiClient());
+  let bigModelQueryDescription: string | undefined;
+  if (!usingGemini && (process.env.ZHIPU_API_KEY ?? "").trim()) {
+    try {
+      bigModelQueryDescription = await describeQueryProductWithBigModel(
+        queryImg,
+        queryMimeType,
+      );
+    } catch {
+      bigModelQueryDescription = undefined;
+    }
+  }
+
   const results: Array<{ id: string; verdict: RawVerdictResponse }> = [];
   let failedCount = 0;
   let lastError = "";
-  const concurrency = 4;
+  const concurrency = usingGemini ? 4 : 2;
 
   for (let i = 0; i < sanitized.length; i += concurrency) {
     const batch = sanitized.slice(i, i + concurrency);
@@ -890,7 +1021,9 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
           queryMimeType,
           candidateImageBase64: cand.imageBase64,
           candidateMimeType: cand.mimeType,
+          compositeImageBase64: cand.compositeImageBase64,
           candidateTitle: cand.title,
+          queryDescription: bigModelQueryDescription,
         });
         return { id: cand.id, verdict };
       }),
@@ -1139,67 +1272,24 @@ async function detectSensitiveDocumentWithBigModel(
   imageBase64: string,
   mimeType: string,
 ): Promise<RawRedactionResponse> {
-  const apiKey = (process.env.ZHIPU_API_KEY ?? "").trim();
-  if (!apiKey) {
-    throw new Error("No vision API key is configured on the server.");
-  }
-
-  const configuredModel = (
-    process.env.ZHIPU_VISION_MODEL ?? "glm-4v-flash"
-  ).trim();
-  const model = ALLOWED_VISION_MODELS.includes(configuredModel)
-    ? configuredModel
-    : "glm-4v-flash";
-
-  const response = await fetch(BIGMODEL_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.1,
-      max_tokens: 900,
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "image_url",
-              image_url: {
-                url: `data:${mimeType};base64,${imageBase64}`,
-              },
-            },
-            {
-              type: "text",
-              text: `${DOCUMENT_REDACTION_SYSTEM_INSTRUCTION}\nReturn ONLY valid JSON matching: {"is_identity_document":true,"document_type":"Student ID Card","sensitive_regions":[{"label":"ID Number","category":"id_number","ymin":450,"xmin":220,"ymax":520,"xmax":600}],"kept_visible":["Profile Photo","Cardholder Name"],"summary":"Blurred ID number while keeping photo and name clear."}`,
-            },
-          ],
+  const model = getConfiguredBigModel();
+  const parsed = await callBigModelJsonWithRetry({
+    model,
+    maxTokens: 900,
+    label: "BigModel privacy scan",
+    content: [
+      {
+        type: "image_url",
+        image_url: {
+          url: `data:${mimeType};base64,${imageBase64}`,
         },
-      ],
-    }),
-    signal: AbortSignal.timeout(35_000),
+      },
+      {
+        type: "text",
+        text: `${DOCUMENT_REDACTION_SYSTEM_INSTRUCTION}\nReturn ONLY valid JSON matching: {"is_identity_document":true,"document_type":"Student ID Card","sensitive_regions":[{"label":"ID Number","category":"id_number","ymin":450,"xmin":220,"ymax":520,"xmax":600}],"kept_visible":["Profile Photo","Cardholder Name"],"summary":"Blurred ID number while keeping photo and name clear."}`,
+      },
+    ],
   });
-
-  if (!response.ok) {
-    throw new Error(`BigModel privacy scan failed (${response.status}).`);
-  }
-
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const text = payload.choices?.[0]?.message?.content ?? "";
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) {
-    throw new Error("BigModel privacy scan did not return JSON.");
-  }
-
-  const parsed = JSON.parse(text.slice(start, end + 1)) as Record<
-    string,
-    unknown
-  >;
   return normalizeRedactionPayload(parsed, model);
 }
 
@@ -1252,7 +1342,7 @@ async function startServer() {
   const port = Number(process.env.PORT ?? 3000);
   const isProd = process.env.NODE_ENV === "production";
 
-  app.use(express.json({ limit: "16mb" }));
+  app.use(express.json({ limit: "24mb" }));
 
   // Vision AI routes
   app.post("/api/vision/verify", (req, res) => {

@@ -205,37 +205,107 @@ export function getFullPhotoSrc(photo?: ItemPhoto | null): string | null {
   return null;
 }
 
+export interface PendingMatchPhotoPayload {
+  dataUrl: string;
+  name?: string;
+  format?: string;
+  sizeBytes?: number;
+}
+
+export function serializePendingMatchPhoto(
+  payload: PendingMatchPhotoPayload,
+): string {
+  return JSON.stringify(payload);
+}
+
+export function parsePendingMatchPhoto(
+  raw: string | null,
+): PendingMatchPhotoPayload | null {
+  if (!raw) return null;
+  if (raw.startsWith("data:")) {
+    return { dataUrl: raw };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<PendingMatchPhotoPayload>;
+    if (typeof parsed.dataUrl === "string" && parsed.dataUrl.startsWith("data:")) {
+      return {
+        dataUrl: parsed.dataUrl,
+        name: typeof parsed.name === "string" ? parsed.name : undefined,
+        format: typeof parsed.format === "string" ? parsed.format : undefined,
+        sizeBytes:
+          typeof parsed.sizeBytes === "number" ? parsed.sizeBytes : undefined,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error("Could not encode compressed image."));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function compressImageFile(
   file: File,
   maxDimension = 1280,
   quality = 0.84,
 ): Promise<{ blob: Blob; dataUrl: string }> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await loadHtmlImage(objectUrl);
-    const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
-    const width = Math.max(1, Math.round(img.width * scale));
-    const height = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas context unavailable.");
-    ctx.drawImage(img, 0, 0, width, height);
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable.");
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) =>
-          b ? resolve(b) : reject(new Error("Image compression failed.")),
-        "image/jpeg",
-        quality,
+  let drawn = false;
+  if (typeof createImageBitmap === "function") {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const scale = Math.min(
+        1,
+        maxDimension / Math.max(bitmap.width, bitmap.height),
       );
-    });
-    const dataUrl = canvas.toDataURL("image/jpeg", quality);
-    return { blob, dataUrl };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      drawn = true;
+    } catch {
+      drawn = false;
+    } finally {
+      bitmap?.close();
+    }
   }
+
+  if (!drawn) {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await loadHtmlImage(objectUrl);
+      const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx.drawImage(img, 0, 0, width, height);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("Image compression failed."))),
+      "image/jpeg",
+      quality,
+    );
+  });
+  const dataUrl = await blobToDataUrl(blob);
+  return { blob, dataUrl };
 }
 
 function loadHtmlImage(src: string): Promise<HTMLImageElement> {
@@ -334,6 +404,6 @@ export async function stitchComparisonPairBase64(
   ctx.fillStyle = "#0B0F17";
   ctx.fillRect(panelW, headerH, dividerW, bodyH);
 
-  const dataUrl = canvas.toDataURL("image/png");
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.84);
   return dataUrl.split(",")[1] ?? "";
 }
