@@ -47,7 +47,6 @@ import {
 } from "@/lib/matching";
 import {
   classifyItemCategoryWithAi,
-  isSupabaseConfigured,
   searchPhotoInCloud,
   verifyCompositeWithAi,
 } from "@/lib/supabase";
@@ -532,7 +531,7 @@ export function MatchPage() {
       setSearchError("Upload an item photo first.");
       return;
     }
-    if (user.isGuest && isSupabaseConfigured) {
+    if (user.isGuest) {
       setAuthModalOpen(true);
       setSearchError("Sign in to run cloud AI visual matching.");
       return;
@@ -603,8 +602,8 @@ export function MatchPage() {
         }
       }
 
-      // Also pull cloud matches when signed in with Supabase so older pages aren't missed
-      if (!user.isGuest && isSupabaseConfigured) {
+      // Also pull cloud matches so older pages aren't missed
+      if (!user.isGuest) {
         try {
           const res = await searchPhotoInCloud({
             userId: user.id,
@@ -917,7 +916,7 @@ export function MatchPage() {
         });
         setQueryProfile(undefined);
 
-        if (!user.isGuest || !isSupabaseConfigured) {
+        if (!user.isGuest) {
           void handleRunPhotoSearch({
             overridePreview: dataUrl,
             overrideBlob: blob,

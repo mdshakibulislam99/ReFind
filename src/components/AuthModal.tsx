@@ -19,7 +19,6 @@ export function AuthModal() {
     signUp,
     resendConfirmationEmail,
     sendPasswordReset,
-    resetLocalPassword,
     updatePassword,
   } = useRefind();
 
@@ -268,24 +267,9 @@ export function AuthModal() {
         } else {
           showToast("Account created! Welcome to ReFind.", "success");
         }
-      } else if (isSupabaseConfigured) {
+      } else {
         await sendPasswordReset(email);
         setNotice("Password reset link sent. Check your email inbox.");
-      } else {
-        if (password.length < 6) {
-          throw new Error("New password must be at least 6 characters.");
-        }
-        if (password !== confirmPassword) {
-          throw new Error("Passwords do not match.");
-        }
-        await resetLocalPassword(email, password);
-        setPassword("");
-        setConfirmPassword("");
-        setMode("signin");
-        setNotice(
-          "Password reset! You can now sign in with your new password.",
-        );
-        showToast("Password reset successfully", "success");
       }
     } catch (err) {
       const msg =
@@ -344,12 +328,8 @@ export function AuthModal() {
             </h2>
             <p className="mt-1 text-xs text-[#71717A] dark:text-zinc-400">
               {mode === "forgot"
-                ? isSupabaseConfigured
-                  ? "Enter your account email and we'll send you a recovery link."
-                  : "Local workspace mode — enter your account email to set a new password."
-                : isSupabaseConfigured
-                  ? "Post lost/found items, run AI photo searches, and verify claims securely."
-                  : "Local workspace mode — accounts are saved in this browser."}
+                ? "Enter your account email and we'll send you a recovery link."
+                : "Post lost/found items, run AI photo searches, and verify claims securely."}
             </p>
           </div>
           <button
@@ -361,6 +341,16 @@ export function AuthModal() {
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {!isSupabaseConfigured && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-[#C2410C]/30 bg-[#FFF1EB] px-3 py-2.5 text-xs text-[#9A3412] dark:border-orange-900/50 dark:bg-[#2E160B] dark:text-orange-200"
+          >
+            Online cloud service is not configured yet. Connect Supabase to sign
+            in or create an account.
+          </div>
+        )}
 
         {mode !== "forgot" && (
           <div
@@ -445,14 +435,14 @@ export function AuthModal() {
             </div>
           </div>
 
-          {(mode !== "forgot" || !isSupabaseConfigured) && (
+          {mode !== "forgot" && (
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <label
                   htmlFor="auth-password"
                   className="block text-xs font-medium text-[#52525B] dark:text-zinc-300"
                 >
-                  {mode === "forgot" ? "New password" : "Password"}
+                  Password
                 </label>
                 {mode === "signin" && (
                   <button
@@ -497,16 +487,13 @@ export function AuthModal() {
             </div>
           )}
 
-          {(mode === "signup" ||
-            (mode === "forgot" && !isSupabaseConfigured)) && (
+          {mode === "signup" && (
             <div>
               <label
                 htmlFor="auth-confirm-password"
                 className="mb-1 block text-xs font-medium text-[#52525B] dark:text-zinc-300"
               >
-                {mode === "forgot"
-                  ? "Confirm new password"
-                  : "Confirm password"}
+                Confirm password
               </label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
@@ -559,7 +546,7 @@ export function AuthModal() {
             </div>
           )}
 
-          {isSupabaseConfigured && confirmationEmail && mode === "signin" && (
+          {confirmationEmail && mode === "signin" && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E4E1D8] bg-[#F8F7F4] px-3 py-2 text-xs dark:border-[#272F2F] dark:bg-[#0E1111]">
               <span className="text-[#52525B] dark:text-zinc-400">
                 Didn&apos;t get the email?
@@ -578,7 +565,7 @@ export function AuthModal() {
 
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || !isSupabaseConfigured}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] py-2.5 text-sm font-semibold text-white hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -586,9 +573,7 @@ export function AuthModal() {
               ? "Sign In"
               : mode === "signup"
                 ? "Create Account"
-                : isSupabaseConfigured
-                  ? "Send Recovery Link"
-                  : "Reset Password"}
+                : "Send Recovery Link"}
           </button>
         </form>
 

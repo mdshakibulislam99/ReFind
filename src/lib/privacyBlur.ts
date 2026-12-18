@@ -1,5 +1,6 @@
 import jsQR from "jsqr";
 import { detectUserInChina } from "@/lib/geo";
+import { getSupabaseClient } from "@/lib/supabase";
 
 export interface RedactionRegion {
   id: string;
@@ -631,6 +632,25 @@ export interface BackendRedactionResult {
   privateMatchRef?: string;
 }
 
+async function getPrivateDocsAuthHeaders(
+  includeJson = false,
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJson) {
+    headers["Content-Type"] = "application/json";
+  }
+  try {
+    const client = getSupabaseClient();
+    const token = (await client?.auth.getSession())?.data.session?.access_token;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // No active Supabase session
+  }
+  return headers;
+}
+
 export async function stagePrivateMatchDoc(
   originalDataUrl: string,
 ): Promise<string | null> {
@@ -639,7 +659,7 @@ export async function stagePrivateMatchDoc(
   try {
     const res = await fetch("/api/private-docs/stage", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getPrivateDocsAuthHeaders(true),
       body: JSON.stringify({ imageBase64: base64, mimeType }),
     });
     if (!res.ok) return null;
@@ -674,7 +694,7 @@ export async function bindPrivateMatchDoc(params: {
     if (!payload.privateMatchRef && !payload.imageBase64) return false;
     const res = await fetch("/api/private-docs/bind", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getPrivateDocsAuthHeaders(true),
       body: JSON.stringify(payload),
     });
     return res.ok;
@@ -689,6 +709,7 @@ export async function deletePrivateMatchDoc(reportId: string): Promise<void> {
   try {
     await fetch(`/api/private-docs/${encodeURIComponent(cleanId)}`, {
       method: "DELETE",
+      headers: await getPrivateDocsAuthHeaders(false),
     });
   } catch {
     // best-effort cleanup
@@ -719,7 +740,7 @@ export async function redactDocumentImageViaBackend(
     const inChina = await detectUserInChina().catch(() => false);
     const res = await fetch("/api/vision/redact-document-image", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getPrivateDocsAuthHeaders(true),
       body: JSON.stringify({
         imageBase64: base64,
         mimeType,

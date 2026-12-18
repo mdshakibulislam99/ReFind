@@ -54,3 +54,6 @@ app.*.map.json
 /supabase/.temp/
 /android/key.properties
 /android/*.jks
+
+# Private server-only unblurred ID match images
+.refind-private-match-docs/

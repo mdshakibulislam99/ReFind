@@ -23,7 +23,6 @@ import { ItemCard } from "@/components/ItemCard";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
-import { isSupabaseConfigured } from "@/lib/supabase";
 
 type MeTab = "reports" | "claims" | "saved";
 
@@ -275,7 +274,7 @@ export function MePage() {
 
               <div className="min-w-0 flex-1">
                 <h1 className="truncate text-lg font-bold tracking-tight text-[#18181B] sm:text-xl dark:text-white">
-                  {user.isGuest ? "Guest Account" : user.name}
+                  {user.isGuest ? "Not signed in" : user.name}
                 </h1>
                 {user.isGuest ? (
                   <p className="mt-0.5 text-xs leading-relaxed text-[#52525B] sm:text-sm dark:text-zinc-400">
@@ -529,7 +528,7 @@ export function MePage() {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-[#18181B] dark:text-white">
-                    Guest session
+                    Sign in required
                   </p>
                   <p className="mt-0.5 text-xs text-[#52525B] dark:text-zinc-400">
                     Sign in to set a display name and sync across devices.
@@ -723,21 +722,19 @@ export function MePage() {
                   >
                     {passwordOpen ? "Cancel" : "Change"}
                   </button>
-                  {isSupabaseConfigured && (
-                    <button
-                      type="button"
-                      disabled={sendingReset}
-                      onClick={() => void handleSendPasswordReset()}
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-3 text-xs font-semibold text-[#52525B] transition hover:bg-[#F8F7F4] disabled:opacity-50 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300 dark:hover:bg-[#1D2424]"
-                    >
-                      {sendingReset ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Mail className="h-3.5 w-3.5" />
-                      )}
-                      <span>Reset email</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={sendingReset}
+                    onClick={() => void handleSendPasswordReset()}
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-3 text-xs font-semibold text-[#52525B] transition hover:bg-[#F8F7F4] disabled:opacity-50 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300 dark:hover:bg-[#1D2424]"
+                  >
+                    {sendingReset ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5" />
+                    )}
+                    <span>Reset email</span>
+                  </button>
                 </div>
               </div>
 

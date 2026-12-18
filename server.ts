@@ -752,6 +752,7 @@ async function callBigModelJsonWithRetry(params: {
   label: string;
   jsonMode?: boolean;
   disableThinking?: boolean;
+  onModelUsed?: (model: string) => void;
 }): Promise<Record<string, unknown>> {
   const apiKey = (process.env.ZHIPU_API_KEY ?? "").trim();
   if (!apiKey) {
@@ -859,6 +860,7 @@ async function callBigModelJsonWithRetry(params: {
         }
 
         const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+        params.onModelUsed?.(activeModel);
         return parsed;
       } catch (err) {
         if (isNonRetriableBigModelError(err)) {
@@ -983,10 +985,14 @@ async function verifyPairWithBigModel(params: {
     const titleNote = params.candidateTitle
       ? ` Candidate reported title: "${params.candidateTitle}".`
       : "";
+    let usedModel = model;
     const parsed = await callBigModelJsonWithRetry({
       model,
       maxTokens: 1024,
       label: "BigModel response",
+      onModelUsed: (m) => {
+        usedModel = m;
+      },
       content: [
         {
           type: "image_url",
@@ -1003,7 +1009,7 @@ async function verifyPairWithBigModel(params: {
     if (typeof parsed.is_same_item !== "boolean") {
       throw new Error("BigModel response omitted is_same_item.");
     }
-    return normalizeVerdict(parsed, model);
+    return normalizeVerdict(parsed, usedModel);
   }
 
   throw new Error("No image supplied for BigModel verification.");
@@ -1179,11 +1185,15 @@ async function classifyCategoryWithBigModel(params: {
   mimeType: "image/jpeg" | "image/png" | "image/webp";
 }): Promise<{ category: (typeof ALLOWED_ITEM_CATEGORIES)[number]; item_label: string; model: string }> {
   const model = getBigModelForCategory();
+  let usedModel = model;
   const parsed = await callBigModelJsonWithRetry({
     model,
     maxTokens: 160,
     label: "BigModel category classification",
     disableThinking: true,
+    onModelUsed: (m) => {
+      usedModel = m;
+    },
     content: [
       {
         type: "image_url",
@@ -1200,7 +1210,7 @@ async function classifyCategoryWithBigModel(params: {
   return {
     category: normalizeItemCategory(parsed.category),
     item_label: String(parsed.item_label ?? "").trim().slice(0, 100),
-    model,
+    model: usedModel,
   };
 }
 
@@ -2166,6 +2176,13 @@ interface StoredImageEntry {
   buffer: Buffer;
   mimeType: string;
   createdAt: number;
+  ownerId?: string | null;
+}
+
+interface PrivateMatchDocEntry {
+  buffer: Buffer;
+  mimeType: string;
+  ownerId: string | null;
 }
 
 const PRIVATE_ORIGINAL_TTL_MS = 10 * 60 * 1000;
@@ -2178,11 +2195,102 @@ const privateOriginalDocs = new Map<string, StoredImageEntry>();
 // Staged unblurred ID/document originals awaiting report publication binding (server-only, NEVER served via GET).
 const stagedMatchDocs = new Map<string, StoredImageEntry>();
 // In-memory cache of bound reportId -> unblurred document image for server-side AI matching only.
-const privateMatchDocCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+const privateMatchDocCache = new Map<string, PrivateMatchDocEntry>();
 // Short-lived store for AI-blurred output images ready for automatic frontend download.
 const redactedDocImages = new Map<string, StoredImageEntry>();
 
-const PRIVATE_MATCH_DOCS_DIR = path.join(__dirname, ".refind-private-match-docs");
+const PRIVATE_MATCH_DOCS_DIR = path.resolve(
+  (process.env.PRIVATE_DOCS_DIR ?? "").trim() ||
+    path.join(__dirname, ".refind-private-match-docs"),
+);
+
+function getSupabaseServerConfig(): {
+  origin: string;
+  anonKey: string;
+} | null {
+  const rawUrl = (
+    process.env.VITE_SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    ""
+  ).trim();
+  const rawKey = (
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
+
+  const looksPlaceholder = (val: string) => {
+    const lower = val.toLowerCase();
+    return (
+      !val ||
+      lower.includes("your-project") ||
+      lower.includes("your-public-anon-key") ||
+      lower.includes("your-anon-key") ||
+      lower.includes("placeholder") ||
+      lower.includes("example.com")
+    );
+  };
+
+  if (looksPlaceholder(rawUrl) || looksPlaceholder(rawKey) || rawKey.length < 24) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return { origin: parsed.origin, anonKey: rawKey };
+  } catch {
+    return null;
+  }
+}
+
+async function verifySupabaseUserFromRequest(req: Request): Promise<{
+  configured: boolean;
+  userId: string | null;
+}> {
+  const cfg = getSupabaseServerConfig();
+  if (!cfg) {
+    return { configured: false, userId: null };
+  }
+  const authHeader =
+    typeof req.headers.authorization === "string"
+      ? req.headers.authorization.trim()
+      : "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return { configured: true, userId: null };
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token || token === cfg.anonKey) {
+    return { configured: true, userId: null };
+  }
+  try {
+    const res = await fetch(`${cfg.origin}/auth/v1/user`, {
+      method: "GET",
+      headers: {
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${token}`,
+      },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      return { configured: true, userId: null };
+    }
+    const payload = (await res.json().catch(() => null)) as {
+      id?: unknown;
+    } | null;
+    const userId =
+      typeof payload?.id === "string" && payload.id.trim()
+        ? payload.id.trim()
+        : null;
+    return { configured: true, userId };
+  } catch {
+    return { configured: true, userId: null };
+  }
+}
 
 function ensurePrivateMatchDocsDir() {
   if (!fs.existsSync(PRIVATE_MATCH_DOCS_DIR)) {
@@ -2194,34 +2302,85 @@ function hashReportIdForFile(reportId: string): string {
   return crypto.createHash("sha256").update(reportId).digest("hex").slice(0, 32);
 }
 
-function stagePrivateMatchDocBuffer(buffer: Buffer, mimeType: string): string {
+function resolvePrivateDocPath(
+  key: string,
+  ext: ".bin" | ".json",
+): string | null {
+  if (!/^[0-9a-f]{32}$/.test(key)) return null;
+  const resolved = path.resolve(PRIVATE_MATCH_DOCS_DIR, `${key}${ext}`);
+  if (!resolved.startsWith(PRIVATE_MATCH_DOCS_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function stagePrivateMatchDocBuffer(
+  buffer: Buffer,
+  mimeType: string,
+  ownerId: string | null = null,
+): string {
   pruneImageStore(stagedMatchDocs, STAGED_MATCH_DOC_TTL_MS);
   const ref = crypto.randomUUID();
   stagedMatchDocs.set(ref, {
     buffer,
     mimeType,
     createdAt: Date.now(),
+    ownerId,
   });
   return ref;
+}
+
+function getPrivateMatchDocRecordInfo(reportId: string): {
+  exists: boolean;
+  ownerId: string | null;
+} {
+  const cleanId = reportId.trim();
+  if (!cleanId || cleanId.length > 160) {
+    return { exists: false, ownerId: null };
+  }
+  const cached = privateMatchDocCache.get(cleanId);
+  if (cached) {
+    return { exists: true, ownerId: cached.ownerId ?? null };
+  }
+  try {
+    const key = hashReportIdForFile(cleanId);
+    const binPath = resolvePrivateDocPath(key, ".bin");
+    const metaPath = resolvePrivateDocPath(key, ".json");
+    if (!binPath || !fs.existsSync(binPath)) {
+      return { exists: false, ownerId: null };
+    }
+    let ownerId: string | null = null;
+    if (metaPath && fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+        ownerId?: unknown;
+      };
+      if (typeof meta.ownerId === "string" && meta.ownerId.trim()) {
+        ownerId = meta.ownerId.trim();
+      }
+    }
+    return { exists: true, ownerId };
+  } catch {
+    return { exists: false, ownerId: null };
+  }
 }
 
 function savePrivateMatchDocForReport(
   reportId: string,
   buffer: Buffer,
   mimeType: string,
+  ownerId: string | null = null,
 ) {
   const cleanId = reportId.trim();
   if (!cleanId || cleanId.length > 160) return;
-  privateMatchDocCache.set(cleanId, { buffer, mimeType });
+  privateMatchDocCache.set(cleanId, { buffer, mimeType, ownerId });
   try {
     ensurePrivateMatchDocsDir();
     const key = hashReportIdForFile(cleanId);
-    fs.writeFileSync(path.join(PRIVATE_MATCH_DOCS_DIR, `${key}.bin`), buffer, {
-      mode: 0o600,
-    });
+    const binPath = resolvePrivateDocPath(key, ".bin");
+    const metaPath = resolvePrivateDocPath(key, ".json");
+    if (!binPath || !metaPath) return;
+    fs.writeFileSync(binPath, buffer, { mode: 0o600 });
     fs.writeFileSync(
-      path.join(PRIVATE_MATCH_DOCS_DIR, `${key}.json`),
-      JSON.stringify({ mimeType, savedAt: Date.now() }),
+      metaPath,
+      JSON.stringify({ mimeType, savedAt: Date.now(), ownerId }),
       { mode: 0o600 },
     );
   } catch (err) {
@@ -2246,18 +2405,23 @@ function loadPrivateMatchDocForReport(
   }
   try {
     const key = hashReportIdForFile(cleanId);
-    const binPath = path.join(PRIVATE_MATCH_DOCS_DIR, `${key}.bin`);
-    const metaPath = path.join(PRIVATE_MATCH_DOCS_DIR, `${key}.json`);
-    if (!fs.existsSync(binPath)) return null;
+    const binPath = resolvePrivateDocPath(key, ".bin");
+    const metaPath = resolvePrivateDocPath(key, ".json");
+    if (!binPath || !fs.existsSync(binPath)) return null;
     const buffer = fs.readFileSync(binPath);
     let mimeType = "image/jpeg";
-    if (fs.existsSync(metaPath)) {
+    let ownerId: string | null = null;
+    if (metaPath && fs.existsSync(metaPath)) {
       const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
         mimeType?: string;
+        ownerId?: unknown;
       };
       if (typeof meta.mimeType === "string") mimeType = meta.mimeType;
+      if (typeof meta.ownerId === "string" && meta.ownerId.trim()) {
+        ownerId = meta.ownerId.trim();
+      }
     }
-    privateMatchDocCache.set(cleanId, { buffer, mimeType });
+    privateMatchDocCache.set(cleanId, { buffer, mimeType, ownerId });
     return { base64: buffer.toString("base64"), mimeType };
   } catch {
     return null;
@@ -2270,10 +2434,10 @@ function deletePrivateMatchDocForReport(reportId: string) {
   privateMatchDocCache.delete(cleanId);
   try {
     const key = hashReportIdForFile(cleanId);
-    const binPath = path.join(PRIVATE_MATCH_DOCS_DIR, `${key}.bin`);
-    const metaPath = path.join(PRIVATE_MATCH_DOCS_DIR, `${key}.json`);
-    if (fs.existsSync(binPath)) fs.unlinkSync(binPath);
-    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+    const binPath = resolvePrivateDocPath(key, ".bin");
+    const metaPath = resolvePrivateDocPath(key, ".json");
+    if (binPath && fs.existsSync(binPath)) fs.unlinkSync(binPath);
+    if (metaPath && fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
   } catch {
     // ignore cleanup failures
   }
@@ -2628,7 +2792,12 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
     const originalBuffer = storedOriginal.buffer;
     const origBase64 = originalBuffer.toString("base64");
     // Stage a private server-only copy for accurate AI visual matching (never returned publicly)
-    const privateMatchRef = stagePrivateMatchDocBuffer(originalBuffer, mimeType);
+    const authInfo = await verifySupabaseUserFromRequest(req);
+    const privateMatchRef = stagePrivateMatchDocBuffer(
+      originalBuffer,
+      mimeType,
+      authInfo.userId,
+    );
     const meta = await sharp(originalBuffer).rotate().metadata().catch(() => null);
     const imgW = meta?.width;
     const imgH = meta?.height;
@@ -2854,7 +3023,18 @@ async function startServer() {
   });
 
   // Private server-only unblurred document store for AI matching (never served via GET).
-  app.post("/api/private-docs/stage", (req, res) => {
+  app.post("/api/private-docs/stage", async (req, res) => {
+    const auth = await verifySupabaseUserFromRequest(req);
+    if (!auth.configured) {
+      res.status(503).json({
+        error: "Online authentication service is not configured.",
+      });
+      return;
+    }
+    if (!auth.userId) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
     const body = (req.body ?? {}) as {
       imageBase64?: unknown;
       mimeType?: unknown;
@@ -2869,11 +3049,23 @@ async function startServer() {
     const ref = stagePrivateMatchDocBuffer(
       Buffer.from(imageBase64, "base64"),
       mimeType,
+      auth.userId,
     );
     res.json({ privateMatchRef: ref });
   });
 
-  app.post("/api/private-docs/bind", (req, res) => {
+  app.post("/api/private-docs/bind", async (req, res) => {
+    const auth = await verifySupabaseUserFromRequest(req);
+    if (!auth.configured) {
+      res.status(503).json({
+        error: "Online authentication service is not configured.",
+      });
+      return;
+    }
+    if (!auth.userId) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
     const body = (req.body ?? {}) as {
       reportId?: unknown;
       privateMatchRef?: unknown;
@@ -2886,13 +3078,31 @@ async function startServer() {
       res.status(400).json({ error: "Valid reportId is required." });
       return;
     }
+    const existing = getPrivateMatchDocRecordInfo(reportId);
+    if (
+      existing.exists &&
+      existing.ownerId &&
+      existing.ownerId !== auth.userId
+    ) {
+      res.status(403).json({ error: "Not authorized to update this report." });
+      return;
+    }
     const ref =
       typeof body.privateMatchRef === "string" ? body.privateMatchRef.trim() : "";
     if (ref && UUID_REGEX.test(ref)) {
       pruneImageStore(stagedMatchDocs, STAGED_MATCH_DOC_TTL_MS);
       const staged = stagedMatchDocs.get(ref);
       if (staged) {
-        savePrivateMatchDocForReport(reportId, staged.buffer, staged.mimeType);
+        if (staged.ownerId && staged.ownerId !== auth.userId) {
+          res.status(403).json({ error: "Not authorized to claim this document." });
+          return;
+        }
+        savePrivateMatchDocForReport(
+          reportId,
+          staged.buffer,
+          staged.mimeType,
+          auth.userId,
+        );
         stagedMatchDocs.delete(ref);
         res.json({ ok: true });
         return;
@@ -2905,6 +3115,7 @@ async function startServer() {
         reportId,
         Buffer.from(imageBase64, "base64"),
         normalizeMimeType(body.mimeType),
+        auth.userId,
       );
       res.json({ ok: true });
       return;
@@ -2912,12 +3123,34 @@ async function startServer() {
     res.status(404).json({ error: "Staged private document not found." });
   });
 
-  app.delete("/api/private-docs/:reportId", (req, res) => {
+  app.delete("/api/private-docs/:reportId", async (req, res) => {
+    const auth = await verifySupabaseUserFromRequest(req);
+    if (!auth.configured) {
+      res.status(503).json({
+        error: "Online authentication service is not configured.",
+      });
+      return;
+    }
+    if (!auth.userId) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
     const reportId =
       typeof req.params.reportId === "string" ? req.params.reportId.trim() : "";
-    if (reportId) {
-      deletePrivateMatchDocForReport(reportId);
+    if (!reportId || reportId.length > 160) {
+      res.status(400).json({ error: "Valid reportId is required." });
+      return;
     }
+    const existing = getPrivateMatchDocRecordInfo(reportId);
+    if (!existing.exists) {
+      res.json({ ok: true });
+      return;
+    }
+    if (existing.ownerId && existing.ownerId !== auth.userId) {
+      res.status(403).json({ error: "Not authorized to delete this document." });
+      return;
+    }
+    deletePrivateMatchDocForReport(reportId);
     res.json({ ok: true });
   });
 
@@ -3480,48 +3713,13 @@ async function startServer() {
   });
 
   app.post("/api/supabase/browse-reports", async (req, res) => {
-    const rawUrl = (
-      process.env.VITE_SUPABASE_URL ||
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      process.env.SUPABASE_URL ||
-      ""
-    ).trim();
-    const rawKey = (
-      process.env.VITE_SUPABASE_ANON_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      process.env.SUPABASE_ANON_KEY ||
-      ""
-    ).trim();
-
-    const looksPlaceholder = (val: string) => {
-      const lower = val.toLowerCase();
-      return (
-        !val ||
-        lower.includes("your-project") ||
-        lower.includes("your-public-anon-key") ||
-        lower.includes("your-anon-key") ||
-        lower.includes("placeholder") ||
-        lower.includes("example.com")
-      );
-    };
-
-    if (looksPlaceholder(rawUrl) || looksPlaceholder(rawKey) || rawKey.length < 24) {
+    const cfg = getSupabaseServerConfig();
+    if (!cfg) {
       res.status(503).json({ error: "Supabase is not configured." });
       return;
     }
-
-    let endpoint: string;
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        res.status(503).json({ error: "Invalid Supabase URL." });
-        return;
-      }
-      endpoint = `${parsed.origin}/functions/v1/browse-reports`;
-    } catch {
-      res.status(503).json({ error: "Invalid Supabase URL." });
-      return;
-    }
+    const rawKey = cfg.anonKey;
+    const endpoint = `${cfg.origin}/functions/v1/browse-reports`;
 
     const before =
       typeof req.body?.before === "string" ? req.body.before.slice(0, 64) : undefined;

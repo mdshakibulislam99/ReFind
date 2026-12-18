@@ -46,7 +46,6 @@ import {
   stagePrivateMatchDoc,
   type DocumentPrivacyScan,
 } from "@/lib/privacyBlur";
-import { isSupabaseConfigured } from "@/lib/supabase";
 import {
   ITEM_COLORS,
   categoryLabel,
@@ -735,7 +734,7 @@ function ReportModalInner({
         return;
       }
     }
-    if (user.isGuest && isSupabaseConfigured) {
+    if (user.isGuest) {
       setAuthModalOpen(true);
       showValidationError("Sign in or create an account to publish reports.");
       return;
@@ -883,7 +882,7 @@ function ReportModalInner({
         createdAt: editingReport?.createdAt ?? nowIso,
         updatedAt: nowIso,
         routeZoneIds: editingReport?.routeZoneIds ?? [],
-        reporterName: user.isGuest ? "You" : user.name,
+        reporterName: user.name,
         reporterId: user.id,
         isMine: true,
         verificationQuestion:
@@ -1134,7 +1133,7 @@ function ReportModalInner({
           ref={scrollBodyRef}
           className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-7"
         >
-          {user.isGuest && isSupabaseConfigured && (
+          {user.isGuest && (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/20 bg-[#E6F4F1]/70 px-4 py-3 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-200">
               <span>
                 Sign in to save your report and enable AI photo matching.

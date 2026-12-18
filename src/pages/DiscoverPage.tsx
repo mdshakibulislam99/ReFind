@@ -114,6 +114,7 @@ export function DiscoverPage() {
     loading,
     loadingMore,
     hasMoreReports,
+    cloudError,
     loadMoreReports,
     userLocation,
     locationStatus,
@@ -790,11 +791,11 @@ export function DiscoverPage() {
             <div className="mt-6 rounded-2xl border border-dashed border-[#E4E1D8] bg-[#F8F7F4] px-6 py-16 text-center dark:border-[#272F2F] dark:bg-[#0E1111]">
               <Droplets className="mx-auto h-8 w-8 text-[#71717A]" />
               <p className="mt-3 text-base font-bold text-[#18181B] dark:text-white">
-                No matching items found
+                {cloudError ? "Online service unavailable" : "No matching items found"}
               </p>
               <p className="mt-1 text-sm text-[#52525B] dark:text-zinc-400">
-                Try clearing some filters or post a report so neighbors can keep
-                an eye out.
+                {cloudError ??
+                  "Try clearing some filters or post a report so neighbors can keep an eye out."}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                 <button

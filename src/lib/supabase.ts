@@ -1117,69 +1117,6 @@ export async function verifyCompositeWithAi(params: {
   return parseAiVerdict(payload);
 }
 
-export async function matchProductsWithAi(params: {
-  queryImageBase64: string;
-  queryMimeType?: string;
-  areaCoords?: { lat: number; lng: number };
-  candidates: Array<{
-    id: string;
-    title: string;
-    imageBase64: string;
-    mimeType?: string;
-    compositeImageBase64?: string;
-  }>;
-}): Promise<{
-  verdicts: Record<string, AiMatchVerdict>;
-  failedCount: number;
-  error?: string;
-}> {
-  const inChina = params.areaCoords
-    ? isInChinaLocation(params.areaCoords.lat, params.areaCoords.lng)
-    : await detectUserInChina();
-  const res = await fetch("/api/vision/match", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      queryImageBase64: params.queryImageBase64,
-      queryMimeType: params.queryMimeType ?? "image/jpeg",
-      candidates: params.candidates.map((c) => ({
-        id: c.id,
-        title: c.title,
-        imageBase64: c.imageBase64,
-        mimeType: c.mimeType ?? "image/jpeg",
-        ...(c.compositeImageBase64
-          ? { compositeImageBase64: c.compositeImageBase64 }
-          : {}),
-      })),
-      preferBigModel: inChina,
-      region: inChina ? "CN" : "GLOBAL",
-    }),
-  });
-
-  const payload = (await res.json()) as {
-    results?: Array<{ id: string; verdict: Record<string, unknown> }>;
-    failedCount?: number;
-    error?: string;
-  };
-
-  if (!res.ok) {
-    throw new Error(payload.error || "AI product matching failed.");
-  }
-
-  const verdicts: Record<string, AiMatchVerdict> = {};
-  for (const row of payload.results ?? []) {
-    if (row?.id && row.verdict) {
-      verdicts[row.id] = parseAiVerdict(row.verdict);
-    }
-  }
-
-  return {
-    verdicts,
-    failedCount: Number(payload.failedCount ?? 0),
-    error: payload.error,
-  };
-}
-
 export async function syncClaimMutation(params: {
   userId: string;
   report: ItemReport;
