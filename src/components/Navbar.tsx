@@ -2,9 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   Bell,
-  Briefcase,
   Compass,
-  MapPin,
   MessageSquare,
   Moon,
   Plus,
@@ -18,16 +16,15 @@ import { formatRelativeTime } from "@/lib/geo";
 const DESKTOP_NAV_ITEMS = [
   { href: "/", label: "Discover", icon: Compass },
   { href: "/match", label: "AI Match", icon: ScanSearch },
-  { href: "/map", label: "Map & Routes", icon: MapPin },
   { href: "/messages", label: "Messages", icon: MessageSquare },
-  { href: "/my-cases", label: "My Cases", icon: Briefcase },
+  { href: "/me", label: "Me", icon: User },
 ];
 
 const MOBILE_NAV_ITEMS = [
   { href: "/", mobileLabel: "Discover", icon: Compass },
   { href: "/match", mobileLabel: "Match", icon: ScanSearch },
-  { href: "/map", mobileLabel: "Map", icon: MapPin },
-  { href: "/my-cases", mobileLabel: "Cases", icon: Briefcase },
+  { href: "/messages", mobileLabel: "Messages", icon: MessageSquare },
+  { href: "/me", mobileLabel: "Me", icon: User },
 ];
 
 export function Navbar() {
@@ -113,7 +110,7 @@ export function Navbar() {
 
   return (
     <>
-      <header className="border-b border-[#E4E1D8] bg-white/95 backdrop-blur-md md:sticky md:top-0 md:z-40 dark:border-[#272F2F] dark:bg-[#151A1A]/95">
+      <header className="fixed top-0 left-0 right-0 z-40 border-b border-[#E4E1D8] bg-white/95 backdrop-blur-md dark:border-[#272F2F] dark:bg-[#151A1A]/95">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 md:h-16">
           <div className="flex h-full items-center gap-7 lg:gap-9">
             <Link
@@ -180,23 +177,6 @@ export function Navbar() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5">
-            <Link
-              to="/messages"
-              aria-label="Messages"
-              className={`relative flex h-8 w-8 items-center justify-center rounded-lg border transition md:hidden ${
-                pathname.startsWith("/messages")
-                  ? "border-[#0F766E]/40 bg-[#E6F4F1] text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                  : "border-[#E4E1D8] bg-white text-[#52525B] hover:bg-[#F8F7F4] hover:text-[#18181B] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300 dark:hover:bg-[#1D2424]"
-              }`}
-            >
-              <MessageSquare className="h-4 w-4" />
-              {unreadMessagesCount > 0 && (
-                <span className="tabular-nums absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#C2410C] px-1 text-[10px] font-bold text-white">
-                  {unreadMessagesCount > 9 ? "9+" : unreadMessagesCount}
-                </span>
-              )}
-            </Link>
-
             <div ref={notifContainerRef} className="relative">
               <button
                 type="button"
@@ -317,7 +297,7 @@ export function Navbar() {
               </button>
             ) : (
               <Link
-                to="/my-cases"
+                to="/me"
                 className="inline-flex h-8 items-center gap-2 rounded-lg border border-[#E4E1D8] bg-white px-2 text-xs font-medium text-[#18181B] hover:bg-[#F8F7F4] sm:h-9 sm:px-2.5 sm:text-sm dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
               >
                 <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#0F766E] text-[11px] font-bold text-white sm:h-6 sm:w-6 sm:text-xs">
@@ -382,6 +362,8 @@ export function Navbar() {
           {MOBILE_NAV_ITEMS.slice(2).map((item) => {
             const active = pathname.startsWith(item.href);
             const Icon = item.icon;
+            const showUnread =
+              item.href === "/messages" && unreadMessagesCount > 0;
             return (
               <Link
                 key={item.href}
@@ -392,7 +374,14 @@ export function Navbar() {
                     : "text-[#71717A] dark:text-zinc-400"
                 }`}
               >
-                <Icon className="h-5 w-5" />
+                <span className="relative inline-flex">
+                  <Icon className="h-5 w-5" />
+                  {showUnread && (
+                    <span className="tabular-nums absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#C2410C] px-1 text-[10px] font-bold text-white">
+                      {unreadMessagesCount > 9 ? "9+" : unreadMessagesCount}
+                    </span>
+                  )}
+                </span>
                 <span>{item.mobileLabel}</span>
               </Link>
             );

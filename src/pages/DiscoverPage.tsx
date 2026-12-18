@@ -19,7 +19,6 @@ import {
   MapPin,
   Package,
   PawPrint,
-  ScanSearch,
   Search,
   Shirt,
   SlidersHorizontal,
@@ -44,7 +43,7 @@ import {
   formatReportLocation,
   geoDistanceMeters,
 } from "@/lib/geo";
-import { compressImageFile, getPhotoSrc, rankCandidates } from "@/lib/matching";
+import { compressImageFile, getPhotoSrc } from "@/lib/matching";
 import {
   FEATURED_CATEGORY_IDS,
   ITEM_CATEGORIES,
@@ -108,7 +107,6 @@ export function DiscoverPage() {
   const {
     reports,
     loading,
-    visitedStops,
     openReportModal,
   } = useRefind();
 
@@ -123,7 +121,6 @@ export function DiscoverPage() {
     null,
   );
 
-  const [heroPhotoPreview, setHeroPhotoPreview] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [moreCategoriesOpen, setMoreCategoriesOpen] = useState(false);
@@ -250,53 +247,6 @@ export function DiscoverPage() {
     }).length;
   }, [areaCenter, draftPoint, draftRadiusMeters, reports]);
 
-  const topSuggestion = useMemo(() => {
-    const myOpenLost = reports.filter(
-      (r) => r.isMine && r.type === "lost" && r.status === "open" && !r.flagged,
-    );
-    let best: {
-      source: (typeof myOpenLost)[number];
-      match: ReturnType<typeof rankCandidates>[number];
-    } | null = null;
-    for (const lost of myOpenLost) {
-      const ranked = rankCandidates(
-        {
-          reportId: lost.id,
-          targetType: "found",
-          category: lost.category,
-          colorName: lost.colorName,
-          brand: lost.brand,
-          keywords: `${lost.title} ${lost.description}`,
-          lat: lost.lat,
-          lng: lost.lng,
-          occurredAt: lost.occurredAt,
-          visitedStops,
-        },
-        reports,
-      );
-      if (ranked[0] && ranked[0].breakdown.combinedScore >= 55) {
-        best = { source: lost, match: ranked[0] };
-        break;
-      }
-    }
-    return best;
-  }, [reports, visitedStops]);
-
-  const featuredFound = useMemo(() => {
-    return (
-      reports.find(
-        (r) =>
-          r.type === "found" &&
-          r.status === "open" &&
-          !r.flagged &&
-          getPhotoSrc(r.photos[0]),
-      ) ??
-      reports.find((r) => r.status === "open" && getPhotoSrc(r.photos[0])) ??
-      reports[0] ??
-      null
-    );
-  }, [reports]);
-
   const mapPins = useMemo<CanvasPin[]>(
     () =>
       filteredReports.map((r) => ({
@@ -322,24 +272,16 @@ export function DiscoverPage() {
     return filteredReports[0] ?? null;
   }, [filteredReports, selectedPinReportId]);
 
-  async function handleQuickPhotoFile(
-    e: React.ChangeEvent<HTMLInputElement>,
-    redirectImmediately: boolean,
-  ) {
+  async function handleQuickPhotoFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingPhoto(true);
     try {
       const { dataUrl } = await compressImageFile(file);
-      setHeroPhotoPreview(dataUrl);
       if (typeof window !== "undefined") {
         window.sessionStorage.setItem(PENDING_MATCH_PHOTO_STORAGE_KEY, dataUrl);
       }
-      if (redirectImmediately) {
-        navigate("/match");
-      } else {
-        showToast("Photo ready — click Run Photo Match to scan", "success");
-      }
+      navigate("/match");
     } catch {
       showToast("Could not read that photo. Try JPEG, PNG, or WebP.", "error");
     } finally {
@@ -356,219 +298,199 @@ export function DiscoverPage() {
     }
   }
 
-  const leftComparePhoto =
-    heroPhotoPreview ??
-    (topSuggestion ? getPhotoSrc(topSuggestion.source.photos[0]) : null) ??
-    "/images/item_earbuds_found.jpg";
-
-  const rightCompareReport = topSuggestion?.match.report ?? featuredFound;
-  const rightComparePhoto =
-    (rightCompareReport ? getPhotoSrc(rightCompareReport.photos[0]) : null) ??
-    "/images/item_headphones_lost.jpg";
-
-  const matchHeadlineScore = heroPhotoPreview
-    ? null
-    : topSuggestion
-      ? topSuggestion.match.breakdown.combinedScore
-      : 94;
-
-  const verifyHref = heroPhotoPreview
-    ? "/match"
-    : topSuggestion
-      ? `/match?reportId=${encodeURIComponent(topSuggestion.source.id)}`
-      : rightCompareReport
-        ? `/cases/${encodeURIComponent(rightCompareReport.id)}`
-        : "/match";
-
   return (
     <div>
-      <section className="bg-white dark:bg-[#151A1A]">
-        <div className="mx-auto max-w-7xl px-4 pt-3.5 pb-1 sm:px-6 sm:py-10 lg:py-12">
-          <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
-            <div className="space-y-2.5 sm:space-y-5 lg:col-span-7">
-              <div className="hidden space-y-2.5 sm:block">
-                <h1 className="text-balance text-3xl font-bold leading-[1.15] tracking-tight text-[#18181B] sm:text-4xl lg:text-[42px] dark:text-white">
-                  Lost something nearby?
-                  <br />
-                  Let&apos;s help bring it back.
+      <section className="relative overflow-hidden bg-white dark:bg-[#151A1A]">
+        {/* Layer 1: Desktop/tablet right-anchored background visual */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 hidden overflow-hidden sm:block"
+        >
+          <img
+            src="/assets/aistudio/image_a4b7e78c.png"
+            alt=""
+            referrerPolicy="no-referrer"
+            className="ml-auto h-full w-[66%] object-contain object-right lg:w-[58%] lg:object-cover lg:object-center dark:opacity-80 dark:brightness-90"
+          />
+        </div>
+
+        {/* Layer 2: Desktop/tablet directional canvas fade scrims */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 hidden sm:block bg-[linear-gradient(90deg,#ffffff_0%,#ffffff_37%,rgba(255,255,255,0.9)_48%,rgba(255,255,255,0.18)_62%,rgba(255,255,255,0)_74%)] dark:bg-[linear-gradient(90deg,#151a1a_0%,#151a1a_37%,rgba(21,26,26,0.92)_48%,rgba(21,26,26,0.45)_64%,rgba(21,26,26,0.18)_100%)]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 hidden h-6 bg-gradient-to-b from-white/70 to-transparent sm:block dark:from-[#151A1A]/70"
+        />
+
+        {/* Layer 3: Foreground copy, mobile side-by-side handover illustration & search */}
+        <div className="relative z-10 mx-auto max-w-7xl px-4 pt-3 pb-3.5 sm:px-6 sm:pt-11 sm:pb-12 lg:pt-14 lg:pb-16">
+          <div className="sm:max-w-xl">
+            <div className="flex items-center justify-between sm:block">
+              <div className="relative z-10 w-[46%] shrink-0 sm:w-auto">
+                <h1 className="text-[19px] font-bold leading-[1.12] tracking-tight text-[#18181B] min-[390px]:text-[21px] sm:text-balance sm:text-4xl sm:leading-[1.12] lg:text-[44px] dark:text-white">
+                  Lost something
+                  <br className="sm:hidden" /> nearby?
+                  <span className="hidden sm:inline">
+                    <br />
+                    Let&apos;s help bring it{" "}
+                    <span className="relative inline-block whitespace-nowrap">
+                      back
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 110 14"
+                        fill="none"
+                        preserveAspectRatio="none"
+                        className="pointer-events-none absolute -bottom-1.5 left-0 h-3 w-full text-[#10B981] dark:text-teal-400"
+                      >
+                        <path
+                          d="M2 10.5C32 4.5 74 2.5 108 7.5"
+                          stroke="currentColor"
+                          strokeWidth="4.2"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </span>
+                    .
+                  </span>
                 </h1>
-                <p className="max-w-xl text-sm leading-relaxed text-[#52525B] sm:text-[15px] dark:text-zinc-400">
+
+                {/* Mobile clean subtitle matching reference mockup */}
+                <p className="mt-1.5 whitespace-nowrap text-[11.5px] font-medium leading-[1.3] text-[#52525B] min-[390px]:text-[12.5px] sm:hidden dark:text-zinc-300">
+                  Let&apos;s help bring it{" "}
+                  <span className="relative inline-block font-semibold text-[#18181B] dark:text-white">
+                    back
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 110 14"
+                      fill="none"
+                      preserveAspectRatio="none"
+                      className="pointer-events-none absolute -bottom-1 left-0 h-1.5 w-full text-[#10B981] dark:text-teal-400"
+                    >
+                      <path
+                        d="M2 10.5C32 4.5 74 2.5 108 7.5"
+                        stroke="currentColor"
+                        strokeWidth="4.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </span>
+                  .
+                </p>
+
+                {/* Desktop/tablet description */}
+                <p className="mt-4 hidden max-w-lg text-[15px] leading-relaxed text-[#52525B] sm:block dark:text-zinc-300">
                   Search nearby community reports, filter by transit route, or
-                  upload a photo for side-by-side AI visual matching.
+                  upload a photo for AI matching.
                 </p>
               </div>
 
-              <form
-                onSubmit={handleHeroSearchSubmit}
-                className="flex items-stretch gap-2"
+              {/* Mobile side-by-side full uncropped handover visual with organic curved frame */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none relative -mr-2 -ml-3 min-w-0 flex-1 sm:hidden"
               >
-                <div className="flex h-11 min-w-0 flex-1 items-center rounded-xl border border-[#E4E1D8] bg-white px-3.5 transition focus-within:border-[#0F766E] focus-within:ring-2 focus-within:ring-[#0F766E]/15 sm:h-12 dark:border-[#272F2F] dark:bg-[#151A1A] dark:focus-within:border-teal-500">
-                  <Search className="mr-2.5 h-4 w-4 shrink-0 text-[#71717A]" />
-                  <input
-                    type="search"
-                    enterKeyHint="search"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search item, color, or stop..."
-                    className="min-w-0 flex-1 bg-transparent text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      aria-label="Clear search"
-                      onClick={() => setQuery("")}
-                      className="mr-1 rounded-md p-1 text-[#71717A] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:hover:bg-[#1D2424] dark:hover:text-white"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                  <label
-                    title="Upload photo to run AI Match"
-                    className="cursor-pointer rounded-lg p-1.5 text-[#52525B] transition hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
-                  >
-                    {uploadingPhoto ? (
-                      <Loader2 className="h-[18px] w-[18px] animate-spin text-[#0F766E]" />
-                    ) : (
-                      <Camera className="h-[18px] w-[18px]" />
-                    )}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={(e) => void handleQuickPhotoFile(e, true)}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-
-                <button
-                  type="submit"
-                  className="hidden shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#0D5E57] sm:inline-flex dark:bg-teal-600 dark:hover:bg-teal-500"
+                <svg
+                  width="0"
+                  height="0"
+                  className="pointer-events-none absolute h-0 w-0 overflow-hidden"
                 >
-                  <Search className="h-4 w-4 shrink-0" />
-                  <span>Search</span>
-                </button>
-              </form>
-            </div>
-
-            <div className="hidden sm:block lg:col-span-5">
-              <div className="rounded-2xl border border-[#E4E1D8] bg-white p-4 shadow-[0_6px_24px_-8px_rgba(24,24,27,0.08)] sm:p-5 dark:border-[#272F2F] dark:bg-[#151A1A]">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <ScanSearch className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
-                    <span className="text-sm font-bold text-[#18181B] dark:text-white">
-                      AI Photo Match
-                    </span>
-                  </div>
-
-                  {heroPhotoPreview ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHeroPhotoPreview(null);
-                        if (typeof window !== "undefined") {
-                          window.sessionStorage.removeItem(
-                            PENDING_MATCH_PHOTO_STORAGE_KEY,
-                          );
-                        }
-                      }}
-                      className="text-xs font-medium text-[#71717A] hover:text-[#18181B] dark:hover:text-white"
+                  <defs>
+                    <clipPath
+                      id="refind-mobile-hero-curve"
+                      clipPathUnits="objectBoundingBox"
                     >
-                      Reset photo
-                    </button>
-                  ) : (
-                    <label className="cursor-pointer text-xs font-medium text-[#0F766E] hover:underline dark:text-teal-400">
-                      Upload photo
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={(e) => void handleQuickPhotoFile(e, false)}
-                        className="hidden"
-                      />
-                    </label>
-                  )}
-                </div>
-
-                <div className="mt-3 rounded-xl border border-dashed border-[#D6D2C7] bg-[#FDFCF9] p-3 dark:border-[#303939] dark:bg-[#101414]">
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="group/slot cursor-pointer space-y-1.5">
-                      <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#1D2424]">
-                        <img
-                          src={leftComparePhoto}
-                          alt="Your item photo"
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover transition duration-200 group-hover/slot:scale-[1.03]"
-                        />
-                        <span className="absolute inset-0 flex items-center justify-center bg-zinc-950/35 text-[11px] font-semibold text-white opacity-0 transition group-hover/slot:opacity-100">
-                          Replace photo
-                        </span>
-                      </div>
-                      <p className="text-center text-[11px] font-medium text-[#52525B] dark:text-zinc-400">
-                        Your Photo
-                      </p>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={(e) => void handleQuickPhotoFile(e, false)}
-                        className="hidden"
-                      />
-                    </label>
-
-                    <Link
-                      to={
-                        rightCompareReport
-                          ? `/cases/${encodeURIComponent(rightCompareReport.id)}`
-                          : "/match"
-                      }
-                      className="group/slot space-y-1.5"
-                    >
-                      <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#1D2424]">
-                        <img
-                          src={rightComparePhoto}
-                          alt={rightCompareReport?.title ?? "Found report"}
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover transition duration-200 group-hover/slot:scale-[1.03]"
-                        />
-                      </div>
-                      <p className="truncate text-center text-[11px] font-medium text-[#52525B] dark:text-zinc-400">
-                        {rightCompareReport
-                          ? `Found: ${rightCompareReport.locationNote}`
-                          : "Found Report"}
-                      </p>
-                    </Link>
-                  </div>
-                </div>
-
-                <div className="mt-3.5 flex items-center justify-between gap-3 rounded-xl bg-[#F8F7F4] px-3.5 py-2.5 dark:bg-[#1D2424]">
-                  <p className="text-xs font-semibold text-[#18181B] sm:text-[13px] dark:text-zinc-100">
-                    {heroPhotoPreview ? (
-                      <span className="text-[#0F766E] dark:text-teal-400">
-                        Photo loaded — ready for scan
-                      </span>
-                    ) : (
-                      <>
-                        <span className="tabular-nums font-bold text-[#0F766E] dark:text-teal-400">
-                          {matchHeadlineScore}%
-                        </span>{" "}
-                        Visual &amp; Route Match
-                      </>
-                    )}
-                  </p>
-                  <Link
-                    to={verifyHref}
-                    className="inline-flex shrink-0 items-center justify-center rounded-lg bg-[#0F766E] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
-                  >
-                    {heroPhotoPreview ? "Run Photo Match" : "Verify Ownership"}
-                  </Link>
+                      <path d="M 0.03,0.58 C 0.03,0.20 0.14,0.02 0.29,0.02 C 0.38,0.02 0.44,0.11 0.54,0.10 C 0.66,0.09 0.80,0.05 0.90,0.16 C 0.97,0.27 0.97,0.62 0.92,0.82 C 0.86,0.93 0.62,0.94 0.38,0.94 C 0.18,0.94 0.03,0.86 0.03,0.58 Z" />
+                    </clipPath>
+                  </defs>
+                </svg>
+                <div className="drop-shadow-[0_6px_16px_rgba(16,185,129,0.10)] dark:drop-shadow-[0_6px_16px_rgba(0,0,0,0.35)]">
+                  <img
+                    src="/assets/aistudio/image_a4b7e78c.png"
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-auto w-full object-contain [clip-path:url(#refind-mobile-hero-curve)] [mask-image:linear-gradient(90deg,transparent_0%,black_7%,black_100%)] dark:opacity-85 dark:brightness-90"
+                  />
                 </div>
               </div>
             </div>
+
+            <form
+              onSubmit={handleHeroSearchSubmit}
+              className="mt-2.5 flex items-stretch gap-2 sm:mt-5"
+            >
+              <div className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-[#E4E1D8] bg-white px-3 shadow-[0_4px_16px_-4px_rgba(24,24,27,0.08)] transition focus-within:border-[#0F766E] focus-within:ring-2 focus-within:ring-[#0F766E]/15 sm:h-12 sm:px-3.5 dark:border-[#272F2F] dark:bg-[#151A1A] dark:focus-within:border-teal-500">
+                <Search className="mr-2 h-4 w-4 shrink-0 text-[#71717A] sm:mr-2.5" />
+                <input
+                  type="search"
+                  enterKeyHint="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search item, color, or stop..."
+                  className="min-w-0 flex-1 bg-transparent text-[13px] text-[#18181B] placeholder:text-[#71717A] focus:outline-none sm:text-sm dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setQuery("")}
+                    className="mr-1 rounded-md p-1 text-[#71717A] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:hover:bg-[#1D2424] dark:hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+                <label
+                  title="Upload photo to run AI Match"
+                  className="cursor-pointer rounded-lg p-1.5 text-[#52525B] transition hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
+                >
+                  {uploadingPhoto ? (
+                    <Loader2 className="h-[18px] w-[18px] animate-spin text-[#0F766E]" />
+                  ) : (
+                    <Camera className="h-[18px] w-[18px]" />
+                  )}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleQuickPhotoFile(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#0F766E] px-3.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#0D5E57] sm:h-12 sm:px-5 dark:bg-teal-600 dark:hover:bg-teal-500"
+              >
+                <Search className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">Search</span>
+              </button>
+            </form>
           </div>
+        </div>
+
+        {/* Layer 4: Curved bottom wave transitioning into Recent Reports */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden leading-none"
+        >
+          <svg
+            viewBox="0 0 1440 48"
+            fill="none"
+            preserveAspectRatio="none"
+            className="block h-3 w-full sm:h-7 lg:h-9"
+          >
+            <path
+              d="M0 18C260 44 560 48 860 32C1100 19 1290 6 1440 16V48H0V18Z"
+              className="fill-white dark:fill-[#151A1A]"
+            />
+          </svg>
         </div>
       </section>
 
       <section
         id="recent-reports"
-        className="bg-white py-4 sm:py-9 dark:bg-[#151A1A]"
+        className="bg-white pt-1.5 pb-6 sm:pt-4 sm:pb-9 dark:bg-[#151A1A]"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
           {/* Section heading + desktop view toggle */}
@@ -615,8 +537,8 @@ export function DiscoverPage() {
             </div>
           </div>
 
-          {/* Primary filters: full-width non-scrolling status bar + balanced area/sort controls */}
-          <div className="mt-3 flex flex-col gap-2.5 md:mt-4 md:flex-row md:items-center md:justify-between">
+          {/* Primary filters: full-width non-scrolling status bar + compact area/sort controls */}
+          <div className="mt-2.5 flex flex-col gap-2 md:mt-4 md:flex-row md:items-center md:justify-between">
             <div
               role="tablist"
               aria-label="Filter by status"
@@ -631,14 +553,6 @@ export function DiscoverPage() {
                 ] as const
               ).map((tab) => {
                 const active = statusFilter === tab.id;
-                const activeStyle =
-                  tab.id === "all"
-                    ? "bg-[#18181B] text-white dark:bg-zinc-100 dark:text-zinc-900"
-                    : tab.id === "found"
-                      ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : tab.id === "lost"
-                        ? "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300"
-                        : "bg-white text-[#18181B] shadow-2xs dark:bg-[#1D2424] dark:text-white";
                 return (
                   <button
                     key={tab.id}
@@ -646,9 +560,9 @@ export function DiscoverPage() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setStatusFilter(tab.id)}
-                    className={`flex h-8 items-center justify-center whitespace-nowrap rounded-lg px-2 text-xs font-semibold transition md:px-3.5 ${
+                    className={`flex h-7 items-center justify-center whitespace-nowrap rounded-lg px-2 text-xs font-semibold transition sm:h-8 md:px-3.5 ${
                       active
-                        ? activeStyle
+                        ? "bg-[#0F766E] text-white shadow-2xs dark:bg-teal-600 dark:text-white"
                         : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
                     }`}
                   >
@@ -660,7 +574,7 @@ export function DiscoverPage() {
 
             <div className="grid grid-cols-2 gap-2 md:flex md:items-center">
               <div
-                className={`flex h-9 min-w-0 items-center overflow-hidden rounded-xl border transition ${
+                className={`flex h-8 min-w-0 items-center overflow-hidden rounded-xl border transition sm:h-9 ${
                   areaCenter
                     ? "border-[#0F766E] bg-[#E6F4F1] text-[#0F766E] dark:border-teal-600 dark:bg-[#0B2E2B] dark:text-teal-300"
                     : "border-[#E4E1D8] bg-white text-[#52525B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-300"
@@ -685,7 +599,7 @@ export function DiscoverPage() {
                     setDraftRadiusMeters(areaRadiusMeters);
                     setAreaModalOpen(true);
                   }}
-                  className="inline-flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-3 text-xs font-semibold md:justify-start"
+                  className="inline-flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-semibold sm:px-3 md:justify-start"
                 >
                   <MapPin className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">
@@ -709,7 +623,7 @@ export function DiscoverPage() {
                 )}
               </div>
 
-              <div className="flex h-9 min-w-0 items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-3 text-xs dark:border-[#272F2F] dark:bg-[#151A1A]">
+              <div className="flex h-8 min-w-0 items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-white px-2.5 text-xs sm:h-9 sm:px-3 dark:border-[#272F2F] dark:bg-[#151A1A]">
                 <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
                 <select
                   aria-label="Sort reports"
@@ -765,24 +679,24 @@ export function DiscoverPage() {
             </div>
           )}
 
-          {/* Structured category selector: compact 2x3 grid on mobile (All + Top 4 + More), single row on desktop */}
+          {/* Structured category selector: compact horizontal 2x3 capsule grid on mobile, single row on desktop */}
           <div
             role="group"
             aria-label="Filter by category"
-            className="mt-3 grid grid-cols-3 gap-1.5 border-b border-[#E4E1D8] pb-3.5 sm:mt-4 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:pb-4 dark:border-[#272F2F]"
+            className="mt-2.5 grid grid-cols-3 gap-1.5 border-b border-[#E4E1D8] pb-3 sm:mt-4 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:pb-4 dark:border-[#272F2F]"
           >
             <button
               type="button"
               aria-pressed={categoryFilter === "all"}
               onClick={() => setCategoryFilter("all")}
-              className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition sm:min-h-0 sm:flex-row sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+              className={`flex h-8 flex-row items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] transition sm:h-auto sm:px-3 sm:py-1.5 sm:text-xs ${
                 categoryFilter === "all"
                   ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                  : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
+                  : "border-[#ECE9E1] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
               }`}
             >
-              <LayoutGrid className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-              <span className="max-w-full truncate">All</span>
+              <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">All</span>
             </button>
 
             {featuredCategories.map((cat) => {
@@ -794,16 +708,14 @@ export function DiscoverPage() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => setCategoryFilter(cat.id)}
-                  className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition sm:min-h-0 sm:flex-row sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+                  className={`flex h-8 flex-row items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] transition sm:h-auto sm:px-3 sm:py-1.5 sm:text-xs ${
                     active
                       ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
+                      : "border-[#ECE9E1] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                  <span className="max-w-full truncate sm:hidden">
-                    {cat.shortLabel}
-                  </span>
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate sm:hidden">{cat.shortLabel}</span>
                   <span className="hidden whitespace-nowrap sm:inline">
                     {cat.label}
                   </span>
@@ -822,14 +734,14 @@ export function DiscoverPage() {
                   aria-haspopup="dialog"
                   aria-expanded={moreCategoriesOpen}
                   onClick={() => setMoreCategoriesOpen(true)}
-                  className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition sm:min-h-0 sm:flex-row sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+                  className={`flex h-8 flex-row items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] transition sm:h-auto sm:px-3 sm:py-1.5 sm:text-xs ${
                     isMoreActive
                       ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
+                      : "border-[#ECE9E1] bg-white font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
                   }`}
                 >
-                  <MoreIcon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
-                  <span className="max-w-full truncate sm:hidden">
+                  <MoreIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate sm:hidden">
                     {activeMoreCategory ? activeMoreCategory.shortLabel : "More"}
                   </span>
                   <span className="hidden whitespace-nowrap sm:inline">

@@ -103,22 +103,16 @@ export function Footer() {
                 AI Match
               </Link>
               <Link
-                to="/map"
-                className="w-fit text-sm text-[#52525B] transition hover:text-[#0F766E] dark:text-zinc-400 dark:hover:text-teal-400"
-              >
-                Map &amp; Routes
-              </Link>
-              <Link
                 to="/messages"
                 className="w-fit text-sm text-[#52525B] transition hover:text-[#0F766E] dark:text-zinc-400 dark:hover:text-teal-400"
               >
                 Messages
               </Link>
               <Link
-                to="/my-cases"
+                to="/me"
                 className="w-fit text-sm text-[#52525B] transition hover:text-[#0F766E] dark:text-zinc-400 dark:hover:text-teal-400"
               >
-                My Cases
+                Me &amp; Account
               </Link>
             </nav>
           </div>
@@ -139,7 +133,7 @@ export function Footer() {
                 </button>
               ) : (
                 <Link
-                  to="/my-cases"
+                  to="/me"
                   className="w-fit text-sm text-[#52525B] transition hover:text-[#0F766E] dark:text-zinc-400 dark:hover:text-teal-400"
                 >
                   Signed in as {user.name}

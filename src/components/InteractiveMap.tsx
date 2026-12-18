@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Loader2, LocateFixed, Search, X } from "lucide-react";
+import { Info, Loader2, LocateFixed, Minus, Plus, Search, X } from "lucide-react";
 import {
   DEFAULT_CENTER,
   detectUserInChina,
@@ -28,6 +28,8 @@ interface InteractiveMapProps {
   pins?: MapPin[];
   routePoints?: Array<{ lat: number; lng: number }>;
   radiusMeters?: number;
+  privacyRadiusMeters?: number;
+  privacyBadgeText?: string;
   selectedPoint?: { lat: number; lng: number } | null;
   onMapClick?: (point: { lat: number; lng: number; label: string }) => void;
   onPinClick?: (pinId: string) => void;
@@ -89,6 +91,7 @@ interface AMapOverlay {
 interface AMapMapInstance {
   setCenter: (lnglat: [number, number]) => void;
   setZoom: (zoom: number) => void;
+  getZoom?: () => number;
   setZoomAndCenter: (zoom: number, lnglat: [number, number]) => void;
   on: (
     event: string,
@@ -147,10 +150,12 @@ export function InteractiveMap({
   pins = [],
   routePoints = [],
   radiusMeters,
+  privacyRadiusMeters,
+  privacyBadgeText,
   selectedPoint,
   onMapClick,
   onPinClick,
-  heightClassName = "h-[360px]",
+  heightClassName = "h-[400px]",
   enableSearch = true,
   searchPlaceholder = "Search neighborhood, landmark, or address...",
 }: InteractiveMapProps) {
@@ -169,8 +174,8 @@ export function InteractiveMap({
   const [detectedInChina, setDetectedInChina] = useState<boolean>(() =>
     getInitialInChinaHint(),
   );
-  const [mapOverride, setMapOverride] = useState<"amap" | "osm" | null>(null);
-  const shouldUseAmap = mapOverride ? mapOverride === "amap" : detectedInChina;
+  const isChinaPoint = isInChinaLocation(center.lat, center.lng);
+  const shouldUseAmap = detectedInChina && isChinaPoint;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -198,7 +203,7 @@ export function InteractiveMap({
     latestZoomRef.current = zoom;
   }, [center, zoom]);
 
-  // Detect user's region (China -> AMap, outside China -> OpenStreetMap)
+  // Detect user's region for AMap SDK if configured
   useEffect(() => {
     let cancelled = false;
     void detectUserInChina().then((inChina) => {
@@ -282,7 +287,8 @@ export function InteractiveMap({
       const lMap = L.map(container, {
         center: [displayCenter.lat, displayCenter.lng],
         zoom: initZoom,
-        zoomControl: true,
+        zoomControl: false,
+        attributionControl: false,
       });
 
       if (useAmapTiles) {
@@ -290,13 +296,11 @@ export function InteractiveMap({
           "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
           {
             subdomains: ["1", "2", "3", "4"],
-            attribution: "&copy; 高德地图 AutoNavi",
             maxZoom: 18,
           },
         ).addTo(lMap);
       } else {
-        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          attribution: "&copy; OpenStreetMap contributors",
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
           maxZoom: 19,
         }).addTo(lMap);
       }
@@ -381,6 +385,21 @@ export function InteractiveMap({
         ov.setMap(null);
       }
       amapOverlaysRef.current = [];
+
+      if (privacyRadiusMeters && privacyRadiusMeters > 0) {
+        const haloCenter = pins[0] ?? center;
+        const circle = new AMap.Circle({
+          center: [haloCenter.lng, haloCenter.lat],
+          radius: privacyRadiusMeters,
+          strokeColor: "#10B981",
+          strokeWeight: 1.25,
+          strokeOpacity: 0.45,
+          fillColor: "#10B981",
+          fillOpacity: 0.16,
+        });
+        circle.setMap(map);
+        amapOverlaysRef.current.push(circle);
+      }
 
       if (selectedPoint && radiusMeters && radiusMeters > 0) {
         const circle = new AMap.Circle({
@@ -477,6 +496,19 @@ export function InteractiveMap({
         if (!group) return;
         group.clearLayers();
 
+        if (privacyRadiusMeters && privacyRadiusMeters > 0) {
+          const haloCenter = pins[0] ?? center;
+          const pt = toDisplay(haloCenter.lat, haloCenter.lng);
+          L.circle([pt.lat, pt.lng], {
+            radius: privacyRadiusMeters,
+            color: "#10B981",
+            weight: 1.25,
+            opacity: 0.45,
+            fillColor: "#10B981",
+            fillOpacity: 0.16,
+          }).addTo(group);
+        }
+
         if (selectedPoint && radiusMeters && radiusMeters > 0) {
           const pt = toDisplay(selectedPoint.lat, selectedPoint.lng);
           L.circle([pt.lat, pt.lng], {
@@ -518,11 +550,23 @@ export function InteractiveMap({
 
         for (const pin of allPins) {
           const pt = toDisplay(pin.lat, pin.lng);
+          const color = pinColor(pin.variant);
+          if (allPins.length === 1 || pin.variant === "selected") {
+            L.circleMarker([pt.lat, pt.lng], {
+              radius: 15,
+              color: color,
+              weight: 1,
+              opacity: 0.25,
+              fillColor: color,
+              fillOpacity: 0.16,
+              interactive: false,
+            }).addTo(group);
+          }
           const marker = L.circleMarker([pt.lat, pt.lng], {
-            radius: pin.variant === "selected" ? 9 : 7,
+            radius: pin.variant === "selected" ? 8.5 : 7.5,
             color: "#ffffff",
             weight: 2.5,
-            fillColor: pinColor(pin.variant),
+            fillColor: color,
             fillOpacity: 1,
           });
           marker.bindTooltip(pin.label);
@@ -555,9 +599,11 @@ export function InteractiveMap({
       });
     }
   }, [
+    center,
     currentLocation,
     engineReady,
     pins,
+    privacyRadiusMeters,
     radiusMeters,
     routePoints,
     selectedPoint,
@@ -762,41 +808,75 @@ export function InteractiveMap({
       )}
 
       <div
-        className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#151A1A] ${heightClassName}`}
+        className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#151A1A] dark:[&_.leaflet-tile-pane]:brightness-95 dark:[&_.leaflet-tile-pane]:contrast-90 dark:[&_.leaflet-tile-pane]:hue-rotate-180 dark:[&_.leaflet-tile-pane]:invert ${heightClassName}`}
       >
         <div ref={containerRef} className="h-full w-full" />
-        <button
-          type="button"
-          onClick={() =>
-            setMapOverride(shouldUseAmap ? "osm" : "amap")
-          }
-          title={
-            shouldUseAmap
-              ? "Using AMap (China) · Click to switch to OpenStreetMap"
-              : "Using OpenStreetMap · Click to switch to AMap"
-          }
-          className="absolute right-2.5 top-2.5 z-[500] rounded-lg border border-[#E4E1D8] bg-white/90 px-2 py-1 text-[11px] font-semibold text-[#18181B] shadow-sm backdrop-blur-xs hover:bg-white dark:border-[#272F2F] dark:bg-[#151A1A]/90 dark:text-zinc-200"
-        >
-          {shouldUseAmap ? "AMap · OSM" : "OSM · AMap"}
-        </button>
+
+        {/* Top-left floating zoom stack */}
+        <div className="absolute left-2.5 top-2.5 z-[500] flex flex-col overflow-hidden rounded-xl border border-[#E4E1D8] bg-white/95 shadow-sm backdrop-blur-xs dark:border-[#272F2F] dark:bg-[#151A1A]/95">
+          <button
+            type="button"
+            aria-label="Zoom in"
+            title="Zoom in"
+            onClick={() => {
+              if (mapModeRef.current === "amap" && amapInstanceRef.current) {
+                const cur = amapInstanceRef.current.getZoom?.() ?? zoom;
+                amapInstanceRef.current.setZoom(cur + 1);
+              } else {
+                leafletMapRef.current?.zoomIn();
+              }
+            }}
+            className="flex h-8 w-8 items-center justify-center text-[#18181B] transition hover:bg-[#F4F2EC] active:bg-[#EBE8DF] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+          <div className="h-px w-full bg-[#E4E1D8] dark:bg-[#272F2F]" />
+          <button
+            type="button"
+            aria-label="Zoom out"
+            title="Zoom out"
+            onClick={() => {
+              if (mapModeRef.current === "amap" && amapInstanceRef.current) {
+                const cur = amapInstanceRef.current.getZoom?.() ?? zoom;
+                amapInstanceRef.current.setZoom(cur - 1);
+              } else {
+                leafletMapRef.current?.zoomOut();
+              }
+            }}
+            className="flex h-8 w-8 items-center justify-center text-[#18181B] transition hover:bg-[#F4F2EC] active:bg-[#EBE8DF] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Optional top-right approximate radius pill */}
+        {privacyBadgeText && (
+          <div className="pointer-events-none absolute right-2.5 top-2.5 z-[500] inline-flex items-center gap-1.5 rounded-lg border border-[#E4E1D8] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#18181B] shadow-sm backdrop-blur-xs dark:border-[#272F2F] dark:bg-[#151A1A]/95 dark:text-zinc-200">
+            <span>{privacyBadgeText}</span>
+            <Info className="h-3 w-3 shrink-0 text-[#71717A] dark:text-zinc-400" />
+          </div>
+        )}
+
+        {/* Bottom-right GPS locate button */}
         <button
           type="button"
           onClick={handleLocateMe}
           disabled={locating}
           aria-label="Center on my current location"
           title="My current location"
-          className={`absolute bottom-3 right-3 z-[500] flex h-9 w-9 items-center justify-center rounded-xl border bg-white/95 shadow-md backdrop-blur-xs transition hover:bg-white disabled:opacity-60 dark:bg-[#151A1A]/95 dark:hover:bg-[#1D2424] ${
+          className={`absolute bottom-2.5 right-2.5 z-[500] flex h-8 w-8 items-center justify-center rounded-xl border bg-white/95 shadow-sm backdrop-blur-xs transition hover:bg-white disabled:opacity-60 dark:bg-[#151A1A]/95 dark:hover:bg-[#1D2424] ${
             currentLocation
               ? "border-[#2563EB]/40 text-[#2563EB] dark:border-blue-400/40 dark:text-blue-400"
               : "border-[#E4E1D8] text-[#0F766E] dark:border-[#272F2F] dark:text-teal-400"
           }`}
         >
           {locating ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
-            <LocateFixed className="h-4 w-4" />
+            <LocateFixed className="h-3.5 w-3.5" />
           )}
         </button>
+
         {!engineReady && (
           <div className="absolute inset-0 flex items-center justify-center bg-[#F8F7F4]/85 dark:bg-[#0E1111]/85">
             <Loader2 className="h-6 w-6 animate-spin text-[#0F766E]" />

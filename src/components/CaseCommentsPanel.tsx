@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ArrowUp,
-  Info,
   Loader2,
-  Lock,
   MapPin,
   MessageCircle,
   Trash2,
@@ -139,7 +137,7 @@ export function CaseCommentsPanel({ report }: CaseCommentsPanelProps) {
   return (
     <div className="overflow-hidden rounded-2xl border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#141A1A]">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 border-b border-[#E4E1D8] px-5 py-4 dark:border-[#272F2F]">
+      <div className="flex items-center justify-between gap-3 border-b border-[#E4E1D8] px-4 py-3 sm:px-5 dark:border-[#272F2F]">
         <div className="flex items-center gap-2">
           <MessageCircle className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
           <h2 className="font-heading text-sm font-bold text-[#18181B] dark:text-white">
@@ -151,41 +149,36 @@ export function CaseCommentsPanel({ report }: CaseCommentsPanelProps) {
         </span>
       </div>
 
-      {/* Quiet privacy reminder */}
-      <div className="flex items-start gap-2 border-b border-[#E4E1D8] bg-[#FAF9F6] px-5 py-2.5 text-[11px] leading-relaxed text-[#52525B] dark:border-[#272F2F] dark:bg-[#101515] dark:text-zinc-400">
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
-        <span>
-          Share public sightings or tips here. Keep private ownership proof
-          inside <strong>Claim Item</strong> or <strong>Messages</strong>.
-        </span>
-      </div>
-
       {/* Comments List */}
-      <div className="max-h-[420px] min-h-[240px] divide-y divide-[#F0EEE8] overflow-y-auto px-5 dark:divide-[#1F2727]">
-        {loading ? (
-          <div className="flex h-52 items-center justify-center gap-2 text-xs text-[#71717A]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#0F766E]" />
-            <span>Loading comments...</span>
-          </div>
-        ) : comments.length === 0 ? (
-          <div className="flex h-56 flex-col items-center justify-center py-6 text-center">
-            <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-[#FAF9F6] text-[#0F766E] ring-1 ring-[#E4E1D8] dark:bg-[#192020] dark:text-teal-400 dark:ring-[#272F2F]">
-              <MessageCircle className="h-4 w-4" />
-            </div>
-            <p className="text-sm font-semibold text-[#18181B] dark:text-zinc-100">
-              No comments or sightings yet
+      {loading ? (
+        <div className="flex h-20 items-center justify-center gap-2 px-4 text-xs text-[#71717A]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0F766E]" />
+          <span>Loading comments...</span>
+        </div>
+      ) : comments.length === 0 ? (
+        <div className="px-4 py-5 text-center sm:px-5">
+          <p className="text-sm font-medium text-[#52525B] dark:text-zinc-300">
+            No comments yet
+          </p>
+          {user.isGuest && (
+            <p className="mt-1 text-xs text-[#71717A] dark:text-zinc-400">
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="font-semibold text-[#0F766E] underline-offset-2 hover:underline dark:text-teal-400"
+              >
+                Sign in
+              </button>{" "}
+              to add a comment or sighting.
             </p>
-            <p className="mt-1 max-w-[260px] text-xs leading-relaxed text-[#71717A] dark:text-zinc-400">
-              {report.type === "lost"
-                ? "Spotted this item on campus or know where it might have been turned in? Leave a helpful tip."
-                : "Recognize this item or know whose it might be? Leave a public note to help reunite it."}
-            </p>
-          </div>
-        ) : (
-          comments.map((c) => {
+          )}
+        </div>
+      ) : (
+        <div className="max-h-[400px] divide-y divide-[#F0EEE8] overflow-y-auto px-4 sm:px-5 dark:divide-[#1F2727]">
+          {comments.map((c) => {
             const isMine = !user.isGuest && c.authorId === user.id;
             return (
-              <div key={c.id} className="group flex items-start gap-3 py-4">
+              <div key={c.id} className="group flex items-start gap-3 py-3.5">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E6F4F1] text-[11px] font-bold text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300">
                   {getInitials(c.authorName)}
                 </div>
@@ -244,25 +237,26 @@ export function CaseCommentsPanel({ report }: CaseCommentsPanelProps) {
                 </div>
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
 
       {/* Composer / Sign-in Gate */}
       {user.isGuest ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4E1D8] bg-[#FAF9F6]/70 px-5 py-3.5 dark:border-[#272F2F] dark:bg-[#101515]">
-          <div className="flex items-center gap-2 text-xs text-[#52525B] dark:text-zinc-300">
-            <Lock className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
-            <span>Sign in to post a comment or sighting.</span>
+        comments.length > 0 && (
+          <div className="flex items-center justify-between gap-3 border-t border-[#E4E1D8] bg-[#FAF9F6]/70 px-4 py-2.5 sm:px-5 dark:border-[#272F2F] dark:bg-[#101515]">
+            <span className="text-xs text-[#71717A] dark:text-zinc-400">
+              Sign in to post a comment
+            </span>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="text-xs font-semibold text-[#0F766E] underline-offset-2 hover:underline dark:text-teal-400"
+            >
+              Sign in
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setAuthModalOpen(true)}
-            className="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-[#0F766E] px-3.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
-          >
-            Sign in
-          </button>
-        </div>
+        )
       ) : (
         <form
           onSubmit={handleSubmit}

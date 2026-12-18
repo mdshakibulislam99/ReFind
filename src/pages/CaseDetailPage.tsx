@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  User,
   Users,
   X,
   XCircle,
@@ -312,166 +313,103 @@ export function CaseDetailPage() {
 
   return (
     <div className="min-h-full bg-white dark:bg-[#0E1111]">
-      <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:py-8">
-        <div className="space-y-3">
-          {/* Row 1: Single-line navigation + utility actions */}
-          <div className="flex items-center justify-between gap-3">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-[#52525B] transition-colors hover:text-[#18181B] dark:text-zinc-300 dark:hover:text-white"
+      <div className="mx-auto max-w-7xl px-4 pt-3 pb-24 sm:px-6 sm:pt-5 md:pb-8 lg:py-8">
+        {/* Desktop navigation + utility actions */}
+        <div className="mb-5 hidden items-center justify-between gap-3 md:flex">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-[#52525B] transition-colors hover:text-[#18181B] dark:text-zinc-300 dark:hover:text-white"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            <span>Back to Discover</span>
+          </Link>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label={copied ? "Link copied" : "Share case"}
+              className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-[#52525B] transition hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-300 dark:hover:bg-[#1D2424] dark:hover:text-white"
             >
-              <ArrowLeft className="h-4 w-4 shrink-0" />
-              <span>Back to Discover</span>
-            </Link>
-
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={handleShare}
-                aria-label={copied ? "Link copied" : "Share case"}
-                className="inline-flex h-9 w-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-medium text-[#52525B] transition hover:bg-[#F4F2EC] hover:text-[#18181B] sm:w-auto sm:px-2.5 dark:text-zinc-300 dark:hover:bg-[#1D2424] dark:hover:text-white"
-              >
-                {copied ? (
-                  <Check className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
-                ) : (
-                  <Share2 className="h-4 w-4" />
-                )}
-                <span className="hidden sm:inline">
-                  {copied ? "Copied" : "Share"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  toggleSaved(report.id);
-                  showToast(
-                    saved ? "Removed from saved items" : "Saved to My Cases",
-                    "info",
-                  );
-                }}
-                aria-label={saved ? "Remove from saved" : "Save case"}
-                className={`inline-flex h-9 w-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-medium transition sm:w-auto sm:px-2.5 ${
-                  saved
-                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                    : "text-[#52525B] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-300 dark:hover:bg-[#1D2424] dark:hover:text-white"
-                }`}
-              >
-                <Bookmark
-                  className={`h-4 w-4 ${saved ? "fill-current" : ""}`}
-                />
-                <span className="hidden sm:inline">
-                  {saved ? "Saved" : "Save"}
-                </span>
-              </button>
-
-              {(showSecondaryCta || showPrimaryCta) && (
-                <span
-                  aria-hidden="true"
-                  className="mx-1 hidden h-4 w-px bg-[#E4E1D8] md:block dark:bg-[#272F2F]"
-                />
+              {copied ? (
+                <Check className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+              ) : (
+                <Share2 className="h-4 w-4" />
               )}
+              <span>{copied ? "Copied" : "Share"}</span>
+            </button>
 
-              {report.isMine ? (
-                <Link
-                  to={`/match?reportId=${encodeURIComponent(report.id)}`}
-                  className="hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E4E1D8] bg-white px-3 text-xs font-semibold text-[#18181B] transition hover:border-[#D4D0C5] hover:bg-[#F8F7F4] md:inline-flex dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
-                >
-                  <ScanSearch className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
-                  <span>AI Match</span>
-                </Link>
-              ) : canClaim ? (
-                <button
-                  type="button"
-                  onClick={handleOpenClaimFlow}
-                  className={`hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-semibold transition md:inline-flex ${
-                    report.verifiedByCurrentUser
-                      ? "border-[#0F766E]/30 bg-[#E6F4F1] text-[#0F766E] hover:bg-[#D5ECE7] dark:border-teal-800 dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "border-[#E4E1D8] bg-white text-[#18181B] hover:border-[#D4D0C5] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
-                  }`}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
-                  <span>
-                    {report.verifiedByCurrentUser
-                      ? "Claim Submitted"
-                      : "Claim Item"}
-                  </span>
-                </button>
-              ) : null}
-
-              {showPrimaryCta && (
-                <button
-                  type="button"
-                  onClick={handleOpenMessageFlow}
-                  className="hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0F766E] px-3.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57] md:inline-flex"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>
-                    {report.isMine
-                      ? "Open Chat"
-                      : report.type === "found"
-                        ? "Message Finder"
-                        : "Message Owner"}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Mobile balanced primary/secondary CTA bar */}
-          {(showPrimaryCta || showSecondaryCta) && (
-            <div
-              className={`grid gap-2.5 md:hidden ${
-                showPrimaryCta && showSecondaryCta
-                  ? "grid-cols-2"
-                  : "grid-cols-1"
+            <button
+              type="button"
+              onClick={() => {
+                toggleSaved(report.id);
+                showToast(
+                  saved ? "Removed from saved items" : "Saved to your profile",
+                  "info",
+                );
+              }}
+              aria-label={saved ? "Remove from saved" : "Save case"}
+              className={`inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition ${
+                saved
+                  ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                  : "text-[#52525B] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-300 dark:hover:bg-[#1D2424] dark:hover:text-white"
               }`}
             >
-              {showPrimaryCta && (
-                <button
-                  type="button"
-                  onClick={handleOpenMessageFlow}
-                  className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] active:scale-[0.99]"
-                >
-                  <MessageSquare className="h-4 w-4 shrink-0" />
-                  <span>
-                    {report.isMine
-                      ? "Open Chat"
-                      : report.type === "found"
-                        ? "Message Finder"
-                        : "Message Owner"}
-                  </span>
-                </button>
-              )}
+              <Bookmark className={`h-4 w-4 ${saved ? "fill-current" : ""}`} />
+              <span>{saved ? "Saved" : "Save"}</span>
+            </button>
 
-              {report.isMine ? (
-                <Link
-                  to={`/match?reportId=${encodeURIComponent(report.id)}`}
-                  className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#E4E1D8] bg-white px-4 text-xs font-semibold text-[#18181B] transition hover:bg-[#F8F7F4] active:scale-[0.99] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
-                >
-                  <ScanSearch className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-400" />
-                  <span>AI Match</span>
-                </Link>
-              ) : canClaim ? (
-                <button
-                  type="button"
-                  onClick={handleOpenClaimFlow}
-                  className={`inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-4 text-xs font-semibold transition active:scale-[0.99] ${
-                    report.verifiedByCurrentUser
-                      ? "border-[#0F766E]/30 bg-[#E6F4F1] text-[#0F766E] hover:bg-[#D5ECE7] dark:border-teal-800 dark:bg-[#0B2E2B] dark:text-teal-300"
-                      : "border-[#E4E1D8] bg-white text-[#18181B] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
-                  }`}
-                >
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-400" />
-                  <span>
-                    {report.verifiedByCurrentUser
-                      ? "Claim Submitted"
-                      : "Claim Item"}
-                  </span>
-                </button>
-              ) : null}
-            </div>
-          )}
+            {(showSecondaryCta || showPrimaryCta) && (
+              <span
+                aria-hidden="true"
+                className="mx-1 h-4 w-px bg-[#E4E1D8] dark:bg-[#272F2F]"
+              />
+            )}
+
+            {report.isMine ? (
+              <Link
+                to={`/match?reportId=${encodeURIComponent(report.id)}`}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E4E1D8] bg-white px-3 text-xs font-semibold text-[#18181B] transition hover:border-[#D4D0C5] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
+              >
+                <ScanSearch className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
+                <span>AI Match</span>
+              </Link>
+            ) : canClaim ? (
+              <button
+                type="button"
+                onClick={handleOpenClaimFlow}
+                className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-semibold transition ${
+                  report.verifiedByCurrentUser
+                    ? "border-[#0F766E]/30 bg-[#E6F4F1] text-[#0F766E] hover:bg-[#D5ECE7] dark:border-teal-800 dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : "border-[#E4E1D8] bg-white text-[#18181B] hover:border-[#D4D0C5] hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
+                <span>
+                  {report.verifiedByCurrentUser
+                    ? "Claim Submitted"
+                    : "Claim Item"}
+                </span>
+              </button>
+            ) : null}
+
+            {showPrimaryCta && (
+              <button
+                type="button"
+                onClick={handleOpenMessageFlow}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#0F766E] px-3.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>
+                  {report.isMine
+                    ? "Open Chat"
+                    : report.type === "found"
+                      ? "Message Finder"
+                      : "Message Owner"}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -492,6 +430,61 @@ export function CaseDetailPage() {
                     <span className="text-sm">No photo uploaded</span>
                   </div>
                 )}
+
+                {/* Mobile overlaid top bar inside image: Back on left, Share & Save on right */}
+                {activePhotoSrc && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/30 to-transparent md:hidden"
+                  />
+                )}
+                <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between p-3 md:hidden">
+                  <Link
+                    to="/"
+                    aria-label="Back to Discover"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-[#18181B] shadow-sm ring-1 ring-black/10 backdrop-blur-md transition hover:bg-white active:scale-95 dark:bg-[#151A1A]/85 dark:text-white dark:ring-white/15"
+                  >
+                    <ArrowLeft className="h-4 w-4 shrink-0" />
+                  </Link>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleShare}
+                      aria-label={copied ? "Link copied" : "Share case"}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-[#18181B] shadow-sm ring-1 ring-black/10 backdrop-blur-md transition hover:bg-white active:scale-95 dark:bg-[#151A1A]/85 dark:text-white dark:ring-white/15"
+                    >
+                      {copied ? (
+                        <Check className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+                      ) : (
+                        <Share2 className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleSaved(report.id);
+                        showToast(
+                          saved
+                            ? "Removed from saved items"
+                            : "Saved to your profile",
+                          "info",
+                        );
+                      }}
+                      aria-label={saved ? "Remove from saved" : "Save case"}
+                      className={`inline-flex h-9 w-9 items-center justify-center rounded-full shadow-sm ring-1 backdrop-blur-md transition active:scale-95 ${
+                        saved
+                          ? "bg-[#E6F4F1]/95 text-[#0F766E] ring-[#0F766E]/30 dark:bg-[#0B2E2B]/90 dark:text-teal-300 dark:ring-teal-500/30"
+                          : "bg-white/90 text-[#18181B] ring-black/10 hover:bg-white dark:bg-[#151A1A]/85 dark:text-white dark:ring-white/15"
+                      }`}
+                    >
+                      <Bookmark
+                        className={`h-4 w-4 ${saved ? "fill-current" : ""}`}
+                      />
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {report.photos.length > 1 && (
@@ -523,31 +516,51 @@ export function CaseDetailPage() {
                 </div>
               )}
 
-              <div className="space-y-4 p-5 sm:p-6">
+              <div className="space-y-3.5 p-4 sm:p-6">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span
-                    className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${statusTag.cls}`}
+                    className={`inline-block rounded-md px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${statusTag.cls}`}
                   >
                     {statusTag.label}
                   </span>
-                  <span className="font-mono text-xs text-[#71717A]">
+                  <span className="font-mono text-xs font-medium text-[#52525B] dark:text-zinc-400">
                     {report.caseCode}
                   </span>
                   <span className="text-xs text-[#71717A]">·</span>
-                  <span className="tabular-nums text-xs text-[#71717A]">
+                  <span className="tabular-nums text-xs text-[#52525B] dark:text-zinc-400">
                     {formatRelativeTime(report.occurredAt)}
                   </span>
                 </div>
 
                 <div>
-                  <h1 className="text-2xl font-bold tracking-tight text-[#18181B] dark:text-white">
+                  <h1 className="text-[22px] font-bold leading-snug tracking-tight text-[#18181B] sm:text-2xl dark:text-white">
                     {report.title}
                   </h1>
-                  <p className="mt-1.5 text-sm text-[#52525B] dark:text-zinc-400">
+                  <p className="mt-1 text-sm text-[#52525B] dark:text-zinc-400">
                     {categoryLabel(report.category)} · {report.colorName} ·{" "}
-                    {report.brand || "Unbranded"} · Posted by{" "}
-                    {report.reporterName}
+                    {report.brand || "Unbranded"}
                   </p>
+                </div>
+
+                <div className="space-y-2 border-b border-[#E4E1D8] pb-3.5 dark:border-[#272F2F]">
+                  <div className="flex items-center gap-2 text-xs sm:text-sm text-[#52525B] dark:text-zinc-300">
+                    <User className="h-4 w-4 shrink-0 text-[#52525B] dark:text-zinc-400" />
+                    <span>Posted by {report.reporterName}</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs sm:text-sm">
+                    <MapPin className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-400" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById("case-location-map")
+                          ?.scrollIntoView({ behavior: "smooth", block: "center" })
+                      }
+                      className="text-left font-medium text-[#0F766E] transition hover:underline dark:text-teal-400"
+                    >
+                      {formatReportLocation(report)}
+                    </button>
+                  </div>
                 </div>
 
                 {report.description && (
@@ -555,6 +568,29 @@ export function CaseDetailPage() {
                     {report.description}
                   </p>
                 )}
+
+                <div id="case-location-map" className="pt-1">
+                  <InteractiveMap
+                    center={{ lat: report.lat, lng: report.lng }}
+                    zoom={14}
+                    enableSearch={false}
+                    privacyRadiusMeters={800}
+                    privacyBadgeText="Approx. 800 m"
+                    heightClassName="h-44 sm:h-52"
+                    pins={[
+                      {
+                        id: report.id,
+                        lat: report.lat,
+                        lng: report.lng,
+                        label: formatReportLocation(report),
+                        variant:
+                          report.status === "reunited"
+                            ? "reunited"
+                            : report.type,
+                      },
+                    ]}
+                  />
+                </div>
 
                 {report.isMine && (
                   <div className="flex flex-wrap gap-2 border-t border-[#E4E1D8] pt-4 dark:border-[#272F2F]">
@@ -603,37 +639,6 @@ export function CaseDetailPage() {
                   </div>
                 )}
               </div>
-            </div>
-
-            <div className="rounded-2xl border border-[#E4E1D8] bg-white p-5 dark:border-[#272F2F] dark:bg-[#151A1A]">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#18181B] dark:text-white">
-                  <MapPin className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
-                  {formatReportLocation(report)}
-                </div>
-                {user.isGuest && (
-                  <span className="text-[11px] text-[#71717A]">
-                    Approximate privacy radius
-                  </span>
-                )}
-              </div>
-
-              <InteractiveMap
-                center={{ lat: report.lat, lng: report.lng }}
-                zoom={14}
-                enableSearch={false}
-                heightClassName="h-56"
-                pins={[
-                  {
-                    id: report.id,
-                    lat: report.lat,
-                    lng: report.lng,
-                    label: report.title,
-                    variant:
-                      report.status === "reunited" ? "reunited" : report.type,
-                  },
-                ]}
-              />
             </div>
           </div>
 
@@ -1216,6 +1221,61 @@ export function CaseDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Mobile sticky bottom CTA bar docked right above bottom nav */}
+      {(showPrimaryCta || showSecondaryCta) && (
+        <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-0 right-0 z-30 border-t border-[#E4E1D8] bg-white/95 px-4 py-2.5 backdrop-blur-md md:hidden dark:border-[#272F2F] dark:bg-[#151A1A]/95">
+          <div
+            className={`mx-auto grid max-w-lg gap-2.5 ${
+              showPrimaryCta && showSecondaryCta ? "grid-cols-2" : "grid-cols-1"
+            }`}
+          >
+            {report.isMine ? (
+              <Link
+                to={`/match?reportId=${encodeURIComponent(report.id)}`}
+                className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] active:scale-[0.99]"
+              >
+                <ScanSearch className="h-4 w-4 shrink-0" />
+                <span>AI Match</span>
+              </Link>
+            ) : canClaim ? (
+              <button
+                type="button"
+                onClick={handleOpenClaimFlow}
+                className={`inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs font-semibold transition active:scale-[0.99] ${
+                  report.verifiedByCurrentUser
+                    ? "border border-[#0F766E]/30 bg-[#E6F4F1] text-[#0F766E] hover:bg-[#D5ECE7] dark:border-teal-800 dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : "bg-[#0F766E] text-white hover:bg-[#0D5E57]"
+                }`}
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>
+                  {report.verifiedByCurrentUser
+                    ? "Claim Submitted"
+                    : "Claim Item"}
+                </span>
+              </button>
+            ) : null}
+
+            {showPrimaryCta && (
+              <button
+                type="button"
+                onClick={handleOpenMessageFlow}
+                className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#E4E1D8] bg-white px-4 text-xs font-semibold text-[#18181B] transition hover:bg-[#F8F7F4] active:scale-[0.99] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-100 dark:hover:bg-[#1D2424]"
+              >
+                <MessageSquare className="h-4 w-4 shrink-0 text-[#52525B] dark:text-zinc-300" />
+                <span>
+                  {report.isMine
+                    ? "Open Chat"
+                    : report.type === "found"
+                      ? "Message Finder"
+                      : "Message Owner"}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Send Message Modal -> Redirects to Inbox */}
       <ModalFrame

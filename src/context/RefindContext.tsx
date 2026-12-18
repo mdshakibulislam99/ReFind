@@ -248,6 +248,7 @@ interface RefindContextValue {
   signOut: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (password: string) => Promise<void>;
+  updateProfileName: (name: string) => Promise<void>;
   createOrUpdateReport: (
     report: ItemReport,
     photoBlobs: Map<number, Blob>,
@@ -479,6 +480,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       }
       setCloudError(null);
       let restoredLocalUser: UserProfile | null = null;
+      let restoredLocalMatchAlerts: boolean | null = null;
       if (typeof window !== "undefined") {
         try {
           const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
@@ -499,6 +501,9 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
             if (typeof parsed.darkMode === "boolean") {
               setDarkMode(parsed.darkMode);
             }
+            if (typeof parsed.matchAlerts === "boolean") {
+              restoredLocalMatchAlerts = parsed.matchAlerts;
+            }
             if (!isSupabaseConfigured && Array.isArray(parsed.localReports)) {
               setReports(parsed.localReports);
             }
@@ -517,7 +522,11 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       );
 
       if (!client) {
-        const activeUser = restoredLocalUser ?? GUEST_USER;
+        const baseUser = restoredLocalUser ?? GUEST_USER;
+        const activeUser: UserProfile =
+          !restoredLocalUser && typeof restoredLocalMatchAlerts === "boolean"
+            ? { ...baseUser, matchAlerts: restoredLocalMatchAlerts }
+            : baseUser;
         const serverClaims = await fetchMyServerClaims(activeUser.id).catch(
           () => [] as ReportClaim[],
         );
@@ -573,8 +582,12 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
 
           setUser(nextProfile);
           setReports(mergedReports);
-          if (cloudSaved.length > 0) setSavedIds(cloudSaved);
-          if (cloudStops.length > 0) setVisitedStops(cloudStops);
+          if (Array.isArray(workspace.accountState.savedReportIds)) {
+            setSavedIds(cloudSaved);
+          }
+          if (Array.isArray(workspace.accountState.visitedStops)) {
+            setVisitedStops(cloudStops);
+          }
           setAlerts(updatedAlerts);
           if (typeof workspace.accountState.darkMode === "boolean") {
             setDarkMode(workspace.accountState.darkMode);
@@ -747,30 +760,43 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggleDarkMode = useCallback(() => {
-    setDarkMode((prev) => {
-      const next = !prev;
-      persistLocal(savedIds, visitedStops, alerts, next, user.matchAlerts);
-      scheduleCloudSync(user, savedIds, visitedStops, alerts, next);
-      return next;
-    });
-  }, [alerts, persistLocal, savedIds, scheduleCloudSync, user, visitedStops]);
+    const next = !darkMode;
+    setDarkMode(next);
+    persistLocal(savedIds, visitedStops, alerts, next, user.matchAlerts);
+    scheduleCloudSync(user, savedIds, visitedStops, alerts, next);
+  }, [alerts, darkMode, persistLocal, savedIds, scheduleCloudSync, user, visitedStops]);
 
   const toggleMatchAlerts = useCallback(() => {
-    setUser((prev) => {
-      const nextUser = { ...prev, matchAlerts: !prev.matchAlerts };
-      persistLocal(
-        savedIds,
-        visitedStops,
-        alerts,
-        darkMode,
-        nextUser.matchAlerts,
-        undefined,
-        !isSupabaseConfigured ? nextUser : undefined,
-      );
-      scheduleCloudSync(nextUser, savedIds, visitedStops, alerts, darkMode);
-      return nextUser;
-    });
-  }, [alerts, darkMode, persistLocal, savedIds, scheduleCloudSync, visitedStops]);
+    const nextMatchAlerts = !user.matchAlerts;
+    const nextUser: UserProfile = { ...user, matchAlerts: nextMatchAlerts };
+    setUser(nextUser);
+    const nextAlerts = nextMatchAlerts
+      ? computeAutoMatchAlerts(reports, visitedStops, alerts)
+      : alerts;
+    if (nextMatchAlerts && nextAlerts !== alerts) {
+      setAlerts(nextAlerts);
+    }
+    persistLocal(
+      savedIds,
+      visitedStops,
+      nextAlerts,
+      darkMode,
+      nextMatchAlerts,
+      undefined,
+      !isSupabaseConfigured ? nextUser : undefined,
+    );
+    scheduleCloudSync(nextUser, savedIds, visitedStops, nextAlerts, darkMode);
+  }, [
+    alerts,
+    computeAutoMatchAlerts,
+    darkMode,
+    persistLocal,
+    reports,
+    savedIds,
+    scheduleCloudSync,
+    user,
+    visitedStops,
+  ]);
 
   const toggleSaved = useCallback(
     (reportId: string) => {
@@ -923,17 +949,69 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     if (error) throw new Error(error.message);
   }, []);
 
-  const updatePassword = useCallback(async (password: string) => {
-    const client = getSupabaseClient();
-    if (!client) {
-      throw new Error(
-        "Password updates require Supabase cloud configuration.",
-      );
-    }
-    const { error } = await client.auth.updateUser({ password });
-    if (error) throw new Error(error.message);
-    setPendingRecoveryModal(false);
-  }, []);
+  const updatePassword = useCallback(
+    async (password: string) => {
+      if (password.length < 6) {
+        throw new Error("Password must be at least 6 characters.");
+      }
+      const client = getSupabaseClient();
+      if (!client) {
+        if (user.isGuest) {
+          throw new Error("Sign in to update your password.");
+        }
+        const accounts = readLocalAccounts();
+        const found = accounts.some((a) => a.id === user.id);
+        if (!found) {
+          throw new Error("Local account record not found.");
+        }
+        writeLocalAccounts(
+          accounts.map((a) => (a.id === user.id ? { ...a, password } : a)),
+        );
+        return;
+      }
+      const { error } = await client.auth.updateUser({ password });
+      if (error) throw new Error(error.message);
+      setPendingRecoveryModal(false);
+    },
+    [user.id, user.isGuest],
+  );
+
+  const updateProfileName = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        throw new Error("Display name cannot be empty.");
+      }
+      if (user.isGuest) {
+        throw new Error("Sign in to customize your display name.");
+      }
+      const client = getSupabaseClient();
+      if (!client) {
+        const accounts = readLocalAccounts();
+        writeLocalAccounts(
+          accounts.map((a) => (a.id === user.id ? { ...a, name: trimmed } : a)),
+        );
+        const nextUser: UserProfile = { ...user, name: trimmed };
+        setUser(nextUser);
+        persistLocal(
+          savedIds,
+          visitedStops,
+          alerts,
+          darkMode,
+          nextUser.matchAlerts,
+          undefined,
+          nextUser,
+        );
+        return;
+      }
+      const { error } = await client.auth.updateUser({
+        data: { full_name: trimmed },
+      });
+      if (error) throw new Error(error.message);
+      setUser((prev) => ({ ...prev, name: trimmed }));
+    },
+    [alerts, darkMode, persistLocal, savedIds, user, visitedStops],
+  );
 
   const createOrUpdateReport = useCallback(
     async (report: ItemReport, photoBlobs: Map<number, Blob>) => {
@@ -1786,6 +1864,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     signOut,
     sendPasswordReset,
     updatePassword,
+    updateProfileName,
     createOrUpdateReport,
     deleteReport,
     resolveReport,

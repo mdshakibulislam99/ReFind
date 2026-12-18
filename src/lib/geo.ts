@@ -1,6 +1,6 @@
 import type { GeoPlaceResult, ItemReport } from "@/types/refind";
 
-export const DEFAULT_CENTER = { lat: 31.2304, lng: 121.4737 };
+export const DEFAULT_CENTER = { lat: 40.7359, lng: -73.9911 };
 
 const EARTH_RADIUS_M = 6371000;
 const PI = Math.PI;

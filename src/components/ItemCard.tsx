@@ -58,7 +58,7 @@ export function ItemCard({
     e.preventDefault();
     e.stopPropagation();
     toggleSaved(report.id);
-    showToast(saved ? "Removed from saved items" : "Saved to My Cases", "info");
+    showToast(saved ? "Removed from saved items" : "Saved to your profile", "info");
   }
 
   const locationText = formatReportLocation(report);

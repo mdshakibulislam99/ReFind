@@ -180,18 +180,6 @@ export function MatchPage() {
     () => reports.filter((r) => r.status === "open" && !r.flagged),
     [reports],
   );
-  const samplePhotoReport = useMemo(() => {
-    const scoped = openReports.find(
-      (r) =>
-        (searchScope === "all" || r.type === searchScope) &&
-        Boolean(getFullPhotoSrc(r.photos[0])),
-    );
-    return (
-      scoped ??
-      openReports.find((r) => Boolean(getFullPhotoSrc(r.photos[0]))) ??
-      null
-    );
-  }, [openReports, searchScope]);
 
   const dayStops = useMemo(
     () => stopsForDay(routeDayKey),
@@ -269,46 +257,6 @@ export function MatchPage() {
       );
     } finally {
       e.target.value = "";
-    }
-  }
-
-  async function handleLoadSamplePhoto() {
-    if (!samplePhotoReport) return;
-    const src = getFullPhotoSrc(samplePhotoReport.photos[0]);
-    if (!src) return;
-    setSearchError(null);
-    setSearchCompleted(false);
-    setMatchedReports([]);
-    setDetectedQueryItem(null);
-    setExpandedMatchId(null);
-    try {
-      const resp = await fetch(src);
-      const rawBlob = await resp.blob();
-      const fileName = `${samplePhotoReport.title
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")}.jpg`;
-      const file = new File([rawBlob], fileName || "sample-item.jpg", {
-        type: rawBlob.type || "image/jpeg",
-      });
-      const { blob, dataUrl } = await compressImageFile(file);
-      setQueryBlob(blob);
-      setQueryPreview(dataUrl);
-      setQueryMeta({
-        name: file.name,
-        format: "JPG",
-        sizeBytes: rawBlob.size || blob.size,
-      });
-      setQueryProfile(undefined);
-      setSearchCenter({
-        lat: samplePhotoReport.lat,
-        lng: samplePhotoReport.lng,
-        label: samplePhotoReport.locationNote || "Central Area",
-      });
-    } catch (err) {
-      setSearchError(
-        err instanceof Error ? err.message : "Could not load sample photo.",
-      );
     }
   }
 
@@ -744,15 +692,6 @@ export function MatchPage() {
                     <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
                       1. Item photo
                     </h2>
-                    {!queryPreview && samplePhotoReport && (
-                      <button
-                        type="button"
-                        onClick={handleLoadSamplePhoto}
-                        className="text-xs font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
-                      >
-                        Try sample
-                      </button>
-                    )}
                   </div>
 
                   {queryPreview ? (
@@ -849,7 +788,7 @@ export function MatchPage() {
                     selectedPoint={searchCenter}
                     radiusMeters={radiusMeters}
                     routePoints={includeRoute ? dayStops : []}
-                    heightClassName="h-32 sm:h-36 lg:h-[clamp(145px,23vh,225px)]"
+                    heightClassName="h-44 sm:h-48 lg:h-[clamp(185px,27vh,275px)]"
                     searchPlaceholder="Search area or stop..."
                     onMapClick={(pt) => setSearchCenter(pt)}
                     onPinClick={(id) => {

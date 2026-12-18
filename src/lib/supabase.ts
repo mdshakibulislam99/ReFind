@@ -171,8 +171,8 @@ export function normalizeItemReport(
     locationNote: normalizeLocationNote(raw.locationNote),
     x: typeof raw.x === "number" ? raw.x : 175,
     y: typeof raw.y === "number" ? raw.y : 120,
-    lat: typeof raw.lat === "number" ? raw.lat : 31.2304,
-    lng: typeof raw.lng === "number" ? raw.lng : 121.4737,
+    lat: typeof raw.lat === "number" ? raw.lat : 40.7359,
+    lng: typeof raw.lng === "number" ? raw.lng : -73.9911,
     occurredAt:
       typeof raw.occurredAt === "string"
         ? raw.occurredAt
