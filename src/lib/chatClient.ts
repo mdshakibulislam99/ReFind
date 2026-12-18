@@ -1,4 +1,4 @@
-import type { HandoverMessage } from "@/types/refind";
+import type { HandoverMessage, ReportClaim } from "@/types/refind";
 
 export interface ChatParticipant {
   userId: string;
@@ -32,6 +32,10 @@ export type ChatServerEvent =
       participants: ChatParticipant[];
     }
   | {
+      type: "claim:updated";
+      claim: ReportClaim & { reportOwnerId?: string };
+    }
+  | {
       type: "comment:added";
       reportId: string;
       comment: CaseComment;
@@ -41,6 +45,172 @@ export type ChatServerEvent =
       reportId: string;
       commentId: string;
     };
+
+export function withProofViewer(
+  url: string | null | undefined,
+  viewerId: string,
+): string | null {
+  if (!url) return null;
+  if (!url.startsWith("/api/claims/")) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}viewerId=${encodeURIComponent(viewerId)}`;
+}
+
+export async function fetchMyServerClaims(
+  viewerId: string,
+): Promise<ReportClaim[]> {
+  if (!viewerId || viewerId.startsWith("guest")) return [];
+  const res = await fetch(
+    `/api/claims?viewerId=${encodeURIComponent(viewerId)}`,
+  );
+  if (!res.ok) return [];
+  const payload = (await res.json()) as { claims?: ReportClaim[] };
+  return (payload.claims ?? []).map((c) => ({
+    ...c,
+    proofPhotoUrl: withProofViewer(c.proofPhotoUrl, viewerId),
+    handoverPhotoUrl: withProofViewer(c.handoverPhotoUrl, viewerId),
+    messages: (c.messages ?? []).map((m) => ({
+      ...m,
+      proofPhotoUrl: withProofViewer(m.proofPhotoUrl, viewerId),
+    })),
+  }));
+}
+
+export async function submitServerClaim(params: {
+  reportId: string;
+  reportOwnerId: string;
+  claimantId: string;
+  claimantName: string;
+  answer: string;
+  messageId: string;
+  proofImageBase64?: string;
+  proofMimeType?: string;
+}): Promise<ReportClaim> {
+  const res = await fetch("/api/claims/submit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const payload = (await res.json()) as {
+    claim?: ReportClaim;
+    error?: string;
+  };
+  if (!res.ok || !payload.claim) {
+    throw new Error(payload.error || "Could not submit claim.");
+  }
+  return {
+    ...payload.claim,
+    proofPhotoUrl: withProofViewer(
+      payload.claim.proofPhotoUrl,
+      params.claimantId,
+    ),
+    handoverPhotoUrl: withProofViewer(
+      payload.claim.handoverPhotoUrl,
+      params.claimantId,
+    ),
+    messages: (payload.claim.messages ?? []).map((m) => ({
+      ...m,
+      proofPhotoUrl: withProofViewer(m.proofPhotoUrl, params.claimantId),
+    })),
+  };
+}
+
+export async function postServerClaimMessage(params: {
+  claimId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  suggestedMeetup?: string | null;
+  proofImageBase64?: string;
+  proofMimeType?: string;
+  id?: string;
+}): Promise<{ claim: ReportClaim; message: HandoverMessage }> {
+  const res = await fetch(
+    `/api/claims/${encodeURIComponent(params.claimId)}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+  );
+  const payload = (await res.json()) as {
+    claim?: ReportClaim;
+    message?: HandoverMessage;
+    error?: string;
+  };
+  if (!res.ok || !payload.claim || !payload.message) {
+    throw new Error(payload.error || "Could not send claim message.");
+  }
+  return {
+    claim: {
+      ...payload.claim,
+      proofPhotoUrl: withProofViewer(
+        payload.claim.proofPhotoUrl,
+        params.senderId,
+      ),
+      handoverPhotoUrl: withProofViewer(
+        payload.claim.handoverPhotoUrl,
+        params.senderId,
+      ),
+      messages: (payload.claim.messages ?? []).map((m) => ({
+        ...m,
+        proofPhotoUrl: withProofViewer(m.proofPhotoUrl, params.senderId),
+      })),
+    },
+    message: {
+      ...payload.message,
+      proofPhotoUrl: withProofViewer(
+        payload.message.proofPhotoUrl,
+        params.senderId,
+      ),
+    },
+  };
+}
+
+export async function updateServerClaimStatus(params: {
+  claimId: string;
+  actorId: string;
+  actorName: string;
+  status: "approved" | "rejected" | "resolved";
+  handoverImageBase64?: string;
+  handoverMimeType?: string;
+  handoverNote?: string;
+}): Promise<{ claim: ReportClaim; handoverCode: string | null }> {
+  const res = await fetch(
+    `/api/claims/${encodeURIComponent(params.claimId)}/status`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+  );
+  const payload = (await res.json()) as {
+    claim?: ReportClaim;
+    handoverCode?: string | null;
+    error?: string;
+  };
+  if (!res.ok || !payload.claim) {
+    throw new Error(payload.error || "Could not update claim status.");
+  }
+  return {
+    claim: {
+      ...payload.claim,
+      proofPhotoUrl: withProofViewer(
+        payload.claim.proofPhotoUrl,
+        params.actorId,
+      ),
+      handoverPhotoUrl: withProofViewer(
+        payload.claim.handoverPhotoUrl,
+        params.actorId,
+      ),
+      messages: (payload.claim.messages ?? []).map((m) => ({
+        ...m,
+        proofPhotoUrl: withProofViewer(m.proofPhotoUrl, params.actorId),
+      })),
+    },
+    handoverCode: payload.handoverCode ?? null,
+  };
+}
 
 export async function fetchAllChatThreads(): Promise<
   Record<string, HandoverMessage[]>
@@ -129,6 +299,7 @@ class RealtimeChatSocket {
   private listeners = new Set<EventListener>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
+  private registeredUser: { userId: string; userName: string } | null = null;
   private activeRoom: {
     reportId: string;
     userId: string;
@@ -156,6 +327,12 @@ class RealtimeChatSocket {
 
       socket.onopen = () => {
         this.reconnectAttempts = 0;
+        if (this.registeredUser) {
+          this.sendRaw({
+            type: "chat:register",
+            ...this.registeredUser,
+          });
+        }
         if (this.activeRoom) {
           this.sendRaw({
             type: "chat:join",
@@ -192,6 +369,16 @@ class RealtimeChatSocket {
     }
   }
 
+  registerUser(userId: string, userName: string) {
+    this.registeredUser = { userId, userName };
+    this.connect();
+    this.sendRaw({
+      type: "chat:register",
+      userId,
+      userName,
+    });
+  }
+
   subscribe(listener: EventListener): () => void {
     this.listeners.add(listener);
     this.connect();
@@ -202,6 +389,7 @@ class RealtimeChatSocket {
 
   joinRoom(reportId: string, userId: string, userName: string) {
     this.activeRoom = { reportId, userId, userName };
+    this.registeredUser = { userId, userName };
     this.connect();
     this.sendRaw({
       type: "chat:join",

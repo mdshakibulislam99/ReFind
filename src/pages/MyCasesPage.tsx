@@ -39,7 +39,8 @@ export function MyCasesPage() {
         (r) =>
           r.claimStatus !== "none" ||
           r.verifiedByCurrentUser ||
-          r.messages.length > 0,
+          r.messages.length > 0 ||
+          (r.claims?.length ?? 0) > 0,
       ),
     [reports],
   );

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowUp,
+  Camera,
   CheckCircle2,
   ExternalLink,
   Lock,
@@ -9,14 +10,18 @@ import {
   MessageSquare,
   ShieldCheck,
   X,
+  ZoomIn,
 } from "lucide-react";
+import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import { formatRelativeTime } from "@/lib/geo";
-import type { ItemReport } from "@/types/refind";
+import { compressImageFile } from "@/lib/matching";
+import type { ItemReport, ReportClaim } from "@/types/refind";
 
 interface CaseChatPanelProps {
   report: ItemReport;
+  claim?: ReportClaim | null;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   showOpenInInboxLink?: boolean;
   /** When true, omits outer card border & header so it nests cleanly inside a parent card */
@@ -36,6 +41,7 @@ function getInitials(name: string): string {
 
 export function CaseChatPanel({
   report,
+  claim = null,
   inputRef,
   showOpenInInboxLink = false,
   embedded = false,
@@ -57,13 +63,28 @@ export function CaseChatPanel({
   const [text, setText] = useState("");
   const [meetupNote, setMeetupNote] = useState("");
   const [showMeetupInput, setShowMeetupInput] = useState(false);
+  const [stagedProof, setStagedProof] = useState<{
+    blob: Blob;
+    previewUrl: string;
+  } | null>(null);
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
+  const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
   const internalInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const prevCountRef = useRef(report.messages.length);
+
+  const messages = useMemo(
+    () => (claim ? claim.messages : report.messages),
+    [claim, report.messages],
+  );
+  const prevCountRef = useRef(messages.length);
 
   const resolvedInputRef = inputRef ?? internalInputRef;
+
+  const canAttachPrivatePhoto =
+    Boolean(claim) || (report.type === "found" && !report.isMine);
 
   useEffect(() => {
     joinChatRoom(report.id);
@@ -74,32 +95,40 @@ export function CaseChatPanel({
 
   useEffect(() => {
     markThreadRead(report.id);
-  }, [markThreadRead, report.id, report.messages.length]);
+  }, [markThreadRead, report.id, messages.length]);
 
   useEffect(() => {
-    if (report.messages.length > prevCountRef.current) {
+    if (messages.length > prevCountRef.current) {
       scrollEndRef.current?.scrollIntoView({
         behavior: "smooth",
         block: "nearest",
       });
     }
-    prevCountRef.current = report.messages.length;
-  }, [report.messages.length]);
+    prevCountRef.current = messages.length;
+  }, [messages.length]);
 
   const otherOnlineParticipants = useMemo(() => {
     const list = roomPresence[report.id] ?? [];
     return list.filter((p) => p.userId !== user.id);
   }, [report.id, roomPresence, user.id]);
 
-  const counterpartName = report.isMine
-    ? "Owner & Finder Chat"
-    : report.reporterName || (report.type === "found" ? "Finder" : "Lost Owner");
+  const counterpartName = claim
+    ? report.isMine
+      ? claim.claimantName || "Claimant"
+      : report.reporterName || "Finder"
+    : report.isMine
+      ? "Owner & Finder Chat"
+      : report.reporterName || (report.type === "found" ? "Finder" : "Lost Owner");
 
-  const counterpartRole = report.isMine
-    ? "Direct item messages"
-    : report.type === "found"
-      ? "Finder"
-      : "Lost Owner";
+  const counterpartRole = claim
+    ? report.isMine
+      ? "Claimant · Private Verification Thread"
+      : "Finder · Private Claim Thread"
+    : report.isMine
+      ? "Direct item messages"
+      : report.type === "found"
+        ? "Finder"
+        : "Lost Owner";
 
   const quickPrompts = useMemo(() => {
     if (report.isMine) {
@@ -120,6 +149,28 @@ export function CaseChatPanel({
     ];
   }, [report.isMine, report.type]);
 
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      showToast("Please select a JPEG, PNG, or WebP image.", "error");
+      return;
+    }
+    setCompressingPhoto(true);
+    try {
+      const { blob, dataUrl } = await compressImageFile(file);
+      setStagedProof({ blob, previewUrl: dataUrl });
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not process photo.",
+        "error",
+      );
+    } finally {
+      setCompressingPhoto(false);
+    }
+  }
+
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
     if (user.isGuest) {
@@ -128,7 +179,13 @@ export function CaseChatPanel({
       return;
     }
     const trimmed = text.trim();
-    if (!trimmed || sending || report.status === "reunited") return;
+    if (
+      (!trimmed && !stagedProof) ||
+      sending ||
+      report.status === "reunited"
+    ) {
+      return;
+    }
 
     setSending(true);
     try {
@@ -136,10 +193,13 @@ export function CaseChatPanel({
         report.id,
         trimmed,
         showMeetupInput ? meetupNote.trim() || null : null,
+        claim?.id,
+        stagedProof?.blob ?? null,
       );
       setText("");
       setMeetupNote("");
       setShowMeetupInput(false);
+      setStagedProof(null);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : "Could not send message.",
@@ -158,6 +218,10 @@ export function CaseChatPanel({
   const wrapperClass = embedded
     ? `flex flex-col ${className}`
     : `flex flex-col overflow-hidden rounded-2xl border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#141A1A] ${className}`;
+
+  const inboxHref = claim
+    ? `/messages/${encodeURIComponent(report.id)}?claimId=${encodeURIComponent(claim.id)}`
+    : `/messages/${encodeURIComponent(report.id)}`;
 
   return (
     <div className={wrapperClass}>
@@ -191,7 +255,7 @@ export function CaseChatPanel({
 
           {showOpenInInboxLink && (
             <Link
-              to={`/messages/${encodeURIComponent(report.id)}`}
+              to={inboxHref}
               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E4E1D8] px-2.5 py-1.5 text-xs font-medium text-[#52525B] transition hover:bg-[#F8F7F4] hover:text-[#18181B] dark:border-[#272F2F] dark:text-zinc-300 dark:hover:bg-[#1D2424]"
             >
               <span>Inbox</span>
@@ -207,7 +271,7 @@ export function CaseChatPanel({
       <div
         className={`flex-1 space-y-3 overflow-y-auto bg-[#FAF9F6] px-4 py-4 dark:bg-[#0F1414] sm:px-5 ${listHeightClass}`}
       >
-        {report.messages.length === 0 ? (
+        {messages.length === 0 ? (
           <div className="flex h-full min-h-[210px] flex-col items-center justify-center py-4 text-center">
             <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#0F766E] shadow-2xs ring-1 ring-[#E4E1D8] dark:bg-[#192020] dark:text-teal-400 dark:ring-[#272F2F]">
               <MessageSquare className="h-4 w-4" />
@@ -217,7 +281,7 @@ export function CaseChatPanel({
             </p>
             <p className="mt-1 max-w-[260px] text-xs leading-relaxed text-[#71717A] dark:text-zinc-400">
               {report.type === "found"
-                ? "Confirm identifying details with the finder and arrange a safe campus handover."
+                ? "Confirm identifying details privately and arrange a safe campus handover."
                 : "Let the owner know what you found and coordinate a safe meetup spot."}
             </p>
 
@@ -237,13 +301,13 @@ export function CaseChatPanel({
             )}
           </div>
         ) : (
-          report.messages.map((m, idx) => {
+          messages.map((m, idx) => {
             const isMine = m.senderId === user.id;
-            const prev = idx > 0 ? report.messages[idx - 1] : null;
+            const prev = idx > 0 ? messages[idx - 1] : null;
             const isSameSenderAsPrev = prev?.senderId === m.senderId;
             const roleLabel =
               m.senderRole === "owner"
-                ? "Lost Owner"
+                ? "Claimant / Owner"
                 : m.senderRole === "finder"
                   ? "Finder"
                   : null;
@@ -306,6 +370,39 @@ export function CaseChatPanel({
 
                     <p className="whitespace-pre-wrap break-words">{m.text}</p>
 
+                    {m.proofPhotoUrl && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => setZoomPhotoUrl(m.proofPhotoUrl!)}
+                          className="group relative block overflow-hidden rounded-xl border border-black/10 bg-black/5 text-left dark:border-white/10"
+                        >
+                          <img
+                            src={m.proofPhotoUrl}
+                            alt={
+                              claim?.handoverPhotoUrl &&
+                              m.proofPhotoUrl === claim.handoverPhotoUrl
+                                ? "Handover security photo"
+                                : "Private ownership proof"
+                            }
+                            className="max-h-48 w-full max-w-[240px] object-cover transition group-hover:opacity-95"
+                          />
+                          <div className="flex items-center justify-between gap-2 bg-black/65 px-2.5 py-1 text-[10px] font-medium text-white">
+                            <span className="inline-flex items-center gap-1">
+                              <Lock className="h-3 w-3" />
+                              {claim?.handoverPhotoUrl &&
+                              m.proofPhotoUrl === claim.handoverPhotoUrl
+                                ? "Handover security photo"
+                                : "Private proof"}{" "}
+                              (you &amp; {report.isMine ? "claimant" : "finder"}{" "}
+                              only)
+                            </span>
+                            <ZoomIn className="h-3 w-3 shrink-0" />
+                          </div>
+                        </button>
+                      </div>
+                    )}
+
                     {m.suggestedMeetup && (
                       <div
                         className={`mt-2 flex items-center gap-1.5 border-t pt-1.5 text-xs ${
@@ -356,6 +453,35 @@ export function CaseChatPanel({
           onSubmit={handleSend}
           className="border-t border-[#E4E1D8] bg-white p-3 dark:border-[#272F2F] dark:bg-[#141A1A] sm:px-4"
         >
+          {stagedProof && (
+            <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1]/60 p-2 dark:border-teal-900/50 dark:bg-[#0B2E2B]/50">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <img
+                  src={stagedProof.previewUrl}
+                  alt="Staged private proof"
+                  className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                />
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1 text-xs font-semibold text-[#0F766E] dark:text-teal-300">
+                    <Lock className="h-3 w-3 shrink-0" />
+                    <span>Private proof photo ready</span>
+                  </p>
+                  <p className="truncate text-[11px] text-[#52525B] dark:text-zinc-400">
+                    Visible only to you &amp; {report.isMine ? "this claimant" : "the finder"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStagedProof(null)}
+                aria-label="Remove proof photo"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#52525B] hover:bg-white/80 dark:text-zinc-300 dark:hover:bg-[#1D2424]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           {showMeetupInput && (
             <div className="mb-2 flex items-center gap-2 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] px-2.5 py-1.5 dark:border-[#272F2F] dark:bg-[#0F1414]">
               <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
@@ -380,6 +506,14 @@ export function CaseChatPanel({
             </div>
           )}
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={handleFileSelect}
+            className="hidden"
+          />
+
           <div className="flex items-center gap-1.5 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] px-1.5 py-1.5 transition focus-within:border-[#0F766E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0F1414] dark:focus-within:border-teal-500 dark:focus-within:bg-[#151B1B]">
             <button
               type="button"
@@ -395,18 +529,39 @@ export function CaseChatPanel({
               <MapPin className="h-4 w-4" />
             </button>
 
+            {canAttachPrivatePhoto && (
+              <button
+                type="button"
+                disabled={compressingPhoto}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach private ownership proof photo"
+                aria-label="Attach private ownership proof photo"
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+                  stagedProof
+                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : "text-[#71717A] hover:bg-zinc-200/60 hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Camera className="h-4 w-4" />
+              </button>
+            )}
+
             <input
               ref={resolvedInputRef}
               type="text"
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Write a message..."
+              placeholder={
+                stagedProof
+                  ? "Add a note with your proof photo (optional)..."
+                  : "Write a message..."
+              }
               className="h-8 min-w-0 flex-1 bg-transparent px-1 text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
             />
 
             <button
               type="submit"
-              disabled={sending || !text.trim()}
+              disabled={sending || compressingPhoto || (!text.trim() && !stagedProof)}
               aria-label="Send message"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0F766E] text-white transition hover:bg-[#0D5E57] disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"
             >
@@ -415,6 +570,62 @@ export function CaseChatPanel({
           </div>
         </form>
       )}
+
+      <ModalFrame
+        open={Boolean(zoomPhotoUrl)}
+        onClose={() => setZoomPhotoUrl(null)}
+        ariaLabel={
+          claim?.handoverPhotoUrl && zoomPhotoUrl === claim.handoverPhotoUrl
+            ? "Handover security record photo"
+            : "Private ownership proof photo"
+        }
+        maxWidthClassName="max-w-lg"
+      >
+        <div className="space-y-3 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#18181B] dark:text-white">
+              <Lock className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+              <span>
+                {claim?.handoverPhotoUrl &&
+                zoomPhotoUrl === claim.handoverPhotoUrl
+                  ? "Handover Security Record"
+                  : "Private Ownership Proof"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setZoomPhotoUrl(null)}
+              aria-label="Close photo preview"
+              className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          {zoomPhotoUrl && (
+            <div className="overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] dark:border-[#272F2F] dark:bg-[#0E1111]">
+              <img
+                src={zoomPhotoUrl}
+                alt={
+                  claim?.handoverPhotoUrl &&
+                  zoomPhotoUrl === claim.handoverPhotoUrl
+                    ? "Handover security record"
+                    : "Full private ownership proof"
+                }
+                className="max-h-[65vh] w-full object-contain"
+              />
+            </div>
+          )}
+
+          <p className="text-xs text-[#52525B] dark:text-zinc-400">
+            Security notice:{" "}
+            {claim?.handoverPhotoUrl && zoomPhotoUrl === claim.handoverPhotoUrl
+              ? "This handover security photo is restricted strictly to the verified claimant who received the item and the finder who handed it over."
+              : "This private proof photo is restricted to the claimant who uploaded it and the item's finder. Other users and claimants cannot see it."}
+          </p>
+        </div>
+      </ModalFrame>
     </div>
   );
 }
+

@@ -23,14 +23,20 @@ import {
 import {
   chatSocket,
   fetchAllChatThreads,
+  fetchMyServerClaims,
   postChatMessage,
+  postServerClaimMessage,
+  submitServerClaim,
+  updateServerClaimStatus,
   type ChatParticipant,
 } from "@/lib/chatClient";
 import type {
   AccountStatePayload,
   AutoMatchAlert,
+  ClaimStatus,
   HandoverMessage,
   ItemReport,
+  ReportClaim,
   UserProfile,
   VisitedRouteStop,
 } from "@/types/refind";
@@ -120,6 +126,88 @@ function applyServerThreads(
   });
 }
 
+function sortClaims(claims: ReportClaim[]): ReportClaim[] {
+  const rank = (s: ReportClaim["status"]) =>
+    s === "approved" ? 0 : s === "pending" ? 1 : s === "resolved" ? 2 : 3;
+  return [...claims].sort((a, b) => {
+    const d = rank(a.status) - rank(b.status);
+    if (d !== 0) return d;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
+
+function applyClaimStateToReport(
+  report: ItemReport,
+  nextClaims: ReportClaim[],
+): ItemReport {
+  const sorted = sortClaims(nextClaims);
+  if (report.isMine) {
+    const approved = sorted.find((c) => c.status === "approved");
+    const pending = sorted.find((c) => c.status === "pending");
+    const summaryStatus: ClaimStatus = approved
+      ? "approved"
+      : pending
+        ? "pending"
+        : (sorted[0]?.status ?? "none");
+    return {
+      ...report,
+      claims: sorted,
+      claimStatus: summaryStatus,
+      handoverCode: approved?.handoverCode ?? null,
+    };
+  }
+  const myClaim = sorted[0];
+  return {
+    ...report,
+    claims: sorted,
+    claimStatus: myClaim?.status ?? "none",
+    verifiedByCurrentUser: myClaim?.verifiedByClaimant === true,
+    handoverCode: myClaim?.handoverCode ?? null,
+    messages: myClaim ? mergeMessages(report.messages, myClaim.messages) : report.messages,
+  };
+}
+
+function applyServerClaims(
+  list: ItemReport[],
+  claims: ReportClaim[],
+): ItemReport[] {
+  if (!claims || claims.length === 0) return list;
+  const byReport = new Map<string, ReportClaim[]>();
+  for (const c of claims) {
+    const arr = byReport.get(c.reportId) ?? [];
+    arr.push(c);
+    byReport.set(c.reportId, arr);
+  }
+  return list.map((r) => {
+    const matching = byReport.get(r.id);
+    if (!matching || matching.length === 0) return r;
+    const existingById = new Map((r.claims ?? []).map((c) => [c.id, c]));
+    for (const c of matching) {
+      existingById.set(c.id, c);
+    }
+    return applyClaimStateToReport(r, Array.from(existingById.values()));
+  });
+}
+
+async function blobToBase64(blob: Blob): Promise<{
+  base64: string;
+  mimeType: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      resolve({
+        base64: comma >= 0 ? result.slice(comma + 1) : result,
+        mimeType: blob.type || "image/jpeg",
+      });
+    };
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.readAsDataURL(blob);
+  });
+}
+
 interface RefindContextValue {
   user: UserProfile;
   reports: ItemReport[];
@@ -166,15 +254,26 @@ interface RefindContextValue {
   ) => Promise<ItemReport>;
   deleteReport: (reportId: string) => Promise<void>;
   resolveReport: (reportId: string, note: string) => Promise<void>;
-  submitVerificationAnswer: (reportId: string, answer: string) => Promise<void>;
+  submitVerificationAnswer: (
+    reportId: string,
+    answer: string,
+    proofPhotoBlob?: Blob | null,
+  ) => Promise<void>;
   sendHandoverMessage: (
     reportId: string,
     text: string,
     suggestedMeetup?: string | null,
+    claimId?: string,
+    proofPhotoBlob?: Blob | null,
   ) => Promise<void>;
-  approveClaim: (reportId: string) => Promise<string | null>;
-  rejectClaim: (reportId: string) => Promise<void>;
-  resolveClaim: (reportId: string, note: string) => Promise<void>;
+  approveClaim: (reportId: string, claimId?: string) => Promise<string | null>;
+  rejectClaim: (reportId: string, claimId?: string) => Promise<void>;
+  resolveClaim: (
+    reportId: string,
+    note: string,
+    claimId?: string,
+    handoverPhotoBlob?: Blob | null,
+  ) => Promise<void>;
   joinChatRoom: (reportId: string) => void;
   leaveChatRoom: (reportId: string) => void;
   markThreadRead: (reportId: string) => void;
@@ -248,6 +347,10 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     userRef.current = user;
+    chatSocket.registerUser(
+      user.id,
+      user.isGuest ? `Member ${user.memberCode.slice(-4)}` : user.name,
+    );
   }, [user]);
 
   useEffect(() => {
@@ -414,13 +517,23 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       );
 
       if (!client) {
-        setUser(restoredLocalUser ?? GUEST_USER);
-        setReports((prev) =>
-          applyServerThreads(
-            prev.length > 0 ? prev : DEMO_FALLBACK_REPORTS,
-            serverThreads,
-          ),
+        const activeUser = restoredLocalUser ?? GUEST_USER;
+        const serverClaims = await fetchMyServerClaims(activeUser.id).catch(
+          () => [] as ReportClaim[],
         );
+        setUser(activeUser);
+        setReports((prev) => {
+          const base = (prev.length > 0 ? prev : DEMO_FALLBACK_REPORTS).map(
+            (r) => ({
+              ...r,
+              isMine: r.reporterId === activeUser.id,
+            }),
+          );
+          return applyServerClaims(
+            applyServerThreads(base, serverThreads),
+            serverClaims,
+          );
+        });
         setUsingDemoFallback(true);
         setLoading(false);
         return;
@@ -545,6 +658,45 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           [event.reportId]: event.participants,
         }));
+        return;
+      }
+
+      if (event.type === "claim:updated") {
+        const incomingClaim = event.claim;
+        const currentUid = userRef.current.id;
+        if (
+          incomingClaim.claimantId !== currentUid &&
+          incomingClaim.reportOwnerId !== currentUid
+        ) {
+          return;
+        }
+        const normalizedClaim: ReportClaim = {
+          ...incomingClaim,
+          claimantName:
+            incomingClaim.claimantId === currentUid
+              ? "You"
+              : incomingClaim.claimantName,
+          proofPhotoUrl: incomingClaim.proofPhotoUrl
+            ? `${incomingClaim.proofPhotoUrl}${incomingClaim.proofPhotoUrl.includes("?") ? "&" : "?"}viewerId=${encodeURIComponent(currentUid)}`
+            : null,
+          handoverPhotoUrl: incomingClaim.handoverPhotoUrl
+            ? `${incomingClaim.handoverPhotoUrl}${incomingClaim.handoverPhotoUrl.includes("?") ? "&" : "?"}viewerId=${encodeURIComponent(currentUid)}`
+            : null,
+          messages: (incomingClaim.messages ?? []).map((m) => ({
+            ...m,
+            proofPhotoUrl: m.proofPhotoUrl
+              ? `${m.proofPhotoUrl}${m.proofPhotoUrl.includes("?") ? "&" : "?"}viewerId=${encodeURIComponent(currentUid)}`
+              : null,
+          })),
+        };
+        setReports((prev) =>
+          prev.map((r) => {
+            if (r.id !== normalizedClaim.reportId) return r;
+            const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+            map.set(normalizedClaim.id, normalizedClaim);
+            return applyClaimStateToReport(r, Array.from(map.values()));
+          }),
+        );
       }
     });
 
@@ -874,7 +1026,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   );
 
   const submitVerificationAnswer = useCallback(
-    async (reportId: string, answer: string) => {
+    async (reportId: string, answer: string, proofPhotoBlob?: Blob | null) => {
       if (user.isGuest) {
         throw new Error("Please sign in to submit a verification answer.");
       }
@@ -887,40 +1039,83 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      const senderLabel = user.name;
-      const msg: HandoverMessage = {
-        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        senderName: senderLabel,
+      const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+      const baseMsg: HandoverMessage = {
+        id: msgId,
+        senderName: user.name,
         senderId: user.id,
         senderRole: "owner",
         text: trimmed,
-        timestamp: new Date().toISOString(),
+        timestamp: nowIso,
         isVerificationAnswer: true,
       };
 
-      if (!user.isGuest && isSupabaseConfigured) {
-        await syncClaimMutation({
+      let savedClaim: ReportClaim | null = null;
+
+      if (isSupabaseConfigured) {
+        const res = await syncClaimMutation({
           userId: user.id,
           report: target,
           action: "verify",
-          message: msg,
+          message: baseMsg,
+          proofPhotoBlob,
+        });
+        const finalMsg: HandoverMessage = {
+          ...baseMsg,
+          claimId: res.claimId ?? undefined,
+          proofPhotoPath: res.proofPhotoPath,
+          proofPhotoUrl: res.proofPhotoUrl,
+        };
+        const cid = res.claimId ?? `clm-${reportId}-${user.id}`;
+        const existingClaim = (target.claims ?? []).find(
+          (c) => c.id === cid || c.claimantId === user.id,
+        );
+        savedClaim = {
+          id: cid,
+          reportId: target.id,
+          claimantId: user.id,
+          claimantName: "You",
+          status:
+            existingClaim?.status && existingClaim.status !== "rejected"
+              ? existingClaim.status
+              : "pending",
+          verifiedByClaimant: true,
+          verificationAnswer: trimmed,
+          proofPhotoPath: res.proofPhotoPath ?? existingClaim?.proofPhotoPath ?? null,
+          proofPhotoUrl: res.proofPhotoUrl ?? existingClaim?.proofPhotoUrl ?? null,
+          handoverCode: existingClaim?.handoverCode ?? null,
+          createdAt: existingClaim?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+          messages: mergeMessages(existingClaim?.messages ?? [], [finalMsg]),
+        };
+      } else {
+        const encoded = proofPhotoBlob
+          ? await blobToBase64(proofPhotoBlob)
+          : null;
+        savedClaim = await submitServerClaim({
+          reportId: target.id,
+          reportOwnerId: target.reporterId,
+          claimantId: user.id,
+          claimantName: user.name,
+          answer: trimmed,
+          messageId: msgId,
+          ...(encoded
+            ? {
+                proofImageBase64: encoded.base64,
+                proofMimeType: encoded.mimeType,
+              }
+            : {}),
         });
       }
 
-      await postChatMessage(reportId, msg).catch(() => {});
-
       setReports((prev) => {
-        const next = prev.map((r) =>
-          r.id === reportId
-            ? {
-                ...r,
-                verifiedByCurrentUser: true,
-                claimStatus:
-                  r.claimStatus === "none" ? ("pending" as const) : r.claimStatus,
-                messages: mergeMessages(r.messages, [msg]),
-              }
-            : r,
-        );
+        const next = prev.map((r) => {
+          if (r.id !== reportId || !savedClaim) return r;
+          const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+          map.set(savedClaim.id, savedClaim);
+          return applyClaimStateToReport(r, Array.from(map.values()));
+        });
         if (!isSupabaseConfigured) {
           persistLocal(
             savedIds,
@@ -942,6 +1137,8 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       reportId: string,
       text: string,
       suggestedMeetup?: string | null,
+      claimId?: string,
+      proofPhotoBlob?: Blob | null,
     ) => {
       if (user.isGuest) {
         throw new Error("Please sign in to send messages.");
@@ -949,7 +1146,14 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       const target = reports.find((r) => r.id === reportId);
       if (!target) return;
       const trimmed = text.trim();
-      if (!trimmed) return;
+      if (!trimmed && !proofPhotoBlob) return;
+      const finalBody =
+        trimmed || "Shared private ownership proof photo.";
+
+      const resolvedClaim = claimId
+        ? target.claims?.find((c) => c.id === claimId)
+        : target.claims?.find((c) => c.claimantId === user.id) ??
+          (target.claims?.length === 1 ? target.claims[0] : undefined);
 
       const senderRole: "owner" | "finder" = target.isMine
         ? target.type === "lost"
@@ -959,19 +1163,130 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
           ? "owner"
           : "finder";
 
-      const senderLabel = user.name;
-
+      const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const msg: HandoverMessage = {
-        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        senderName: senderLabel,
+        id: msgId,
+        claimId: resolvedClaim?.id,
+        senderName: user.name,
         senderId: user.id,
         senderRole,
-        text: trimmed,
+        text: finalBody,
         timestamp: new Date().toISOString(),
         isVerificationAnswer: false,
         suggestedMeetup: suggestedMeetup?.trim() || null,
       };
 
+      if (resolvedClaim || (target.type === "found" && !target.isMine)) {
+        if (isSupabaseConfigured) {
+          const res = await syncClaimMutation({
+            userId: user.id,
+            report: target,
+            action: "message",
+            claimId: resolvedClaim?.id,
+            message: msg,
+            proofPhotoBlob,
+          });
+          const savedMsg: HandoverMessage = {
+            ...msg,
+            claimId: res.claimId ?? resolvedClaim?.id,
+            proofPhotoPath: res.proofPhotoPath,
+            proofPhotoUrl: res.proofPhotoUrl,
+          };
+          setReports((prev) =>
+            prev.map((r) => {
+              if (r.id !== reportId) return r;
+              const cid = res.claimId ?? resolvedClaim?.id;
+              if (!cid) return r;
+              const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+              const existing = map.get(cid);
+              if (existing) {
+                map.set(cid, {
+                  ...existing,
+                  proofPhotoPath:
+                    existing.proofPhotoPath ?? res.proofPhotoPath ?? null,
+                  proofPhotoUrl:
+                    existing.proofPhotoUrl ?? res.proofPhotoUrl ?? null,
+                  updatedAt: savedMsg.timestamp,
+                  messages: mergeMessages(existing.messages, [savedMsg]),
+                });
+              } else {
+                map.set(cid, {
+                  id: cid,
+                  reportId: target.id,
+                  claimantId: user.id,
+                  claimantName: "You",
+                  status: "pending",
+                  verifiedByClaimant: false,
+                  verificationAnswer: null,
+                  proofPhotoPath: res.proofPhotoPath ?? null,
+                  proofPhotoUrl: res.proofPhotoUrl ?? null,
+                  handoverCode: null,
+                  createdAt: savedMsg.timestamp,
+                  updatedAt: savedMsg.timestamp,
+                  messages: [savedMsg],
+                });
+              }
+              return applyClaimStateToReport(r, Array.from(map.values()));
+            }),
+          );
+          return;
+        }
+
+        const encoded = proofPhotoBlob
+          ? await blobToBase64(proofPhotoBlob)
+          : null;
+        const updatedClaim = resolvedClaim
+          ? (
+              await postServerClaimMessage({
+                claimId: resolvedClaim.id,
+                senderId: user.id,
+                senderName: user.name,
+                text: finalBody,
+                suggestedMeetup: suggestedMeetup?.trim() || null,
+                id: msgId,
+                ...(encoded
+                  ? {
+                      proofImageBase64: encoded.base64,
+                      proofMimeType: encoded.mimeType,
+                    }
+                  : {}),
+              })
+            ).claim
+          : await submitServerClaim({
+              reportId: target.id,
+              reportOwnerId: target.reporterId,
+              claimantId: user.id,
+              claimantName: user.name,
+              answer: finalBody,
+              messageId: msgId,
+              ...(encoded
+                ? {
+                    proofImageBase64: encoded.base64,
+                    proofMimeType: encoded.mimeType,
+                  }
+                : {}),
+            });
+        setReports((prev) => {
+          const next = prev.map((r) => {
+            if (r.id !== reportId) return r;
+            const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+            map.set(updatedClaim.id, updatedClaim);
+            return applyClaimStateToReport(r, Array.from(map.values()));
+          });
+          persistLocal(
+            savedIds,
+            visitedStops,
+            alerts,
+            darkMode,
+            user.matchAlerts,
+            next,
+          );
+          return next;
+        });
+        return;
+      }
+
+      // General non-claim conversation (e.g. Lost item report chat)
       setReports((prev) =>
         prev.map((r) =>
           r.id === reportId
@@ -982,14 +1297,6 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const savedMsg = await postChatMessage(reportId, msg);
-        if (!user.isGuest && isSupabaseConfigured) {
-          await syncClaimMutation({
-            userId: user.id,
-            report: target,
-            action: "message",
-            message: savedMsg,
-          }).catch(() => {});
-        }
         setReports((prev) => {
           const next = prev.map((r) =>
             r.id === reportId
@@ -1023,9 +1330,15 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   );
 
   const approveClaim = useCallback(
-    async (reportId: string) => {
+    async (reportId: string, claimId?: string) => {
       const target = reports.find((r) => r.id === reportId);
       if (!target) return null;
+
+      const resolvedClaim = claimId
+        ? target.claims?.find((c) => c.id === claimId)
+        : target.claims?.find((c) => c.status === "pending") ??
+          target.claims?.[0];
+
       let code: string | null = `HND-${Math.random()
         .toString(36)
         .slice(2, 10)
@@ -1033,6 +1346,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
 
       const msg: HandoverMessage = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        claimId: resolvedClaim?.id,
         senderName: user.isGuest
           ? `Member ${user.memberCode.slice(-4)}`
           : user.name,
@@ -1043,33 +1357,62 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         isVerificationAnswer: false,
       };
 
-      if (!user.isGuest && isSupabaseConfigured) {
-        const cloudCode = await syncClaimMutation({
+      if (isSupabaseConfigured && !user.isGuest) {
+        const res = await syncClaimMutation({
           userId: user.id,
           report: target,
           action: "approve",
+          claimId: resolvedClaim?.id,
           message: msg,
         });
-        if (cloudCode) {
-          code = cloudCode;
+        if (res.handoverCode) {
+          code = res.handoverCode;
           msg.text = `Ownership verified! Use handover code ${code} when meeting up.`;
         }
-      }
-
-      await postChatMessage(reportId, msg).catch(() => {});
-
-      setReports((prev) => {
-        const next = prev.map((r) =>
-          r.id === reportId
-            ? {
+        setReports((prev) =>
+          prev.map((r) => {
+            if (r.id !== reportId) return r;
+            const cid = res.claimId ?? resolvedClaim?.id;
+            if (!cid) {
+              return {
                 ...r,
-                claimStatus: "approved" as const,
+                claimStatus: "approved",
                 handoverCode: code,
                 messages: mergeMessages(r.messages, [msg]),
-              }
-            : r,
+              };
+            }
+            const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+            const existing = map.get(cid);
+            if (existing) {
+              map.set(cid, {
+                ...existing,
+                status: "approved",
+                handoverCode: code,
+                updatedAt: msg.timestamp,
+                messages: mergeMessages(existing.messages, [msg]),
+              });
+            }
+            return applyClaimStateToReport(r, Array.from(map.values()));
+          }),
         );
-        if (!isSupabaseConfigured) {
+        return code;
+      }
+
+      if (resolvedClaim) {
+        const { claim: updatedClaim, handoverCode } =
+          await updateServerClaimStatus({
+            claimId: resolvedClaim.id,
+            actorId: user.id,
+            actorName: user.name,
+            status: "approved",
+          });
+        setReports((prev) => {
+          const next = prev.map((r) => {
+            if (r.id !== reportId) return r;
+            const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+            map.set(updatedClaim.id, updatedClaim);
+            return applyClaimStateToReport(r, Array.from(map.values()));
+          });
           persistLocal(
             savedIds,
             visitedStops,
@@ -1078,30 +1421,194 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
             user.matchAlerts,
             next,
           );
-        }
-        return next;
-      });
+          return next;
+        });
+        return handoverCode;
+      }
+
       return code;
     },
     [alerts, darkMode, persistLocal, reports, savedIds, user, visitedStops],
   );
 
   const rejectClaim = useCallback(
-    async (reportId: string) => {
+    async (reportId: string, claimId?: string) => {
       const target = reports.find((r) => r.id === reportId);
       if (!target) return;
-      if (!user.isGuest && isSupabaseConfigured) {
+      const resolvedClaim = claimId
+        ? target.claims?.find((c) => c.id === claimId)
+        : target.claims?.find((c) => c.status === "pending") ??
+          target.claims?.[0];
+
+      if (isSupabaseConfigured && !user.isGuest) {
         await syncClaimMutation({
           userId: user.id,
           report: target,
           action: "reject",
+          claimId: resolvedClaim?.id,
+        });
+        setReports((prev) =>
+          prev.map((r) => {
+            if (r.id !== reportId) return r;
+            if (!resolvedClaim) {
+              return { ...r, claimStatus: "rejected", handoverCode: null };
+            }
+            const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+            map.set(resolvedClaim.id, {
+              ...resolvedClaim,
+              status: "rejected",
+              handoverCode: null,
+              updatedAt: new Date().toISOString(),
+            });
+            return applyClaimStateToReport(r, Array.from(map.values()));
+          }),
+        );
+        return;
+      }
+
+      if (resolvedClaim) {
+        const { claim: updatedClaim } = await updateServerClaimStatus({
+          claimId: resolvedClaim.id,
+          actorId: user.id,
+          actorName: user.name,
+          status: "rejected",
+        });
+        setReports((prev) => {
+          const next = prev.map((r) => {
+            if (r.id !== reportId) return r;
+            const map = new Map((r.claims ?? []).map((c) => [c.id, c]));
+            map.set(updatedClaim.id, updatedClaim);
+            return applyClaimStateToReport(r, Array.from(map.values()));
+          });
+          persistLocal(
+            savedIds,
+            visitedStops,
+            alerts,
+            darkMode,
+            user.matchAlerts,
+            next,
+          );
+          return next;
         });
       }
+    },
+    [alerts, darkMode, persistLocal, reports, savedIds, user, visitedStops],
+  );
+
+  const resolveClaim = useCallback(
+    async (
+      reportId: string,
+      note: string,
+      claimId?: string,
+      handoverPhotoBlob?: Blob | null,
+    ) => {
+      const target = reports.find((r) => r.id === reportId);
+      if (!target) return;
+      const resolvedClaim = claimId
+        ? target.claims?.find((c) => c.id === claimId)
+        : target.claims?.find((c) => c.status === "approved") ??
+          target.claims?.[0];
+
+      const cleanNote =
+        note.trim() || "Item marked as claimed & handed over.";
+      const nowIso = new Date().toISOString();
+      const closureMsg: HandoverMessage = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        claimId: resolvedClaim?.id,
+        senderName: user.isGuest
+          ? `Member ${user.memberCode.slice(-4)}`
+          : user.name,
+        senderId: user.id,
+        senderRole: target.type === "found" ? "finder" : "owner",
+        text: cleanNote,
+        timestamp: nowIso,
+        isVerificationAnswer: false,
+      };
+
+      let nextReportWithClaims: ItemReport = {
+        ...target,
+        status: "reunited",
+        resolvedAt: nowIso,
+        resolutionNote: cleanNote,
+        updatedAt: nowIso,
+      };
+
+      if (
+        !user.isGuest &&
+        isSupabaseConfigured &&
+        (resolvedClaim?.status === "approved" ||
+          resolvedClaim?.status === "pending" ||
+          target.claimStatus === "approved")
+      ) {
+        const res = await syncClaimMutation({
+          userId: user.id,
+          report: target,
+          action: "resolve",
+          claimId: resolvedClaim?.id,
+          message: closureMsg,
+          handoverPhotoBlob,
+          handoverNote: cleanNote,
+        });
+        const cid = res.claimId ?? resolvedClaim?.id;
+        if (cid) {
+          const map = new Map((target.claims ?? []).map((c) => [c.id, c]));
+          const existing = map.get(cid);
+          const msgWithPhoto: HandoverMessage = {
+            ...closureMsg,
+            claimId: cid,
+            proofPhotoPath: res.handoverPhotoPath,
+            proofPhotoUrl: res.handoverPhotoUrl,
+          };
+          if (existing) {
+            map.set(cid, {
+              ...existing,
+              status: "resolved",
+              handoverPhotoPath:
+                res.handoverPhotoPath ?? existing.handoverPhotoPath ?? null,
+              handoverPhotoUrl:
+                res.handoverPhotoUrl ?? existing.handoverPhotoUrl ?? null,
+              handoverNote: cleanNote,
+              updatedAt: nowIso,
+              messages: mergeMessages(existing.messages, [msgWithPhoto]),
+            });
+          }
+          nextReportWithClaims = applyClaimStateToReport(
+            nextReportWithClaims,
+            Array.from(map.values()),
+          );
+        }
+        await createOrUpdateReport(nextReportWithClaims, new Map());
+        return;
+      }
+
+      if (!isSupabaseConfigured && resolvedClaim) {
+        const encoded = handoverPhotoBlob
+          ? await blobToBase64(handoverPhotoBlob)
+          : null;
+        const { claim: updatedClaim } = await updateServerClaimStatus({
+          claimId: resolvedClaim.id,
+          actorId: user.id,
+          actorName: user.name,
+          status: "resolved",
+          handoverNote: cleanNote,
+          ...(encoded
+            ? {
+                handoverImageBase64: encoded.base64,
+                handoverMimeType: encoded.mimeType,
+              }
+            : {}),
+        });
+        const map = new Map((target.claims ?? []).map((c) => [c.id, c]));
+        map.set(updatedClaim.id, updatedClaim);
+        nextReportWithClaims = applyClaimStateToReport(
+          nextReportWithClaims,
+          Array.from(map.values()),
+        );
+      }
+
       setReports((prev) => {
         const next = prev.map((r) =>
-          r.id === reportId
-            ? { ...r, claimStatus: "rejected" as const, handoverCode: null }
-            : r,
+          r.id === reportId ? nextReportWithClaims : r,
         );
         if (!isSupabaseConfigured) {
           persistLocal(
@@ -1116,27 +1623,16 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     },
-    [alerts, darkMode, persistLocal, reports, savedIds, user, visitedStops],
-  );
-
-  const resolveClaim = useCallback(
-    async (reportId: string, note: string) => {
-      const target = reports.find((r) => r.id === reportId);
-      if (!target) return;
-      if (
-        !user.isGuest &&
-        isSupabaseConfigured &&
-        target.claimStatus === "approved"
-      ) {
-        await syncClaimMutation({
-          userId: user.id,
-          report: target,
-          action: "resolve",
-        });
-      }
-      await resolveReport(reportId, note);
-    },
-    [reports, resolveReport, user],
+    [
+      alerts,
+      createOrUpdateReport,
+      darkMode,
+      persistLocal,
+      reports,
+      savedIds,
+      user,
+      visitedStops,
+    ],
   );
 
   const addVisitedStop = useCallback(
@@ -1241,12 +1737,16 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     chatSocket.leaveRoom(reportId);
   }, []);
 
-  const unreadNotificationsCount = useMemo(
-    () =>
-      alerts.filter((a) => !a.isRead).length +
-      reports.filter((r) => r.isMine && r.claimStatus === "pending").length,
-    [alerts, reports],
-  );
+  const unreadNotificationsCount = useMemo(() => {
+    const pendingClaimTotal = reports.reduce((sum, r) => {
+      if (!r.isMine) return sum;
+      if (r.claims && r.claims.length > 0) {
+        return sum + r.claims.filter((c) => c.status === "pending").length;
+      }
+      return sum + (r.claimStatus === "pending" ? 1 : 0);
+    }, 0);
+    return alerts.filter((a) => !a.isRead).length + pendingClaimTotal;
+  }, [alerts, reports]);
 
   const unreadMessagesCount = useMemo(
     () => Object.values(unreadByReport).reduce((sum, count) => sum + count, 0),

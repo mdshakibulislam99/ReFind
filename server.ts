@@ -106,6 +106,7 @@ interface RawVerdictResponse {
 
 interface ServerChatMessage {
   id: string;
+  claimId?: string;
   senderName: string;
   senderId: string;
   senderRole?: "owner" | "finder" | "member";
@@ -113,6 +114,26 @@ interface ServerChatMessage {
   timestamp: string;
   isVerificationAnswer: boolean;
   suggestedMeetup?: string | null;
+  proofPhotoFile?: string | null;
+  proofPhotoUrl?: string | null;
+}
+
+interface ServerReportClaim {
+  id: string;
+  reportId: string;
+  reportOwnerId: string;
+  claimantId: string;
+  claimantName: string;
+  status: "pending" | "approved" | "rejected" | "resolved";
+  verifiedByClaimant: boolean;
+  verificationAnswer?: string | null;
+  proofPhotoFile?: string | null;
+  handoverPhotoFile?: string | null;
+  handoverNote?: string | null;
+  handoverCode?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messages: ServerChatMessage[];
 }
 
 interface SocketClientMeta {
@@ -132,12 +153,14 @@ interface ServerCaseComment {
 }
 
 // ============================================================================
-// Server-Authoritative Real-Time Chat & Comments Store (JSON + WebSocket)
+// Server-Authoritative Real-Time Chat, Claims & Private Proofs Store
 // ============================================================================
 
 const CHAT_DATA_DIR = path.resolve(__dirname, ".data");
 const CHAT_DATA_FILE = path.join(CHAT_DATA_DIR, "chat-messages.json");
 const COMMENTS_DATA_FILE = path.join(CHAT_DATA_DIR, "case-comments.json");
+const CLAIMS_DATA_FILE = path.join(CHAT_DATA_DIR, "claims.json");
+const PRIVATE_PROOFS_DIR = path.join(CHAT_DATA_DIR, "private-proofs");
 
 function loadJsonRecord<T>(filePath: string): Record<string, T[]> {
   try {
@@ -153,10 +176,26 @@ function loadJsonRecord<T>(filePath: string): Record<string, T[]> {
   return {};
 }
 
+function loadClaimsRecord(filePath: string): Record<string, ServerReportClaim> {
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, ServerReportClaim>;
+    }
+  } catch {
+    // ignore corrupt/unreadable cache file
+  }
+  return {};
+}
+
 const chatThreads: Record<string, ServerChatMessage[]> =
   loadJsonRecord<ServerChatMessage>(CHAT_DATA_FILE);
 const caseComments: Record<string, ServerCaseComment[]> =
   loadJsonRecord<ServerCaseComment>(COMMENTS_DATA_FILE);
+const claimsStore: Record<string, ServerReportClaim> =
+  loadClaimsRecord(CLAIMS_DATA_FILE);
 const wsClients = new Map<WebSocket, SocketClientMeta>();
 
 function persistChatStore() {
@@ -174,6 +213,82 @@ function persistCommentsStore() {
     fs.writeFileSync(COMMENTS_DATA_FILE, JSON.stringify(caseComments, null, 2));
   } catch {
     // non-fatal disk write error
+  }
+}
+
+function persistClaimsStore() {
+  try {
+    fs.mkdirSync(CHAT_DATA_DIR, { recursive: true });
+    fs.writeFileSync(CLAIMS_DATA_FILE, JSON.stringify(claimsStore, null, 2));
+  } catch {
+    // non-fatal disk write error
+  }
+}
+
+function savePrivateProofFile(
+  claimId: string,
+  base64Data: string,
+  mimeType: "image/jpeg" | "image/png" | "image/webp",
+): string {
+  const ext =
+    mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+  const safeClaim = claimId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+  const fileName = `${safeClaim}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  fs.mkdirSync(PRIVATE_PROOFS_DIR, { recursive: true });
+  fs.writeFileSync(
+    path.join(PRIVATE_PROOFS_DIR, fileName),
+    Buffer.from(base64Data, "base64"),
+  );
+  return fileName;
+}
+
+function serializeClaimForParticipant(claim: ServerReportClaim) {
+  const toPhotoUrl = (fileName?: string | null) =>
+    fileName
+      ? `/api/claims/${encodeURIComponent(claim.id)}/proof-photo/${encodeURIComponent(fileName)}`
+      : null;
+
+  return {
+    id: claim.id,
+    reportId: claim.reportId,
+    reportOwnerId: claim.reportOwnerId,
+    claimantId: claim.claimantId,
+    claimantName: claim.claimantName,
+    status: claim.status,
+    verifiedByClaimant: claim.verifiedByClaimant,
+    verificationAnswer: claim.verificationAnswer ?? null,
+    proofPhotoUrl: toPhotoUrl(claim.proofPhotoFile),
+    handoverPhotoUrl: toPhotoUrl(claim.handoverPhotoFile),
+    handoverNote: claim.handoverNote ?? null,
+    handoverCode: claim.handoverCode ?? null,
+    createdAt: claim.createdAt,
+    updatedAt: claim.updatedAt,
+    messages: claim.messages.map((m) => ({
+      id: m.id,
+      claimId: claim.id,
+      senderName: m.senderName,
+      senderId: m.senderId,
+      ...(m.senderRole ? { senderRole: m.senderRole } : {}),
+      text: m.text,
+      timestamp: m.timestamp,
+      isVerificationAnswer: m.isVerificationAnswer,
+      suggestedMeetup: m.suggestedMeetup ?? null,
+      proofPhotoUrl: toPhotoUrl(m.proofPhotoFile),
+    })),
+  };
+}
+
+function broadcastToParticipants(
+  participantIds: string[],
+  payload: Record<string, unknown>,
+) {
+  const allowed = new Set(participantIds.filter(Boolean));
+  if (allowed.size === 0) return;
+  const frame = JSON.stringify(payload);
+  for (const [socket, meta] of wsClients.entries()) {
+    if (socket.readyState === WebSocket.OPEN && allowed.has(meta.userId)) {
+      socket.send(frame);
+    }
   }
 }
 
@@ -808,6 +923,330 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
   });
 }
 
+const DOCUMENT_REDACTION_SYSTEM_INSTRUCTION = `You are a privacy protection vision system for a Lost & Found app.
+Your job is to inspect a found-item photo of an ID card, student ID, passport, driver's license, employee badge, bank card, or official document, and locate ONLY the sensitive private details to blur while keeping safe recognition details visible.
+
+RULES:
+1. Check whether the photo actually shows an ID card, passport, license, badge, bank card, boarding pass, or document containing text/codes. If it does NOT (e.g. a plain key, lanyard without text, phone case, or keychain), return is_identity_document: false and sensitive_regions: [].
+2. When it IS an ID/document/card, return normalized 0..1000 bounding boxes (ymin, xmin, ymax, xmax where 0=top/left, 1000=bottom/right) for EVERY sensitive region that must be blurred:
+   - ID numbers, student/employee numbers, passport numbers, driver's license numbers, national ID / SSN / tax numbers, card/account numbers, document serials, CVV/PIN
+   - Machine-readable zones (MRZ "<<<" lines at bottom of passports/IDs), barcodes, QR codes, 2D PDF417 codes
+   - Dates of birth (DOB), issue dates, expiration dates
+   - Street/home addresses, postal codes, email addresses, phone numbers
+   - Handwritten signatures and emergency contact details
+   - Note: Also blur the small ghost/secondary mini-photo ONLY if it overlaps text/number; NEVER blur the main portrait face photo!
+3. DO NOT include these safe recognition elements in sensitive_regions (list them in kept_visible instead):
+   - Main portrait / profile face photo of the cardholder (keep completely clear)
+   - Printed holder full name (keep clear so the real owner recognizes their document; DO blur any name inside MRZ lines or address blocks)
+   - Institution/university/issuer name, card title (e.g. "Student ID", "Passport"), and logos
+4. Pad sensitive boxes slightly (roughly 6-12 units on the 0..1000 grid) so characters at edges are fully covered, without overlapping the portrait face photo or printed full name whenever separate.`;
+
+const DOCUMENT_REDACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    is_identity_document: {
+      type: "boolean",
+      description:
+        "True if the image shows an ID card, passport, license, badge, bank card, or official document.",
+    },
+    document_type: {
+      type: "string",
+      description:
+        "Short plain-English type (e.g. 'Student ID Card', 'Passport', 'Driver License', 'Bank Card', 'Physical Key').",
+    },
+    sensitive_regions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          label: {
+            type: "string",
+            description:
+              "Short human label of what is blurred (e.g. 'Student ID Number', 'Date of Birth', 'Barcode', 'Home Address', 'MRZ Code', 'Signature').",
+          },
+          category: {
+            type: "string",
+            enum: [
+              "id_number",
+              "date",
+              "code_mrz",
+              "contact_address",
+              "signature",
+              "financial",
+              "other",
+            ],
+          },
+          ymin: { type: "integer" },
+          xmin: { type: "integer" },
+          ymax: { type: "integer" },
+          xmax: { type: "integer" },
+        },
+        required: ["label", "category", "ymin", "xmin", "ymax", "xmax"],
+      },
+    },
+    kept_visible: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Recognition elements intentionally left clear (e.g. 'Profile Photo', 'Cardholder Name', 'University Header').",
+    },
+    summary: {
+      type: "string",
+      description:
+        "One short sentence summarizing what was hidden vs kept visible.",
+    },
+  },
+  required: [
+    "is_identity_document",
+    "document_type",
+    "sensitive_regions",
+    "kept_visible",
+    "summary",
+  ],
+};
+
+interface NormalizedRedactionBox {
+  label: string;
+  category: string;
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
+}
+
+interface RawRedactionResponse {
+  is_identity_document: boolean;
+  document_type: string;
+  sensitive_regions: NormalizedRedactionBox[];
+  kept_visible: string[];
+  summary: string;
+  model: string;
+}
+
+function clampCoord(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(1000, Math.round(num)));
+}
+
+function normalizeRedactionPayload(
+  parsed: Record<string, unknown>,
+  model: string,
+): RawRedactionResponse {
+  const isDoc = parsed.is_identity_document === true;
+  const rawRegions = Array.isArray(parsed.sensitive_regions)
+    ? parsed.sensitive_regions
+    : [];
+
+  const regions: NormalizedRedactionBox[] = [];
+  for (const item of rawRegions.slice(0, 32)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const ymin = clampCoord(r.ymin);
+    const xmin = clampCoord(r.xmin);
+    const ymax = clampCoord(r.ymax);
+    const xmax = clampCoord(r.xmax);
+    if (ymax - ymin < 6 || xmax - xmin < 8) continue;
+    // Safety guard: never allow a single giant box covering >70% of the entire photo
+    if ((ymax - ymin) * (xmax - xmin) > 700_000) continue;
+    regions.push({
+      label:
+        typeof r.label === "string" && r.label.trim()
+          ? r.label.trim().slice(0, 60)
+          : "Sensitive info",
+      category:
+        typeof r.category === "string" && r.category.trim()
+          ? r.category.trim().slice(0, 32)
+          : "other",
+      ymin,
+      xmin,
+      ymax,
+      xmax,
+    });
+  }
+
+  return {
+    is_identity_document: isDoc,
+    document_type:
+      typeof parsed.document_type === "string" && parsed.document_type.trim()
+        ? parsed.document_type.trim().slice(0, 80)
+        : isDoc
+          ? "Identity Document"
+          : "Non-document Item",
+    sensitive_regions: isDoc ? regions : [],
+    kept_visible: Array.isArray(parsed.kept_visible)
+      ? parsed.kept_visible.map(String).filter(Boolean).slice(0, 8)
+      : [],
+    summary:
+      typeof parsed.summary === "string" && parsed.summary.trim()
+        ? parsed.summary.trim().slice(0, 240)
+        : isDoc && regions.length > 0
+          ? `Blurred ${regions.length} sensitive field${regions.length === 1 ? "" : "s"} while keeping identity recognition clear.`
+          : "No sensitive personal document fields detected.",
+    model,
+  };
+}
+
+async function detectSensitiveDocumentWithGemini(
+  imageBase64: string,
+  mimeType: "image/jpeg" | "image/png" | "image/webp",
+): Promise<RawRedactionResponse> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+
+  const interaction = await ai.interactions.create({
+    model: GEMINI_VISION_MODEL,
+    system_instruction: DOCUMENT_REDACTION_SYSTEM_INSTRUCTION,
+    input: [
+      {
+        type: "image",
+        mime_type: mimeType,
+        data: imageBase64,
+      },
+      {
+        type: "text",
+        text: "Analyze this found item photo. Detect all sensitive numbers, dates, barcodes, QR codes, MRZ lines, addresses, phone/emails, and signatures that must be blurred while leaving the portrait face photo, cardholder name, and card/institution header visible.",
+      },
+    ],
+    generation_config: {
+      thinking_level: "low",
+    },
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema: DOCUMENT_REDACTION_SCHEMA,
+    },
+    store: false,
+  });
+
+  const text = interaction.output_text?.trim() ?? "";
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) {
+    throw new Error("Gemini privacy scan did not return valid JSON.");
+  }
+
+  const parsed = JSON.parse(text.slice(start, end + 1)) as Record<
+    string,
+    unknown
+  >;
+  return normalizeRedactionPayload(parsed, GEMINI_VISION_MODEL);
+}
+
+async function detectSensitiveDocumentWithBigModel(
+  imageBase64: string,
+  mimeType: string,
+): Promise<RawRedactionResponse> {
+  const apiKey = (process.env.ZHIPU_API_KEY ?? "").trim();
+  if (!apiKey) {
+    throw new Error("No vision API key is configured on the server.");
+  }
+
+  const configuredModel = (
+    process.env.ZHIPU_VISION_MODEL ?? "glm-4v-flash"
+  ).trim();
+  const model = ALLOWED_VISION_MODELS.includes(configuredModel)
+    ? configuredModel
+    : "glm-4v-flash";
+
+  const response = await fetch(BIGMODEL_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      max_tokens: 900,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image_url",
+              image_url: {
+                url: `data:${mimeType};base64,${imageBase64}`,
+              },
+            },
+            {
+              type: "text",
+              text: `${DOCUMENT_REDACTION_SYSTEM_INSTRUCTION}\nReturn ONLY valid JSON matching: {"is_identity_document":true,"document_type":"Student ID Card","sensitive_regions":[{"label":"ID Number","category":"id_number","ymin":450,"xmin":220,"ymax":520,"xmax":600}],"kept_visible":["Profile Photo","Cardholder Name"],"summary":"Blurred ID number while keeping photo and name clear."}`,
+            },
+          ],
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(35_000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`BigModel privacy scan failed (${response.status}).`);
+  }
+
+  const payload = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = payload.choices?.[0]?.message?.content ?? "";
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) {
+    throw new Error("BigModel privacy scan did not return JSON.");
+  }
+
+  const parsed = JSON.parse(text.slice(start, end + 1)) as Record<
+    string,
+    unknown
+  >;
+  return normalizeRedactionPayload(parsed, model);
+}
+
+async function handleDocumentRedaction(req: Request, res: Response) {
+  const body = (req.body ?? {}) as {
+    imageBase64?: unknown;
+    mimeType?: unknown;
+  };
+  const imageBase64 =
+    typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
+  if (!isValidBase64Image(imageBase64, 8 * 1024 * 1024)) {
+    res.status(400).json({
+      error: "Provide a valid base64 image under 6 MB.",
+    });
+    return;
+  }
+
+  const mimeType = normalizeMimeType(body.mimeType);
+  try {
+    if (getGeminiClient()) {
+      const result = await detectSensitiveDocumentWithGemini(
+        imageBase64,
+        mimeType,
+      );
+      res.json(result);
+      return;
+    }
+    if ((process.env.ZHIPU_API_KEY ?? "").trim()) {
+      const result = await detectSensitiveDocumentWithBigModel(
+        imageBase64,
+        mimeType,
+      );
+      res.json(result);
+      return;
+    }
+    res.status(503).json({
+      error:
+        "AI privacy blur is not configured. Check your API key in Settings > Secrets.",
+    });
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : "Document privacy scan failed.";
+    const status = msg.includes("not configured") ? 503 : 502;
+    res.status(status).json({ error: msg });
+  }
+}
+
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT ?? 3000);
@@ -822,6 +1261,30 @@ async function startServer() {
 
   app.post("/api/vision/match", (req, res) => {
     void handleVisionBatchMatch(req, res);
+  });
+
+  app.post("/api/vision/redact-document", (req, res) => {
+    void handleDocumentRedaction(req, res);
+  });
+
+  app.get("/api/geo/region", (req, res) => {
+    const rawHeader =
+      req.headers["cf-ipcountry"] ??
+      req.headers["x-appengine-country"] ??
+      req.headers["x-vercel-ip-country"] ??
+      req.headers["cloudfront-viewer-country"] ??
+      req.headers["x-country-code"];
+    const code =
+      typeof rawHeader === "string"
+        ? rawHeader.trim().toUpperCase()
+        : Array.isArray(rawHeader) && rawHeader[0]
+          ? String(rawHeader[0]).trim().toUpperCase()
+          : "";
+    const valid = /^[A-Z]{2}$/.test(code) && code !== "XX" && code !== "ZZ";
+    res.json({
+      countryCode: valid ? code : null,
+      inChina: valid ? code === "CN" : null,
+    });
   });
 
   // Real-time chat REST routes (server-authoritative source of truth)
@@ -917,6 +1380,449 @@ async function startServer() {
     persistCommentsStore();
     broadcastCommentDeleted(reportId, commentId);
     res.json({ deleted: true, commentId });
+  });
+
+  // ============================================================================
+  // Multi-Claimant & Private Proof Photo Routes (Participant-Only Access)
+  // ============================================================================
+
+  app.get("/api/claims", (req, res) => {
+    const viewerId =
+      typeof req.query.viewerId === "string" ? req.query.viewerId.trim() : "";
+    if (!viewerId) {
+      res.status(401).json({ error: "viewerId is required." });
+      return;
+    }
+    const visible = Object.values(claimsStore)
+      .filter(
+        (c) => c.claimantId === viewerId || c.reportOwnerId === viewerId,
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(serializeClaimForParticipant);
+    res.json({ claims: visible });
+  });
+
+  app.post("/api/claims/submit", (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const reportId = sanitizeReportId(body.reportId);
+    const reportOwnerId =
+      typeof body.reportOwnerId === "string"
+        ? body.reportOwnerId.trim().slice(0, 80)
+        : "";
+    const claimantId =
+      typeof body.claimantId === "string"
+        ? body.claimantId.trim().slice(0, 80)
+        : "";
+    const claimantName =
+      typeof body.claimantName === "string" && body.claimantName.trim()
+        ? body.claimantName.trim().slice(0, 80)
+        : "Community Member";
+    const answer = typeof body.answer === "string" ? body.answer.trim() : "";
+    const messageId =
+      typeof body.messageId === "string" && body.messageId.trim()
+        ? body.messageId.trim().slice(0, 80)
+        : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const proofImageBase64 =
+      typeof body.proofImageBase64 === "string"
+        ? body.proofImageBase64.trim()
+        : "";
+    const proofMimeType = normalizeMimeType(body.proofMimeType);
+
+    if (!reportId || !reportOwnerId || !claimantId) {
+      res.status(400).json({ error: "Missing claim participant details." });
+      return;
+    }
+    if (claimantId.startsWith("guest")) {
+      res.status(401).json({ error: "Please sign in to submit a claim." });
+      return;
+    }
+    if (claimantId === reportOwnerId) {
+      res.status(400).json({ error: "You cannot claim your own report." });
+      return;
+    }
+    if (answer.length < 6 || answer.length > 2000) {
+      res.status(400).json({
+        error: "Verification answer must be between 6 and 2000 characters.",
+      });
+      return;
+    }
+
+    if (proofImageBase64 && !isValidBase64Image(proofImageBase64, 8 * 1024 * 1024)) {
+      res.status(400).json({
+        error: "Proof photo must be a valid image under 6 MB.",
+      });
+      return;
+    }
+
+    const safeRep = reportId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+    const safeUser = claimantId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
+    const claimId = `clm-${safeRep}-${safeUser}`;
+    const nowIso = new Date().toISOString();
+
+    let proofPhotoFile: string | null = null;
+    if (proofImageBase64) {
+      proofPhotoFile = savePrivateProofFile(
+        claimId,
+        proofImageBase64,
+        proofMimeType,
+      );
+    }
+
+    const existing = claimsStore[claimId];
+    const msg: ServerChatMessage = {
+      id: messageId,
+      claimId,
+      senderName: claimantName,
+      senderId: claimantId,
+      senderRole: "owner",
+      text: answer,
+      timestamp: nowIso,
+      isVerificationAnswer: true,
+      suggestedMeetup: null,
+      proofPhotoFile,
+    };
+
+    const nextClaim: ServerReportClaim = existing
+      ? {
+          ...existing,
+          claimantName,
+          status: existing.status === "rejected" ? "pending" : existing.status,
+          verifiedByClaimant: true,
+          verificationAnswer: answer,
+          proofPhotoFile: proofPhotoFile ?? existing.proofPhotoFile ?? null,
+          handoverCode:
+            existing.status === "rejected" ? null : existing.handoverCode,
+          updatedAt: nowIso,
+          messages: existing.messages.some((m) => m.id === msg.id)
+            ? existing.messages
+            : [...existing.messages, msg].slice(-250),
+        }
+      : {
+          id: claimId,
+          reportId,
+          reportOwnerId,
+          claimantId,
+          claimantName,
+          status: "pending",
+          verifiedByClaimant: true,
+          verificationAnswer: answer,
+          proofPhotoFile,
+          handoverCode: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          messages: [msg],
+        };
+
+    claimsStore[claimId] = nextClaim;
+    persistClaimsStore();
+
+    const serialized = serializeClaimForParticipant(nextClaim);
+    broadcastToParticipants([claimantId, reportOwnerId], {
+      type: "claim:updated",
+      claim: serialized,
+    });
+
+    res.status(existing ? 200 : 201).json({ claim: serialized });
+  });
+
+  app.post("/api/claims/:claimId/messages", (req, res) => {
+    const claimId = sanitizeReportId(req.params.claimId);
+    const claim = claimsStore[claimId];
+    if (!claim) {
+      res.status(404).json({ error: "Claim not found." });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const senderId =
+      typeof body.senderId === "string" ? body.senderId.trim().slice(0, 80) : "";
+    if (senderId !== claim.claimantId && senderId !== claim.reportOwnerId) {
+      res.status(403).json({
+        error: "Only the claimant and item finder can access this thread.",
+      });
+      return;
+    }
+    if (claim.status === "rejected" || claim.status === "resolved") {
+      res.status(400).json({
+        error: "This claim is closed and no longer accepting messages.",
+      });
+      return;
+    }
+
+    const proofImageBase64 =
+      typeof body.proofImageBase64 === "string"
+        ? body.proofImageBase64.trim()
+        : "";
+    const proofMimeType = normalizeMimeType(body.proofMimeType);
+    if (proofImageBase64 && !isValidBase64Image(proofImageBase64, 8 * 1024 * 1024)) {
+      res.status(400).json({
+        error: "Proof photo must be a valid image under 6 MB.",
+      });
+      return;
+    }
+
+    const rawText = typeof body.text === "string" ? body.text.trim() : "";
+    const finalText =
+      rawText || (proofImageBase64 ? "Shared private ownership proof photo." : "");
+    if (!finalText || finalText.length > 2000) {
+      res.status(400).json({
+        error: "Message text must be between 1 and 2000 characters.",
+      });
+      return;
+    }
+
+    let proofPhotoFile: string | null = null;
+    if (proofImageBase64) {
+      proofPhotoFile = savePrivateProofFile(
+        claim.id,
+        proofImageBase64,
+        proofMimeType,
+      );
+    }
+
+    const msgId =
+      typeof body.id === "string" && body.id.trim()
+        ? body.id.trim().slice(0, 80)
+        : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const senderName =
+      typeof body.senderName === "string" && body.senderName.trim()
+        ? body.senderName.trim().slice(0, 80)
+        : senderId === claim.claimantId
+          ? claim.claimantName
+          : "Finder";
+    const senderRole =
+      senderId === claim.claimantId ? ("owner" as const) : ("finder" as const);
+    const suggestedMeetup =
+      typeof body.suggestedMeetup === "string" && body.suggestedMeetup.trim()
+        ? body.suggestedMeetup.trim().slice(0, 180)
+        : null;
+    const nowIso = new Date().toISOString();
+
+    const existingMsg = claim.messages.find((m) => m.id === msgId);
+    if (!existingMsg) {
+      claim.messages.push({
+        id: msgId,
+        claimId: claim.id,
+        senderName,
+        senderId,
+        senderRole,
+        text: finalText,
+        timestamp: nowIso,
+        isVerificationAnswer: false,
+        suggestedMeetup,
+        proofPhotoFile,
+      });
+      claim.messages = claim.messages.slice(-250);
+      if (proofPhotoFile && senderId === claim.claimantId && !claim.proofPhotoFile) {
+        claim.proofPhotoFile = proofPhotoFile;
+      }
+      claim.updatedAt = nowIso;
+      persistClaimsStore();
+    }
+
+    const serialized = serializeClaimForParticipant(claim);
+    const savedMsg =
+      serialized.messages.find((m) => m.id === msgId) ??
+      serialized.messages[serialized.messages.length - 1];
+
+    broadcastToParticipants([claim.claimantId, claim.reportOwnerId], {
+      type: "claim:updated",
+      claim: serialized,
+    });
+
+    res.status(existingMsg ? 200 : 201).json({
+      claim: serialized,
+      message: savedMsg,
+    });
+  });
+
+  app.post("/api/claims/:claimId/status", (req, res) => {
+    const claimId = sanitizeReportId(req.params.claimId);
+    const claim = claimsStore[claimId];
+    if (!claim) {
+      res.status(404).json({ error: "Claim not found." });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const actorId =
+      typeof body.actorId === "string" ? body.actorId.trim() : "";
+    const status =
+      body.status === "approved" ||
+      body.status === "rejected" ||
+      body.status === "resolved"
+        ? body.status
+        : null;
+
+    if (!status) {
+      res.status(400).json({ error: "Invalid claim status." });
+      return;
+    }
+    if (actorId !== claim.reportOwnerId) {
+      res.status(403).json({
+        error: "Only the item finder can approve or reject claims.",
+      });
+      return;
+    }
+    if (status === "approved") {
+      const otherApproved = Object.values(claimsStore).find(
+        (other) =>
+          other.reportId === claim.reportId &&
+          other.id !== claim.id &&
+          other.status === "approved",
+      );
+      if (otherApproved) {
+        res.status(409).json({
+          error:
+            "Another claim is already approved for this item. Reject or resolve it first.",
+        });
+        return;
+      }
+    }
+
+    const handoverImageBase64 =
+      typeof body.handoverImageBase64 === "string"
+        ? body.handoverImageBase64.trim()
+        : "";
+    const handoverMimeType = normalizeMimeType(body.handoverMimeType);
+    if (
+      handoverImageBase64 &&
+      !isValidBase64Image(handoverImageBase64, 8 * 1024 * 1024)
+    ) {
+      res.status(400).json({
+        error: "Handover security photo must be a valid image under 6 MB.",
+      });
+      return;
+    }
+
+    const handoverNote =
+      typeof body.handoverNote === "string" && body.handoverNote.trim()
+        ? body.handoverNote.trim().slice(0, 500)
+        : null;
+
+    let handoverPhotoFile: string | null = null;
+    if (status === "resolved" && handoverImageBase64) {
+      handoverPhotoFile = savePrivateProofFile(
+        claim.id,
+        handoverImageBase64,
+        handoverMimeType,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const handoverCode =
+      status === "approved"
+        ? (claim.handoverCode ??
+          `HND-${Math.random().toString(36).slice(2, 10).toUpperCase()}`)
+        : status === "resolved"
+          ? claim.handoverCode ?? null
+          : null;
+
+    claim.status = status;
+    claim.handoverCode = handoverCode;
+    if (status === "resolved") {
+      if (handoverPhotoFile) {
+        claim.handoverPhotoFile = handoverPhotoFile;
+      }
+      if (handoverNote) {
+        claim.handoverNote = handoverNote;
+      }
+    }
+    claim.updatedAt = nowIso;
+
+    const actorName =
+      typeof body.actorName === "string" && body.actorName.trim()
+        ? body.actorName.trim().slice(0, 80)
+        : "Finder";
+
+    if (status === "approved" && handoverCode) {
+      claim.messages.push({
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        claimId: claim.id,
+        senderName: actorName,
+        senderId: actorId,
+        senderRole: "finder",
+        text: `Ownership verified! Use handover code ${handoverCode} when meeting up.`,
+        timestamp: nowIso,
+        isVerificationAnswer: false,
+      });
+    } else if (status === "resolved") {
+      claim.messages.push({
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        claimId: claim.id,
+        senderName: actorName,
+        senderId: actorId,
+        senderRole: "finder",
+        text:
+          handoverNote ||
+          "Item marked as claimed & handed over.",
+        timestamp: nowIso,
+        isVerificationAnswer: false,
+        proofPhotoFile: handoverPhotoFile,
+      });
+    }
+
+    persistClaimsStore();
+    const serialized = serializeClaimForParticipant(claim);
+    broadcastToParticipants([claim.claimantId, claim.reportOwnerId], {
+      type: "claim:updated",
+      claim: serialized,
+    });
+
+    res.json({ claim: serialized, handoverCode });
+  });
+
+  app.get("/api/claims/:claimId/proof-photo/:fileName", (req, res) => {
+    const claimId = sanitizeReportId(req.params.claimId);
+    const fileName =
+      typeof req.params.fileName === "string" ? req.params.fileName.trim() : "";
+    const viewerId =
+      typeof req.query.viewerId === "string" ? req.query.viewerId.trim() : "";
+
+    const claim = claimsStore[claimId];
+    if (!claim) {
+      res.status(404).json({ error: "Claim not found." });
+      return;
+    }
+
+    // STRICT SECURITY CHECK: only the claimant or the finder may view the proof photo
+    if (
+      !viewerId ||
+      (viewerId !== claim.claimantId && viewerId !== claim.reportOwnerId)
+    ) {
+      res.status(403).json({
+        error: "Forbidden: only the claimant and finder can view this photo.",
+      });
+      return;
+    }
+
+    const isReferenced =
+      claim.proofPhotoFile === fileName ||
+      claim.handoverPhotoFile === fileName ||
+      claim.messages.some((m) => m.proofPhotoFile === fileName);
+    if (
+      !isReferenced ||
+      !/^[A-Za-z0-9_.-]+$/.test(fileName) ||
+      fileName.includes("..")
+    ) {
+      res.status(404).json({ error: "Proof photo not found." });
+      return;
+    }
+
+    const fullPath = path.join(PRIVATE_PROOFS_DIR, fileName);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: "Proof photo file missing." });
+      return;
+    }
+
+    const contentType = fileName.endsWith(".png")
+      ? "image/png"
+      : fileName.endsWith(".webp")
+        ? "image/webp"
+        : "image/jpeg";
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.sendFile(fullPath);
   });
 
   app.post("/api/supabase/browse-reports", async (req, res) => {
@@ -1039,7 +1945,16 @@ async function startServer() {
         const meta = wsClients.get(ws);
         if (!meta || typeof event.type !== "string") return;
 
-        if (event.type === "chat:join") {
+        if (event.type === "chat:register") {
+          meta.userId =
+            typeof event.userId === "string"
+              ? event.userId.trim().slice(0, 80)
+              : "";
+          meta.userName =
+            typeof event.userName === "string"
+              ? event.userName.trim().slice(0, 80)
+              : "Member";
+        } else if (event.type === "chat:join") {
           const prevRoom = meta.activeReportId;
           const reportId = sanitizeReportId(event.reportId);
           if (!reportId) return;

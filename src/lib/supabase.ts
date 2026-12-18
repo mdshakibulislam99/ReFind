@@ -11,6 +11,7 @@ import type {
   ItemCategory,
   ItemPhoto,
   ItemReport,
+  ReportClaim,
   UserProfile,
   VisitedRouteStop,
   VisualSearchResult,
@@ -364,6 +365,22 @@ export async function loadMyCloudReports(
   });
 }
 
+function sortClaimsForView(claims: ReportClaim[]): ReportClaim[] {
+  const rank = (status: ReportClaim["status"]) =>
+    status === "approved"
+      ? 0
+      : status === "pending"
+        ? 1
+        : status === "resolved"
+          ? 2
+          : 3;
+  return [...claims].sort((a, b) => {
+    const diff = rank(a.status) - rank(b.status);
+    if (diff !== 0) return diff;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
+
 export async function loadAccountWorkspace(user: User): Promise<{
   reports: ItemReport[];
   accountState: Partial<AccountStatePayload>;
@@ -371,53 +388,148 @@ export async function loadAccountWorkspace(user: User): Promise<{
   const client = getSupabaseClient();
   if (!client) return { reports: [], accountState: {} };
 
-  const [stateRes, myReports, publicReports, claimsRes] = await Promise.all([
-    client
-      .from("user_account_state")
-      .select("state")
-      .eq("owner_id", user.id)
-      .maybeSingle(),
-    loadMyCloudReports(user.id),
-    browsePublicReports(false).catch(() => [] as ItemReport[]),
-    client
+  const claimsQueryPrimary = client
+    .from("report_claims")
+    .select(
+      "id, report_id, report_owner_id, claimant_id, claimant_name, status, verified_by_claimant, proof_photo_path, handover_photo_path, handover_note, handover_code, created_at, updated_at",
+    )
+    .or(`report_owner_id.eq.${user.id},claimant_id.eq.${user.id}`)
+    .order("updated_at", { ascending: false });
+
+  const [stateRes, myReports, publicReports, initialClaimsRes, claimedSummariesRes] =
+    await Promise.all([
+      client
+        .from("user_account_state")
+        .select("state")
+        .eq("owner_id", user.id)
+        .maybeSingle(),
+      loadMyCloudReports(user.id),
+      browsePublicReports(false).catch(() => [] as ItemReport[]),
+      claimsQueryPrimary,
+      client.rpc("get_claimed_report_summaries").then(
+        (res) => res,
+        () => ({ data: null, error: null }),
+      ),
+    ]);
+
+  let claimsRows: Array<Record<string, unknown>> =
+    (initialClaimsRes.data as Array<Record<string, unknown>> | null) ?? [];
+  if (initialClaimsRes.error) {
+    const midClaimsRes = await client
       .from("report_claims")
       .select(
-        "id, report_id, report_owner_id, claimant_id, status, verified_by_claimant, handover_code",
+        "id, report_id, report_owner_id, claimant_id, claimant_name, status, verified_by_claimant, proof_photo_path, handover_code, created_at, updated_at",
       )
       .or(`report_owner_id.eq.${user.id},claimant_id.eq.${user.id}`)
-      .order("updated_at", { ascending: false }),
-  ]);
+      .order("updated_at", { ascending: false });
+    if (midClaimsRes.error) {
+      const fallbackClaimsRes = await client
+        .from("report_claims")
+        .select(
+          "id, report_id, report_owner_id, claimant_id, status, verified_by_claimant, handover_code, created_at, updated_at",
+        )
+        .or(`report_owner_id.eq.${user.id},claimant_id.eq.${user.id}`)
+        .order("updated_at", { ascending: false });
+      claimsRows =
+        (fallbackClaimsRes.data as Array<Record<string, unknown>> | null) ?? [];
+    } else {
+      claimsRows =
+        (midClaimsRes.data as Array<Record<string, unknown>> | null) ?? [];
+    }
+  }
 
-  const claims = claimsRes.data ?? [];
-  const claimIds = claims.map((c) => c.id as string);
-  const messagesByClaim = new Map<string, HandoverMessage[]>();
+  const claimIds = claimsRows.map((c) => String(c.id));
+  let msgRows: Array<Record<string, unknown>> = [];
 
   if (claimIds.length > 0) {
-    const { data: msgRows } = await client
+    const msgRes = await client
       .from("report_claim_messages")
       .select(
-        "id, claim_id, sender_name, sender_id, body, is_verification_answer, suggested_meetup, created_at",
+        "id, claim_id, sender_name, sender_id, body, is_verification_answer, suggested_meetup, proof_photo_path, created_at",
       )
       .in("claim_id", claimIds)
       .order("created_at");
 
-    for (const m of msgRows ?? []) {
-      const cid = m.claim_id as string;
-      const list = messagesByClaim.get(cid) ?? [];
-      list.push({
-        id: m.id as string,
-        senderName:
-          m.sender_id === user.id
-            ? "You"
-            : normalizeReporterName(m.sender_name, false),
-        senderId: m.sender_id as string,
-        text: m.body as string,
-        timestamp: m.created_at as string,
-        isVerificationAnswer: m.is_verification_answer === true,
-        suggestedMeetup: (m.suggested_meetup as string | null) ?? null,
-      });
-      messagesByClaim.set(cid, list);
+    if (msgRes.error) {
+      const fallbackMsgRes = await client
+        .from("report_claim_messages")
+        .select(
+          "id, claim_id, sender_name, sender_id, body, is_verification_answer, suggested_meetup, created_at",
+        )
+        .in("claim_id", claimIds)
+        .order("created_at");
+      msgRows =
+        (fallbackMsgRes.data as Array<Record<string, unknown>> | null) ?? [];
+    } else {
+      msgRows = (msgRes.data as Array<Record<string, unknown>> | null) ?? [];
     }
+  }
+
+  // Collect private proof and handover security photo storage paths (only visible to owner/claimant via RLS)
+  const proofPaths = new Set<string>();
+  for (const c of claimsRows) {
+    if (typeof c.proof_photo_path === "string" && c.proof_photo_path) {
+      proofPaths.add(c.proof_photo_path);
+    }
+    if (typeof c.handover_photo_path === "string" && c.handover_photo_path) {
+      proofPaths.add(c.handover_photo_path);
+    }
+  }
+  for (const m of msgRows) {
+    if (typeof m.proof_photo_path === "string" && m.proof_photo_path) {
+      proofPaths.add(m.proof_photo_path);
+    }
+  }
+
+  const signedProofUrls = new Map<string, string>();
+  if (proofPaths.size > 0) {
+    const pathList = Array.from(proofPaths);
+    const { data: signedList, error: signErr } = await client.storage
+      .from("report-photos")
+      .createSignedUrls(pathList, 3600);
+    if (!signErr && signedList) {
+      for (const item of signedList) {
+        if (item.path && item.signedUrl) {
+          signedProofUrls.set(item.path, item.signedUrl);
+        }
+      }
+    } else {
+      await Promise.all(
+        pathList.map(async (p) => {
+          const { data } = await client.storage
+            .from("report-photos")
+            .createSignedUrl(p, 3600)
+            .catch(() => ({ data: null }));
+          if (data?.signedUrl) signedProofUrls.set(p, data.signedUrl);
+        }),
+      );
+    }
+  }
+
+  const messagesByClaim = new Map<string, HandoverMessage[]>();
+  for (const m of msgRows) {
+    const cid = String(m.claim_id ?? "");
+    if (!cid) continue;
+    const list = messagesByClaim.get(cid) ?? [];
+    const proofPath =
+      typeof m.proof_photo_path === "string" ? m.proof_photo_path : null;
+    list.push({
+      id: String(m.id ?? ""),
+      claimId: cid,
+      senderName:
+        m.sender_id === user.id
+          ? "You"
+          : normalizeReporterName(m.sender_name, false),
+      senderId: String(m.sender_id ?? ""),
+      text: String(m.body ?? ""),
+      timestamp: String(m.created_at ?? new Date().toISOString()),
+      isVerificationAnswer: m.is_verification_answer === true,
+      suggestedMeetup:
+        typeof m.suggested_meetup === "string" ? m.suggested_meetup : null,
+      proofPhotoPath: proofPath,
+      proofPhotoUrl: proofPath ? (signedProofUrls.get(proofPath) ?? null) : null,
+    });
+    messagesByClaim.set(cid, list);
   }
 
   const byId = new Map<string, ItemReport>();
@@ -425,29 +537,145 @@ export async function loadAccountWorkspace(user: User): Promise<{
     byId.set(r.id, r);
   }
 
-  for (const c of claims) {
-    const ownerId = c.report_owner_id as string;
-    const reportId = c.report_id as string;
+  const claimedSummaries = Array.isArray(claimedSummariesRes?.data)
+    ? (claimedSummariesRes.data as Array<Record<string, unknown>>)
+    : [];
+  for (const summary of claimedSummaries) {
+    const pubId = typeof summary.public_id === "string" ? summary.public_id : "";
+    if (!pubId || byId.has(pubId)) continue;
+    byId.set(
+      pubId,
+      normalizeItemReport(
+        {
+          id: pubId,
+          caseCode: summary.case_code,
+          type: "found",
+          status: summary.status === "reunited" ? "reunited" : "open",
+          title: summary.title,
+          category: summary.category,
+          colorName: summary.color_name,
+          brand: summary.brand,
+          description: summary.description,
+          photos: [],
+          occurredAt: summary.occurred_at,
+          createdAt: summary.created_at,
+          locationNote: "Handed over",
+          reporterName: "Community Member",
+          reporterId: "CLOUD",
+        },
+        { isMine: false },
+      ),
+    );
+  }
+
+  const claimsByReport = new Map<string, ReportClaim[]>();
+  for (const c of claimsRows) {
+    const ownerId = String(c.report_owner_id ?? "");
+    const reportId = String(c.report_id ?? "");
+    const claimantId = String(c.claimant_id ?? "");
     const isOwner = ownerId === user.id;
     const targetId = isOwner ? reportId : `cloud-${ownerId}-${reportId}`;
-    const existing = byId.get(targetId);
-    if (!existing) continue;
+    if (!byId.has(targetId)) continue;
 
-    const claimId = c.id as string;
-    const claimStatus = c.status as ClaimStatus;
+    const claimId = String(c.id ?? "");
+    const claimStatus = String(c.status ?? "pending") as Exclude<
+      ClaimStatus,
+      "none"
+    >;
     if (claimStatus === "rejected" || claimStatus === "resolved") {
       claimIdsByReport.delete(targetId);
-    } else {
+    } else if (!isOwner) {
       claimIdsByReport.set(targetId, claimId);
     }
 
-    byId.set(targetId, {
-      ...existing,
-      claimStatus,
-      verifiedByCurrentUser: c.verified_by_claimant === true,
-      handoverCode: (c.handover_code as string | null) ?? null,
-      messages: messagesByClaim.get(claimId) ?? [],
-    });
+    const msgs = messagesByClaim.get(claimId) ?? [];
+    const verificationMsg = msgs.find((m) => m.isVerificationAnswer);
+    const claimProofPath =
+      typeof c.proof_photo_path === "string"
+        ? c.proof_photo_path
+        : (msgs.find((m) => m.proofPhotoPath && m.senderId === claimantId)
+            ?.proofPhotoPath ?? null);
+    const claimProofUrl = claimProofPath
+      ? (signedProofUrls.get(claimProofPath) ?? null)
+      : (msgs.find((m) => m.proofPhotoUrl && m.senderId === claimantId)
+          ?.proofPhotoUrl ?? null);
+
+    const handoverPhotoPath =
+      typeof c.handover_photo_path === "string"
+        ? c.handover_photo_path
+        : (msgs.find(
+            (m) =>
+              m.proofPhotoPath &&
+              m.senderId === ownerId &&
+              m.proofPhotoPath.includes("/handover-"),
+          )?.proofPhotoPath ?? null);
+    const handoverPhotoUrl = handoverPhotoPath
+      ? (signedProofUrls.get(handoverPhotoPath) ?? null)
+      : null;
+
+    const rawClaimantName =
+      typeof c.claimant_name === "string" && c.claimant_name.trim()
+        ? c.claimant_name.trim()
+        : verificationMsg?.senderName && verificationMsg.senderName !== "You"
+          ? verificationMsg.senderName
+          : "Claimant";
+
+    const reportClaim: ReportClaim = {
+      id: claimId,
+      reportId: targetId,
+      claimantId,
+      claimantName: isOwner ? rawClaimantName : "You",
+      status: claimStatus,
+      verifiedByClaimant: c.verified_by_claimant === true,
+      verificationAnswer: verificationMsg?.text ?? null,
+      proofPhotoPath: claimProofPath,
+      proofPhotoUrl: claimProofUrl,
+      handoverPhotoPath,
+      handoverPhotoUrl,
+      handoverNote:
+        typeof c.handover_note === "string" ? c.handover_note : null,
+      handoverCode:
+        typeof c.handover_code === "string" ? c.handover_code : null,
+      createdAt: String(c.created_at ?? new Date().toISOString()),
+      updatedAt: String(c.updated_at ?? new Date().toISOString()),
+      messages: msgs,
+    };
+
+    const existingList = claimsByReport.get(targetId) ?? [];
+    existingList.push(reportClaim);
+    claimsByReport.set(targetId, existingList);
+  }
+
+  for (const [targetId, rawClaims] of claimsByReport.entries()) {
+    const existing = byId.get(targetId);
+    if (!existing) continue;
+    const sorted = sortClaimsForView(rawClaims);
+
+    if (existing.isMine) {
+      const approved = sorted.find((c) => c.status === "approved");
+      const pending = sorted.find((c) => c.status === "pending");
+      const summaryStatus: ClaimStatus = approved
+        ? "approved"
+        : pending
+          ? "pending"
+          : (sorted[0]?.status ?? "none");
+      byId.set(targetId, {
+        ...existing,
+        claims: sorted,
+        claimStatus: summaryStatus,
+        handoverCode: approved?.handoverCode ?? null,
+      });
+    } else {
+      const myClaim = sorted[0];
+      byId.set(targetId, {
+        ...existing,
+        claims: sorted,
+        claimStatus: myClaim?.status ?? "none",
+        verifiedByCurrentUser: myClaim?.verifiedByClaimant === true,
+        handoverCode: myClaim?.handoverCode ?? null,
+        messages: myClaim?.messages ?? [],
+      });
+    }
   }
 
   return {
@@ -811,13 +1039,41 @@ export async function syncClaimMutation(params: {
   userId: string;
   report: ItemReport;
   action: "verify" | "message" | "approve" | "reject" | "resolve";
+  claimId?: string;
   message?: HandoverMessage;
-}): Promise<string | null> {
+  proofPhotoBlob?: Blob | null;
+  handoverPhotoBlob?: Blob | null;
+  handoverNote?: string | null;
+}): Promise<{
+  claimId: string | null;
+  handoverCode: string | null;
+  proofPhotoPath: string | null;
+  proofPhotoUrl: string | null;
+  handoverPhotoPath: string | null;
+  handoverPhotoUrl: string | null;
+}> {
   const client = getSupabaseClient();
-  if (!client) return null;
+  if (!client) {
+    return {
+      claimId: params.claimId ?? null,
+      handoverCode: null,
+      proofPhotoPath: null,
+      proofPhotoUrl: null,
+      handoverPhotoPath: null,
+      handoverPhotoUrl: null,
+    };
+  }
 
-  const { userId, report, action, message } = params;
-  let claimId = claimIdsByReport.get(report.id);
+  const {
+    userId,
+    report,
+    action,
+    message,
+    proofPhotoBlob,
+    handoverPhotoBlob,
+    handoverNote,
+  } = params;
+  let claimId = params.claimId || claimIdsByReport.get(report.id);
 
   if (!claimId && !report.isMine) {
     const { data, error } = await client.rpc("create_report_claim", {
@@ -829,20 +1085,95 @@ export async function syncClaimMutation(params: {
     claimId = data;
     claimIdsByReport.set(report.id, claimId);
   } else if (!claimId && report.isMine) {
-    const { data: row } = await client
-      .from("report_claims")
-      .select("id")
-      .eq("report_owner_id", userId)
-      .eq("report_id", report.id)
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (!row?.id) return null;
-    claimId = row.id as string;
-    claimIdsByReport.set(report.id, claimId);
+    const matched =
+      report.claims?.find((c) => c.status === "pending") ??
+      report.claims?.find((c) => c.status === "approved") ??
+      report.claims?.[0];
+    if (matched?.id) {
+      claimId = matched.id;
+    } else {
+      const { data: row } = await client
+        .from("report_claims")
+        .select("id")
+        .eq("report_owner_id", userId)
+        .eq("report_id", report.id)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!row?.id) {
+        return {
+          claimId: null,
+          handoverCode: null,
+          proofPhotoPath: null,
+          proofPhotoUrl: null,
+          handoverPhotoPath: null,
+          handoverPhotoUrl: null,
+        };
+      }
+      claimId = row.id as string;
+    }
   }
 
-  if (!claimId) return null;
+  if (!claimId) {
+    return {
+      claimId: null,
+      handoverCode: null,
+      proofPhotoPath: null,
+      proofPhotoUrl: null,
+      handoverPhotoPath: null,
+      handoverPhotoUrl: null,
+    };
+  }
+
+  let proofPhotoPath: string | null = null;
+  let proofPhotoUrl: string | null = null;
+  if (proofPhotoBlob) {
+    if (proofPhotoBlob.size > 6 * 1024 * 1024) {
+      throw new Error("Proof photo exceeds the 6 MB storage limit.");
+    }
+    const ext = proofPhotoBlob.type === "image/png" ? "png" : "jpg";
+    proofPhotoPath = `${userId}/claims/${claimId}/proof-${Date.now()}.${ext}`;
+    const { error: uploadErr } = await client.storage
+      .from("report-photos")
+      .upload(proofPhotoPath, proofPhotoBlob, {
+        contentType: proofPhotoBlob.type || "image/jpeg",
+        upsert: true,
+      });
+    if (uploadErr) {
+      throw new Error(`Private proof photo upload failed: ${uploadErr.message}`);
+    }
+    const { data: signed } = await client.storage
+      .from("report-photos")
+      .createSignedUrl(proofPhotoPath, 3600)
+      .catch(() => ({ data: null }));
+    proofPhotoUrl = signed?.signedUrl ?? null;
+  }
+
+  let handoverPhotoPath: string | null = null;
+  let handoverPhotoUrl: string | null = null;
+  if (handoverPhotoBlob) {
+    if (handoverPhotoBlob.size > 6 * 1024 * 1024) {
+      throw new Error("Handover security photo exceeds the 6 MB storage limit.");
+    }
+    const ext = handoverPhotoBlob.type === "image/png" ? "png" : "jpg";
+    handoverPhotoPath = `${userId}/claims/${claimId}/handover-${Date.now()}.${ext}`;
+    const { error: uploadErr } = await client.storage
+      .from("report-photos")
+      .upload(handoverPhotoPath, handoverPhotoBlob, {
+        contentType: handoverPhotoBlob.type || "image/jpeg",
+        upsert: true,
+      });
+    if (uploadErr) {
+      throw new Error(
+        `Handover security photo upload failed: ${uploadErr.message}`,
+      );
+    }
+    const { data: signed } = await client.storage
+      .from("report-photos")
+      .createSignedUrl(handoverPhotoPath, 3600)
+      .catch(() => ({ data: null }));
+    handoverPhotoUrl = signed?.signedUrl ?? null;
+  }
 
   let handoverCode: string | null = null;
   if (action === "approve") {
@@ -861,15 +1192,36 @@ export async function syncClaimMutation(params: {
       action === "approve" && handoverCode
         ? message.text.replace(/HND-[A-Za-z0-9-]+/g, handoverCode)
         : message.text;
-    const { error } = await client.rpc("post_report_claim_message", {
+    const msgPhotoPath = proofPhotoPath ?? handoverPhotoPath ?? null;
+
+    const rpcPayload: Record<string, unknown> = {
       p_claim_id: claimId,
       p_message_id: message.id,
       p_body: syncedText,
       p_is_verification_answer: message.isVerificationAnswer,
       p_suggested_meetup: message.suggestedMeetup ?? null,
-    });
+      p_proof_photo_path: msgPhotoPath,
+    };
+
+    const { error } = await client.rpc("post_report_claim_message", rpcPayload);
     if (error) {
-      throw new Error(error.message || "Could not send message.");
+      if (!msgPhotoPath) {
+        const { error: legacyErr } = await client.rpc(
+          "post_report_claim_message",
+          {
+            p_claim_id: claimId,
+            p_message_id: message.id,
+            p_body: syncedText,
+            p_is_verification_answer: message.isVerificationAnswer,
+            p_suggested_meetup: message.suggestedMeetup ?? null,
+          },
+        );
+        if (legacyErr) {
+          throw new Error(legacyErr.message || "Could not send message.");
+        }
+      } else {
+        throw new Error(error.message || "Could not attach photo.");
+      }
     }
   }
 
@@ -878,23 +1230,38 @@ export async function syncClaimMutation(params: {
     const { error } = await client.rpc("set_report_claim_status", {
       p_claim_id: claimId,
       p_status: status,
+      ...(status === "resolved"
+        ? {
+            p_handover_photo_path: handoverPhotoPath,
+            p_handover_note: handoverNote ?? null,
+          }
+        : {}),
     });
     if (error) {
-      throw new Error(error.message || "Could not update claim status.");
+      const { error: fallbackErr } = await client.rpc(
+        "set_report_claim_status",
+        {
+          p_claim_id: claimId,
+          p_status: status,
+        },
+      );
+      if (fallbackErr) {
+        throw new Error(
+          fallbackErr.message || "Could not update claim status.",
+        );
+      }
     }
-    claimIdsByReport.delete(report.id);
+    if (!report.isMine) {
+      claimIdsByReport.delete(report.id);
+    }
   }
 
-  if (report.isMine) {
-    await saveAndIndexCloudReport(
-      userId,
-      {
-        ...report,
-        handoverCode: handoverCode ?? report.handoverCode,
-      },
-      new Map(),
-    ).catch(() => {});
-  }
-
-  return handoverCode;
+  return {
+    claimId,
+    handoverCode,
+    proofPhotoPath,
+    proofPhotoUrl,
+    handoverPhotoPath,
+    handoverPhotoUrl,
+  };
 }

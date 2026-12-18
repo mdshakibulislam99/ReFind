@@ -3,27 +3,51 @@ export type ReportStatus = "open" | "reunited";
 export type ClaimStatus = "none" | "pending" | "approved" | "rejected" | "resolved";
 
 export type ItemCategory =
-  | "drinkware"
+  | "documents"
   | "electronics"
+  | "wallets"
   | "bags"
   | "keysAndIds"
+  | "eyewear"
+  | "clothing"
+  | "jewelry"
+  | "drinkware"
   | "umbrellas"
-  | "wallets"
+  | "books"
+  | "sports"
+  | "pets"
+  | "medical"
   | "accessories";
 
 export interface CategoryMeta {
   id: ItemCategory;
   label: string;
+  shortLabel: string;
 }
 
+export const FEATURED_CATEGORY_IDS: ItemCategory[] = [
+  "documents",
+  "electronics",
+  "wallets",
+  "bags",
+];
+
 export const ITEM_CATEGORIES: CategoryMeta[] = [
-  { id: "electronics", label: "Electronics" },
-  { id: "wallets", label: "Wallets & Cards" },
-  { id: "keysAndIds", label: "Keys & IDs" },
-  { id: "bags", label: "Bags & Luggage" },
-  { id: "drinkware", label: "Drinkware" },
-  { id: "umbrellas", label: "Umbrellas" },
-  { id: "accessories", label: "Accessories" },
+  { id: "documents", label: "IDs & Documents", shortLabel: "IDs & Docs" },
+  { id: "electronics", label: "Electronics", shortLabel: "Electronics" },
+  { id: "wallets", label: "Wallets & Cards", shortLabel: "Wallets" },
+  { id: "bags", label: "Bags & Luggage", shortLabel: "Bags" },
+  { id: "keysAndIds", label: "Keys & Badges", shortLabel: "Keys" },
+  { id: "eyewear", label: "Glasses & Eyewear", shortLabel: "Eyewear" },
+  { id: "clothing", label: "Clothing & Shoes", shortLabel: "Clothing" },
+  { id: "jewelry", label: "Jewelry & Watches", shortLabel: "Jewelry" },
+  { id: "drinkware", label: "Drinkware", shortLabel: "Drinkware" },
+  { id: "umbrellas", label: "Umbrellas", shortLabel: "Umbrellas" },
+  { id: "books", label: "Books & Stationery", shortLabel: "Books" },
+  { id: "sports", label: "Sports & Gear", shortLabel: "Sports" },
+  { id: "pets", label: "Pets & Collars", shortLabel: "Pets" },
+  { id: "medical", label: "Medical & Health", shortLabel: "Medical" },
+  { id: "accessories", label: "Other Accessories", shortLabel: "Other" },
 ];
 
 export interface NamedColor {
@@ -68,6 +92,7 @@ export interface ItemPhoto {
 
 export interface HandoverMessage {
   id: string;
+  claimId?: string;
   senderName: string;
   senderId: string;
   senderRole?: "owner" | "finder" | "member";
@@ -75,6 +100,27 @@ export interface HandoverMessage {
   timestamp: string;
   isVerificationAnswer: boolean;
   suggestedMeetup?: string | null;
+  proofPhotoUrl?: string | null;
+  proofPhotoPath?: string | null;
+}
+
+export interface ReportClaim {
+  id: string;
+  reportId: string;
+  claimantId: string;
+  claimantName: string;
+  status: Exclude<ClaimStatus, "none">;
+  verifiedByClaimant: boolean;
+  verificationAnswer?: string | null;
+  proofPhotoUrl?: string | null;
+  proofPhotoPath?: string | null;
+  handoverPhotoUrl?: string | null;
+  handoverPhotoPath?: string | null;
+  handoverNote?: string | null;
+  handoverCode?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messages: HandoverMessage[];
 }
 
 export interface ItemReport {
@@ -107,6 +153,7 @@ export interface ItemReport {
   verifiedByCurrentUser: boolean;
   claimStatus: ClaimStatus;
   handoverCode?: string | null;
+  claims?: ReportClaim[];
   flagged: boolean;
   flagReason?: string | null;
   messages: HandoverMessage[];

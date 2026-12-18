@@ -1,26 +1,21 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
-  BarChart3,
   Calendar,
   Camera,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   Loader2,
   MapPin,
   Package,
   RefreshCw,
-  Route,
   ScanSearch,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
-  XCircle,
 } from "lucide-react";
 import {
   InteractiveMap,
@@ -30,7 +25,6 @@ import { formatDayKey, useRefind } from "@/context/RefindContext";
 import {
   DEFAULT_CENTER,
   formatDistance,
-  formatRelativeTime,
   geoDistanceMeters,
 } from "@/lib/geo";
 import {
@@ -38,14 +32,11 @@ import {
   getFullPhotoSrc,
   getPhotoSrc,
   imageSrcToBase64,
-  rankCandidates,
-  stitchComparisonPairBase64,
 } from "@/lib/matching";
 import {
   isSupabaseConfigured,
   matchProductsWithAi,
   searchPhotoInCloud,
-  verifyCompositeWithAi,
 } from "@/lib/supabase";
 import {
   PENDING_MATCH_PHOTO_STORAGE_KEY,
@@ -109,13 +100,14 @@ export function MatchPage() {
   const [searchParams] = useSearchParams();
   const initialReportId = searchParams.get("reportId");
 
-  const { user, reports, stopsForDay, setAuthModalOpen, openReportModal } =
+  const { user, reports, loading, stopsForDay, setAuthModalOpen, openReportModal } =
     useRefind();
 
-  const [mode, setMode] = useState<"photo" | "compare">(
-    initialReportId ? "compare" : "photo",
-  );
   const [mobileStep, setMobileStep] = useState<"setup" | "results">("setup");
+  const [sourceCaseReport, setSourceCaseReport] = useState<ItemReport | null>(
+    null,
+  );
+  const autoTriggeredReportIdRef = useRef<string | null>(null);
 
   // Photo search state
   const [queryPreview, setQueryPreview] = useState<string | null>(null);
@@ -142,10 +134,7 @@ export function MatchPage() {
   });
   const [radiusMeters, setRadiusMeters] = useState(500);
   const [includeRoute, setIncludeRoute] = useState(true);
-  const [routeDayKey, setRouteDayKey] = useState(() =>
-    formatDayKey(new Date()),
-  );
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const routeDayKey = formatDayKey(new Date());
 
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState("");
@@ -155,9 +144,7 @@ export function MatchPage() {
   const [detectedQueryItem, setDetectedQueryItem] = useState<string | null>(
     null,
   );
-  const [aiVerdicts, setAiVerdicts] = useState<Record<string, AiMatchVerdict>>(
-    {},
-  );
+  const [, setAiVerdicts] = useState<Record<string, AiMatchVerdict>>({});
   const [matchedReports, setMatchedReports] = useState<
     Array<{
       report: ItemReport;
@@ -168,9 +155,9 @@ export function MatchPage() {
   >([]);
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
 
-  // Hydrate photo passed from homepage hero upload
+  // Hydrate photo passed from homepage hero upload (only when not opening a specific case)
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (initialReportId || typeof window === "undefined") return;
     const saved = window.sessionStorage.getItem(PENDING_MATCH_PHOTO_STORAGE_KEY);
     if (!saved) return;
     window.sessionStorage.removeItem(PENDING_MATCH_PHOTO_STORAGE_KEY);
@@ -184,10 +171,10 @@ export function MatchPage() {
         format: "JPG",
         sizeBytes: blob.size,
       });
-      setMode("photo");
+      setSourceCaseReport(null);
     }, 0);
     return () => clearTimeout(timer);
-  }, []);
+  }, [initialReportId]);
 
   const openReports = useMemo(
     () => reports.filter((r) => r.status === "open" && !r.flagged),
@@ -210,14 +197,6 @@ export function MatchPage() {
     () => stopsForDay(routeDayKey),
     [routeDayKey, stopsForDay],
   );
-
-  const scopedPhotoReportCount = useMemo(() => {
-    return openReports.filter(
-      (r) =>
-        (searchScope === "all" || r.type === searchScope) &&
-        Boolean(getFullPhotoSrc(r.photos[0])),
-    ).length;
-  }, [openReports, searchScope]);
 
   const nearbyScopeCount = useMemo(() => {
     return openReports.filter((r) => {
@@ -262,65 +241,6 @@ export function MatchPage() {
     if (radiusMeters <= 2500) return 13;
     return 12;
   }, [radiusMeters]);
-
-  // Compare existing case state
-  const [selectedReportId, setSelectedReportId] = useState<string>(
-    initialReportId ?? "",
-  );
-  const [focusedCandidateId, setFocusedCandidateId] = useState<string>("");
-  const [verifyingPair, setVerifyingPair] = useState(false);
-  const [pairError, setPairError] = useState<string | null>(null);
-  const [showSignalDetails, setShowSignalDetails] = useState(false);
-
-  const effectiveSelectedReportId = useMemo(() => {
-    if (
-      selectedReportId &&
-      openReports.some((r) => r.id === selectedReportId)
-    ) {
-      return selectedReportId;
-    }
-    if (
-      initialReportId &&
-      openReports.some((r) => r.id === initialReportId)
-    ) {
-      return initialReportId;
-    }
-    const mineFirst = openReports.find((r) => r.isMine);
-    return (mineFirst ?? openReports[0])?.id ?? "";
-  }, [initialReportId, openReports, selectedReportId]);
-
-  const selectedReport = useMemo(
-    () => openReports.find((r) => r.id === effectiveSelectedReportId) ?? null,
-    [effectiveSelectedReportId, openReports],
-  );
-
-  const rankedCandidates = useMemo(() => {
-    if (!selectedReport) return [];
-    const oppositeType = selectedReport.type === "lost" ? "found" : "lost";
-    return rankCandidates(
-      {
-        reportId: selectedReport.id,
-        targetType: oppositeType,
-        category: selectedReport.category,
-        colorName: selectedReport.colorName,
-        brand: selectedReport.brand,
-        keywords: `${selectedReport.title} ${selectedReport.description}`,
-        lat: selectedReport.lat,
-        lng: selectedReport.lng,
-        occurredAt: selectedReport.occurredAt,
-        visitedStops: dayStops,
-      },
-      reports,
-    );
-  }, [dayStops, reports, selectedReport]);
-
-  const activeCandidate = useMemo(() => {
-    if (rankedCandidates.length === 0) return null;
-    return (
-      rankedCandidates.find((c) => c.report.id === focusedCandidateId) ??
-      rankedCandidates[0]
-    );
-  }, [focusedCandidateId, rankedCandidates]);
 
   async function handleQueryPhotoUpload(
     e: React.ChangeEvent<HTMLInputElement>,
@@ -397,6 +317,7 @@ export function MatchPage() {
     setQueryBlob(null);
     setQueryMeta(null);
     setQueryProfile(undefined);
+    setSourceCaseReport(null);
     setSearchCompleted(false);
     setMatchedReports([]);
     setDetectedQueryItem(null);
@@ -406,13 +327,24 @@ export function MatchPage() {
     setMobileStep("setup");
   }
 
-  async function handleRunPhotoSearch(
-    overrideRadius?: number,
-    overrideScope?: "all" | "found" | "lost",
-  ) {
-    const activeRadius = overrideRadius ?? radiusMeters;
-    const activeScope = overrideScope ?? searchScope;
-    if (!queryPreview || !queryBlob) {
+  async function handleRunPhotoSearch(options?: {
+    overrideRadius?: number;
+    overrideScope?: "all" | "found" | "lost";
+    overridePreview?: string;
+    overrideBlob?: Blob;
+    overrideCenter?: { lat: number; lng: number; label: string };
+    overrideQueryProfile?: Record<string, unknown>;
+    excludeReportId?: string;
+  }) {
+    const activeRadius = options?.overrideRadius ?? radiusMeters;
+    const activeScope = options?.overrideScope ?? searchScope;
+    const activePreview = options?.overridePreview ?? queryPreview;
+    const activeBlob = options?.overrideBlob ?? queryBlob;
+    const activeCenter = options?.overrideCenter ?? searchCenter;
+    const activeProfile = options?.overrideQueryProfile ?? queryProfile;
+    const activeExcludeId = options?.excludeReportId ?? sourceCaseReport?.id;
+
+    if (!activePreview || !activeBlob) {
       setSearchError("Upload an item photo first.");
       return;
     }
@@ -441,10 +373,10 @@ export function MatchPage() {
         setSearchProgress("Fetching candidate reports...");
         const res = await searchPhotoInCloud({
           userId: user.id,
-          photoBlob: queryBlob,
-          queryProfile,
-          lat: searchCenter.lat,
-          lng: searchCenter.lng,
+          photoBlob: activeBlob,
+          queryProfile: activeProfile,
+          lat: activeCenter.lat,
+          lng: activeCenter.lng,
           areaRadiusMeters: activeRadius,
           routeStops: includeRoute ? dayStops : [],
           reportType: activeScope,
@@ -461,19 +393,22 @@ export function MatchPage() {
             group: "outside_area" as const,
             distanceMeters: c.distanceMeters,
           })),
-        ].slice(0, 16);
+        ]
+          .filter((c) => !activeExcludeId || c.report.id !== activeExcludeId)
+          .slice(0, 16);
       } else {
         setSearchProgress("Preparing product photos for AI inspection...");
         const eligible = openReports
           .filter(
             (r) =>
+              (!activeExcludeId || r.id !== activeExcludeId) &&
               (activeScope === "all" || r.type === activeScope) &&
               Boolean(getFullPhotoSrc(r.photos[0])),
           )
           .map((report) => {
             const directDist = geoDistanceMeters(
-              searchCenter.lat,
-              searchCenter.lng,
+              activeCenter.lat,
+              activeCenter.lng,
               report.lat,
               report.lng,
             );
@@ -517,7 +452,7 @@ export function MatchPage() {
       }
 
       setSearchProgress("Encoding uncropped product photos...");
-      const encodedQuery = await imageSrcToBase64(queryPreview, 768, 0.84);
+      const encodedQuery = await imageSrcToBase64(activePreview, 768, 0.84);
 
       const encodedCandidates: Array<{
         cand: (typeof candidates)[number];
@@ -617,54 +552,90 @@ export function MatchPage() {
     }
   }
 
-  async function handleVerifyComparePair() {
-    if (!selectedReport || !activeCandidate) return;
-    const left = getFullPhotoSrc(selectedReport.photos[0]);
-    const right = getFullPhotoSrc(activeCandidate.report.photos[0]);
-    if (!left || !right) {
-      setPairError(
-        "Both items need at least one photo for AI visual comparison.",
+  // Auto-load & auto-analyze when opened from a user's posted case (?reportId=...)
+  useEffect(() => {
+    if (loading || !initialReportId) return;
+    if (autoTriggeredReportIdRef.current === initialReportId) return;
+    const target = reports.find((r) => r.id === initialReportId);
+    if (!target) return;
+
+    autoTriggeredReportIdRef.current = initialReportId;
+    const oppositeScope: "found" | "lost" =
+      target.type === "lost" ? "found" : "lost";
+    const nextCenter = {
+      lat: target.lat,
+      lng: target.lng,
+      label: target.locationNote || target.title || "Post location",
+    };
+
+    setSourceCaseReport(target);
+    setSearchScope(oppositeScope);
+    setSearchCenter(nextCenter);
+    setSearchError(null);
+    setSearchCompleted(false);
+    setMatchedReports([]);
+    setDetectedQueryItem(null);
+    setExpandedMatchId(null);
+
+    const photoSrc = getFullPhotoSrc(target.photos[0]);
+    if (!photoSrc) {
+      setSearchError(
+        "This post has no photo yet. Upload a photo of the item to run AI visual matching.",
       );
       return;
     }
-    setVerifyingPair(true);
-    setPairError(null);
-    try {
-      const [leftImg, rightImg, compositeBase64] = await Promise.all([
-        imageSrcToBase64(left, 768, 0.84),
-        imageSrcToBase64(right, 768, 0.84),
-        isSupabaseConfigured
-          ? stitchComparisonPairBase64(left, right)
-          : Promise.resolve(undefined),
-      ]);
-      const verdict = await verifyCompositeWithAi({
-        queryImageBase64: leftImg.base64,
-        queryMimeType: leftImg.mimeType,
-        candidateImageBase64: rightImg.base64,
-        candidateMimeType: rightImg.mimeType,
-        compositeBase64,
-        queryTitle: selectedReport.title,
-        candidateTitle: activeCandidate.report.title,
-      });
-      setAiVerdicts((prev) => ({
-        ...prev,
-        [`${selectedReport.id}::${activeCandidate.report.id}`]: verdict,
-      }));
-    } catch (err) {
-      setPairError(
-        err instanceof Error ? err.message : "AI verification failed.",
-      );
-    } finally {
-      setVerifyingPair(false);
-    }
-  }
 
-  const pairVerdict =
-    selectedReport && activeCandidate
-      ? aiVerdicts[`${selectedReport.id}::${activeCandidate.report.id}`]
-      : undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(photoSrc);
+        if (!resp.ok) throw new Error("Failed to load post image.");
+        const rawBlob = await resp.blob();
+        const fileName = `${target.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")}.jpg`;
+        const file = new File([rawBlob], fileName || "case-item.jpg", {
+          type: rawBlob.type || "image/jpeg",
+        });
+        const { blob, dataUrl } = await compressImageFile(file);
+        if (cancelled) return;
 
-  const showMobileResultsHeader = mode === "photo" && mobileStep === "results";
+        setQueryPreview(dataUrl);
+        setQueryBlob(blob);
+        setQueryMeta({
+          name: target.title,
+          format: "JPG",
+          sizeBytes: rawBlob.size || blob.size,
+        });
+        setQueryProfile(undefined);
+
+        if (!user.isGuest || !isSupabaseConfigured) {
+          void handleRunPhotoSearch({
+            overridePreview: dataUrl,
+            overrideBlob: blob,
+            overrideCenter: nextCenter,
+            overrideRadius: radiusMeters,
+            overrideScope: oppositeScope,
+            excludeReportId: target.id,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setSearchError(
+            "Could not load the photo from this post automatically. Upload a photo manually to search.",
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialReportId, loading, reports]);
+
+  const showMobileResultsHeader = mobileStep === "results";
 
   return (
     <div className="bg-white lg:h-[calc(100dvh-4rem)] lg:overflow-hidden dark:bg-[#0E1111]">
@@ -677,47 +648,26 @@ export function MatchPage() {
         >
           <div className="min-w-0">
             <h1 className="text-balance text-xl font-bold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
-              {mode === "photo" ? "Find your lost item" : "Compare open cases"}
+              {sourceCaseReport
+                ? "AI matches for your post"
+                : "Search by photo"}
             </h1>
-            <p className="mt-0.5 truncate text-xs text-zinc-500 sm:text-sm dark:text-zinc-400">
-              {mode === "photo"
-                ? "Upload a photo to match the exact product itself — backgrounds and lighting are ignored."
-                : "Inspect ranked candidates against an open report with foreground-only AI verification."}
+            <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm dark:text-zinc-400">
+              {sourceCaseReport
+                ? `Checking ${sourceCaseReport.type === "lost" ? "Found" : "Lost"} posts matching "${sourceCaseReport.title}".`
+                : "Upload a photo and pick an area to find matching reports."}
             </p>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Match mode"
-            className="inline-flex shrink-0 self-start rounded-xl bg-zinc-100 p-1 sm:self-auto dark:bg-[#151A1A]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "photo"}
-              onClick={() => setMode("photo")}
-              className={`min-h-[32px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                mode === "photo"
-                  ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
-                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-              }`}
+          {sourceCaseReport && (
+            <Link
+              to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-xl border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-50 sm:self-auto dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
             >
-              Search by photo
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "compare"}
-              onClick={() => setMode("compare")}
-              className={`tabular-nums min-h-[32px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                mode === "compare"
-                  ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
-                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-              }`}
-            >
-              Compare cases ({openReports.length})
-            </button>
-          </div>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to post</span>
+            </Link>
+          )}
         </header>
 
         {/* Mobile Step 2 Header + Clean Borderless Summary Strip */}
@@ -725,15 +675,25 @@ export function MatchPage() {
           <div className="shrink-0 space-y-2.5 lg:hidden">
             <div className="flex items-center justify-between gap-2">
               <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-white">
-                Matched product
+                {sourceCaseReport ? "AI Match Results" : "Matched product"}
               </h1>
-              <button
-                type="button"
-                onClick={() => setMode("compare")}
-                className="text-xs font-semibold text-[#0F766E] dark:text-teal-400"
-              >
-                Compare cases
-              </button>
+              {sourceCaseReport ? (
+                <Link
+                  to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] dark:text-teal-400"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to post</span>
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setMobileStep("setup")}
+                  className="text-xs font-semibold text-[#0F766E] dark:text-teal-400"
+                >
+                  Change photo
+                </button>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-3 rounded-xl bg-zinc-50 p-2.5 dark:bg-[#151A1A]">
@@ -742,7 +702,7 @@ export function MatchPage() {
                   {queryPreview ? (
                     <img
                       src={queryPreview}
-                      alt="Your lost item"
+                      alt="Your item"
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover"
                     />
@@ -770,20 +730,19 @@ export function MatchPage() {
           </div>
         )}
 
-        {mode === "photo" ? (
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
-            {/* Left Column: Direct on White Canvas, No Outer Box */}
-            <section
-              className={`flex-col justify-between lg:col-span-5 lg:h-full lg:overflow-y-auto lg:border-r lg:border-zinc-200 lg:pr-8 dark:lg:border-[#272F2F] ${
-                mobileStep === "results" ? "hidden lg:flex" : "flex"
-              }`}
-            >
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
+          {/* Left Column: Direct on White Canvas, No Outer Box */}
+          <section
+            className={`flex-col justify-between lg:col-span-5 lg:h-full lg:overflow-y-auto lg:border-r lg:border-zinc-200 lg:pr-8 dark:lg:border-[#272F2F] ${
+              mobileStep === "results" ? "hidden lg:flex" : "flex"
+            }`}
+          >
               <div className="space-y-4">
-                {/* 1. Upload Photo */}
+                {/* 1. Item Photo */}
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
-                      1. Upload an image of your item
+                      1. Item photo
                     </h2>
                     {!queryPreview && samplePhotoReport && (
                       <button
@@ -855,11 +814,11 @@ export function MatchPage() {
                         <Camera className="h-4 w-4" />
                       </span>
                       <div className="min-w-0 text-left">
-                        <p className="text-xs font-semibold text-zinc-900 sm:text-sm dark:text-zinc-100">
-                          Upload a photo of your item
+                        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          Tap to upload a photo
                         </p>
-                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                          JPEG, PNG, or WebP · Matches product only, ignores background
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                          JPG, PNG, or WebP
                         </p>
                       </div>
                       <input
@@ -872,13 +831,13 @@ export function MatchPage() {
                   )}
                 </div>
 
-                {/* 2. Approximate Location */}
-                <div className="space-y-2.5 border-t border-zinc-100 pt-3.5 dark:border-[#272F2F]">
+                {/* 2. Search Area */}
+                <div className="space-y-3 border-t border-zinc-100 pt-3.5 dark:border-[#272F2F]">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
-                      2. Select the approximate location
+                      2. Search area
                     </h2>
-                    <span className="max-w-[140px] truncate text-xs text-zinc-500">
+                    <span className="max-w-[160px] truncate text-xs text-zinc-500">
                       {searchCenter.label}
                     </span>
                   </div>
@@ -891,7 +850,7 @@ export function MatchPage() {
                     radiusMeters={radiusMeters}
                     routePoints={includeRoute ? dayStops : []}
                     heightClassName="h-32 sm:h-36 lg:h-[clamp(145px,23vh,225px)]"
-                    searchPlaceholder="Search neighborhood, transit stop, or street..."
+                    searchPlaceholder="Search area or stop..."
                     onMapClick={(pt) => setSearchCenter(pt)}
                     onPinClick={(id) => {
                       const hit = openReports.find((r) => r.id === id);
@@ -906,16 +865,16 @@ export function MatchPage() {
                   />
 
                   {/* Radius Slider */}
-                  <div className="space-y-1 pt-0.5">
+                  <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                        Priority radius:{" "}
-                        <span className="tabular-nums text-[#0F766E] dark:text-teal-400">
+                      <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                        Radius:{" "}
+                        <span className="tabular-nums font-semibold text-[#0F766E] dark:text-teal-400">
                           {formatDistance(radiusMeters)}
                         </span>
                       </span>
                       <span className="tabular-nums text-[11px] text-zinc-500">
-                        {nearbyScopeCount} nearby · {scopedPhotoReportCount} total
+                        {nearbyScopeCount} nearby
                       </span>
                     </div>
                     <input
@@ -930,84 +889,48 @@ export function MatchPage() {
                     />
                   </div>
 
-                  {/* Minimal Filter Trigger */}
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowAdvancedFilters((v) => !v)}
-                      className="flex w-full items-center justify-between py-1 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <SlidersHorizontal className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
-                        <span>
-                          {searchScope === "found"
-                            ? "Found items only"
-                            : searchScope === "lost"
-                              ? "Lost items only"
-                              : "All open items"}{" "}
-                          ·{" "}
-                          {includeRoute
-                            ? `${dayStops.length} route stops`
-                            : "Route off"}
-                        </span>
-                      </span>
-                      {showAdvancedFilters ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-
-                    {showAdvancedFilters && (
-                      <div className="mt-2 space-y-2 rounded-xl bg-zinc-50 p-2.5 dark:bg-[#151A1A]">
-                        <div className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-200/60 p-0.5 dark:bg-[#0E1111]">
-                          {(
-                            [
-                              { id: "found", label: "Found only" },
-                              { id: "all", label: "All open" },
-                              { id: "lost", label: "Lost only" },
-                            ] as const
-                          ).map((s) => (
-                            <button
-                              key={s.id}
-                              type="button"
-                              onClick={() => setSearchScope(s.id)}
-                              className={`min-h-[30px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition ${
-                                searchScope === s.id
-                                  ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
-                                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-                              }`}
-                            >
-                              {s.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <label className="flex cursor-pointer items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200">
-                            <input
-                              type="checkbox"
-                              checked={includeRoute}
-                              onChange={(e) =>
-                                setIncludeRoute(e.target.checked)
-                              }
-                              className="h-4 w-4 rounded accent-[#0F766E]"
-                            />
-                            <span className="tabular-nums">
-                              Route ({dayStops.length} stops)
-                            </span>
-                          </label>
-                          <input
-                            type="date"
-                            aria-label="Route date"
-                            value={routeDayKey}
-                            onChange={(e) => setRouteDayKey(e.target.value)}
-                            className="tabular-nums rounded-lg bg-white px-2 py-1 text-xs text-zinc-900 dark:bg-[#0E1111] dark:text-zinc-200"
-                          />
-                        </div>
-                      </div>
-                    )}
+                  {/* Clean Look-in Scope Tabs */}
+                  <div className="flex items-center justify-between gap-3 pt-0.5">
+                    <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                      Look in
+                    </span>
+                    <div className="grid flex-1 max-w-[230px] grid-cols-3 rounded-lg bg-zinc-100 p-0.5 dark:bg-[#151A1A]">
+                      {(
+                        [
+                          { id: "found", label: "Found" },
+                          { id: "lost", label: "Lost" },
+                          { id: "all", label: "All" },
+                        ] as const
+                      ).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setSearchScope(s.id)}
+                          className={`min-h-[28px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition ${
+                            searchScope === s.id
+                              ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
+                              : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+
+                  {dayStops.length > 0 && (
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={includeRoute}
+                        onChange={(e) => setIncludeRoute(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded accent-[#0F766E]"
+                      />
+                      <span className="tabular-nums">
+                        Include today&apos;s route ({dayStops.length} stops)
+                      </span>
+                    </label>
+                  )}
                 </div>
               </div>
 
@@ -1031,13 +954,13 @@ export function MatchPage() {
                     <>
                       <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                       <span className="truncate">
-                        {searchProgress || "Matching product..."}
+                        {searchProgress || "Searching..."}
                       </span>
                     </>
                   ) : (
                     <>
                       <Sparkles className="h-4 w-4 shrink-0" />
-                      <span>Find exact match</span>
+                      <span>Find matches</span>
                     </>
                   )}
                 </button>
@@ -1054,19 +977,18 @@ export function MatchPage() {
                 <div>
                   <h2 className="text-base font-bold text-zinc-900 sm:text-lg dark:text-white">
                     {searchCompleted && matchedReports.length === 1
-                      ? "Matched product"
-                      : "Verified product matches"}
+                      ? "Matched item"
+                      : "Matches"}
                   </h2>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Only AI-confirmed product matches are shown — backgrounds,
-                    surfaces, and unrelated items are filtered out.
+                    Showing AI-verified product matches.
                   </p>
                 </div>
                 {searchCompleted && (
                   <span className="tabular-nums text-xs font-medium text-zinc-400">
                     {matchedReports.length} match
                     {matchedReports.length === 1 ? "" : "es"} · {checkedCount}{" "}
-                    inspected
+                    checked
                   </span>
                 )}
               </div>
@@ -1080,13 +1002,13 @@ export function MatchPage() {
                     </span>
                     <p className="mt-3 text-sm font-semibold text-zinc-900 dark:text-white">
                       {queryPreview
-                        ? "Ready for foreground product verification"
-                        : "Upload a photo to verify an exact product match"}
+                        ? "Ready to scan"
+                        : "Upload a photo to find matches"}
                     </p>
-                    <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
-                      {scopedPhotoReportCount > 0
-                        ? `AI will isolate your product from its background and verify it against ${scopedPhotoReportCount} open ${searchScope === "all" ? "" : `${searchScope} `}report${scopedPhotoReportCount === 1 ? "" : "s"}. Only confirmed matches will be shown.`
-                        : "Upload a photo and click Find exact match to scan reported items."}
+                    <p className="mt-1 max-w-xs text-xs text-zinc-500 dark:text-zinc-400">
+                      {queryPreview
+                        ? "Click Find matches to compare against open reports."
+                        : "Select an item photo and area to start scanning."}
                     </p>
                   </div>
                 )}
@@ -1096,11 +1018,10 @@ export function MatchPage() {
                   <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl bg-zinc-50 px-6 py-10 text-center dark:bg-[#151A1A]">
                     <Loader2 className="h-8 w-8 animate-spin text-[#0F766E] dark:text-teal-400" />
                     <p className="mt-3 text-sm font-semibold text-zinc-900 dark:text-white">
-                      {searchProgress || "Verifying foreground product..."}
+                      {searchProgress || "Scanning reported items..."}
                     </p>
-                    <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
-                      Comparing product shape, color, material, and distinctive
-                      markings while ignoring background and lighting.
+                    <p className="mt-1 max-w-xs text-xs text-zinc-500 dark:text-zinc-400">
+                      Matching product details across nearby reports.
                     </p>
                   </div>
                 )}
@@ -1265,7 +1186,10 @@ export function MatchPage() {
                           type="button"
                           onClick={() => {
                             setSearchScope("all");
-                            void handleRunPhotoSearch(radiusMeters, "all");
+                            void handleRunPhotoSearch({
+                              overrideRadius: radiusMeters,
+                              overrideScope: "all",
+                            });
                           }}
                           className="min-h-[38px] rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D5E57]"
                         >
@@ -1285,329 +1209,6 @@ export function MatchPage() {
               </div>
             </section>
           </div>
-        ) : (
-          /* Mode 2: Compare Existing Cases — Same Clean Borderless Layout on White */
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
-            <aside className="flex flex-col lg:col-span-4 lg:h-full lg:overflow-hidden lg:border-r lg:border-zinc-200 lg:pr-6 dark:lg:border-[#272F2F]">
-              <div className="shrink-0">
-                <label
-                  htmlFor="source-report-select"
-                  className="mb-1.5 block text-xs font-bold text-zinc-900 dark:text-white"
-                >
-                  1. Source report
-                </label>
-                <select
-                  id="source-report-select"
-                  value={selectedReport?.id ?? ""}
-                  onChange={(e) => {
-                    setSelectedReportId(e.target.value);
-                    setFocusedCandidateId("");
-                  }}
-                  className="min-h-[40px] w-full rounded-xl bg-zinc-50 px-3 py-2 text-sm font-medium text-zinc-900 outline-none focus:ring-2 focus:ring-[#0F766E]/30 dark:bg-[#151A1A] dark:text-white"
-                >
-                  {openReports.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.type === "lost" ? "Lost" : "Found"} · {r.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="mt-4 flex min-h-0 flex-1 flex-col border-t border-zinc-100 pt-3.5 dark:border-[#272F2F]">
-                <div className="mb-2 flex shrink-0 items-center justify-between text-xs">
-                  <span className="font-bold text-zinc-900 dark:text-white">
-                    2. Ranked candidates ({rankedCandidates.length})
-                  </span>
-                  <Link
-                    to="/map"
-                    className="tabular-nums inline-flex items-center gap-1 font-medium text-[#0F766E] hover:underline dark:text-teal-400"
-                  >
-                    <Route className="h-3.5 w-3.5" />
-                    {dayStops.length} stops
-                  </Link>
-                </div>
-
-                <div className="min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto pr-1 dark:divide-[#272F2F]">
-                  {rankedCandidates.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-zinc-500">
-                      No opposite-type open reports available to compare yet.
-                    </p>
-                  ) : (
-                    rankedCandidates.map((cand) => {
-                      const active =
-                        cand.report.id === activeCandidate?.report.id;
-                      const thumb = getPhotoSrc(cand.report.photos[0]);
-                      return (
-                        <button
-                          key={cand.report.id}
-                          type="button"
-                          onClick={() => setFocusedCandidateId(cand.report.id)}
-                          className={`flex min-h-[56px] w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition ${
-                            active
-                              ? "bg-[#E6F4F1] dark:bg-[#0B2E2B]"
-                              : "hover:bg-zinc-50 dark:hover:bg-[#151A1A]"
-                          }`}
-                        >
-                          <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-zinc-100 dark:bg-[#1D2424]">
-                            {thumb ? (
-                              <img
-                                src={thumb}
-                                alt={cand.report.title}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <Package className="m-auto h-full w-5 text-zinc-400" />
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-bold text-zinc-900 dark:text-white">
-                                {cand.report.title}
-                              </span>
-                              <span className="tabular-nums shrink-0 font-mono text-xs font-bold text-[#0F766E] dark:text-teal-400">
-                                {cand.breakdown.combinedScore}%
-                              </span>
-                            </div>
-                            <p className="tabular-nums mt-0.5 truncate text-[11px] text-zinc-500">
-                              {formatDistance(cand.breakdown.distanceMeters)} ·{" "}
-                              {categoryLabel(cand.report.category)} ·{" "}
-                              {cand.report.colorName}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            </aside>
-
-            <section className="lg:col-span-8 lg:h-full lg:overflow-y-auto">
-              {!selectedReport || !activeCandidate ? (
-                <div className="flex h-full items-center justify-center rounded-2xl bg-zinc-50 p-12 text-center text-sm text-zinc-500 dark:bg-[#151A1A]">
-                  Select an open case on the left to compare opposite-type
-                  candidates.
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-bold text-zinc-900 dark:text-white">
-                        Side-by-side comparison
-                      </h2>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                        {activeCandidate.breakdown.summary}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={verifyingPair}
-                        onClick={handleVerifyComparePair}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
-                      >
-                        {verifyingPair ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span>Verify with AI</span>
-                      </button>
-                      <Link
-                        to={`/cases/${encodeURIComponent(activeCandidate.report.id)}`}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-900 transition hover:bg-zinc-200/80 dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
-                      >
-                        <span>
-                          {activeCandidate.report.type === "found"
-                            ? "Verify ownership"
-                            : "Open case"}
-                        </span>
-                        <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                      </Link>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 rounded-2xl bg-zinc-50 p-3.5 sm:grid-cols-2 dark:bg-[#151A1A]">
-                    {[
-                      { role: "Source", r: selectedReport },
-                      { role: "Candidate", r: activeCandidate.report },
-                    ].map(({ role, r }) => {
-                      const src = getFullPhotoSrc(r.photos[0]);
-                      return (
-                        <div key={r.id} className="space-y-1.5">
-                          <div className="aspect-[16/10] overflow-hidden rounded-xl bg-white dark:bg-[#0E1111]">
-                            {src ? (
-                              <img
-                                src={src}
-                                alt={r.title}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-full items-center justify-center text-xs text-zinc-400">
-                                No photo uploaded
-                              </div>
-                            )}
-                          </div>
-                          <div className="px-0.5">
-                            <p className="text-[11px] font-semibold text-zinc-500">
-                              {role} ·{" "}
-                              <span
-                                className={
-                                  r.type === "lost"
-                                    ? "text-[#C2410C] dark:text-orange-400"
-                                    : "text-[#0F766E] dark:text-teal-400"
-                                }
-                              >
-                                {r.type === "lost" ? "Lost" : "Found"}
-                              </span>{" "}
-                              · #{r.caseCode}
-                            </p>
-                            <h3 className="truncate text-sm font-bold text-zinc-900 dark:text-white">
-                              {r.title}
-                            </h3>
-                            <p className="truncate text-xs text-zinc-500">
-                              {r.locationNote || "Approximate area"} ·{" "}
-                              {formatRelativeTime(r.occurredAt)}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {pairError && (
-                    <p
-                      role="alert"
-                      className="text-xs text-[#C2410C] dark:text-orange-400"
-                    >
-                      {pairError}
-                    </p>
-                  )}
-
-                  {pairVerdict && (
-                    <div
-                      className={`space-y-2 rounded-xl p-3.5 ${
-                        pairVerdict.isSameItem
-                          ? "bg-[#E6F4F1] dark:bg-[#0B2E2B]"
-                          : "bg-zinc-50 dark:bg-[#151A1A]"
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-sm font-bold text-zinc-900 dark:text-white">
-                        {pairVerdict.isSameItem ? (
-                          <CheckCircle2 className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-zinc-400" />
-                        )}
-                        <span className="tabular-nums">
-                          {pairVerdict.verdict} ({pairVerdict.confidence}%)
-                        </span>
-                      </span>
-                      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-                        {pairVerdict.reasoning}
-                      </p>
-                      {pairVerdict.matchingFeatures.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {pairVerdict.matchingFeatures.map((feat, idx) => (
-                            <span
-                              key={idx}
-                              className="rounded-md bg-white/90 px-2 py-0.5 text-[11px] font-medium text-[#0F766E] dark:bg-[#151A1A] dark:text-teal-300"
-                            >
-                              {feat}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {!pairVerdict.isSameItem &&
-                        pairVerdict.differences.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {pairVerdict.differences.map((diff, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded-md bg-white/80 px-2 py-0.5 text-[11px] font-medium text-[#C2410C] dark:bg-[#1D2424] dark:text-orange-300"
-                              >
-                                {diff}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                    </div>
-                  )}
-
-                  <div className="border-t border-zinc-100 pt-2.5 dark:border-[#272F2F]">
-                    <button
-                      type="button"
-                      onClick={() => setShowSignalDetails((v) => !v)}
-                      className="inline-flex min-h-[32px] items-center gap-2 text-xs font-semibold text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
-                    >
-                      <BarChart3 className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
-                      <span>Signal breakdown</span>
-                      {showSignalDetails ? (
-                        <ChevronUp className="h-4 w-4" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4" />
-                      )}
-                    </button>
-
-                    {showSignalDetails && (
-                      <div className="mt-2 grid grid-cols-2 gap-3 rounded-xl bg-zinc-50 p-3 text-xs sm:grid-cols-3 dark:bg-[#151A1A]">
-                        <div>
-                          <span className="text-zinc-500">Category</span>
-                          <p className="tabular-nums font-bold text-zinc-900 dark:text-white">
-                            +{activeCandidate.breakdown.categoryPoints} pts
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500">Color</span>
-                          <p className="tabular-nums font-bold text-zinc-900 dark:text-white">
-                            +{activeCandidate.breakdown.colorPoints} pts
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500">
-                            Brand / Keywords
-                          </span>
-                          <p className="tabular-nums font-bold text-zinc-900 dark:text-white">
-                            +{activeCandidate.breakdown.brandKeywordPoints} pts
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500">Area / Route</span>
-                          <p className="tabular-nums font-bold text-zinc-900 dark:text-white">
-                            +{activeCandidate.breakdown.proximityPoints} pts (
-                            {formatDistance(
-                              activeCandidate.breakdown.routeDistanceMeters ??
-                                activeCandidate.breakdown.distanceMeters,
-                            )}
-                            )
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500">Timing</span>
-                          <p className="tabular-nums font-bold text-zinc-900 dark:text-white">
-                            +{activeCandidate.breakdown.timePoints} pts (
-                            {activeCandidate.breakdown.timeDeltaHours.toFixed(
-                              1,
-                            )}
-                            h)
-                          </p>
-                        </div>
-                        <div>
-                          <span className="text-zinc-500">Rank lift</span>
-                          <p className="tabular-nums font-bold text-zinc-900 dark:text-white">
-                            Text #{activeCandidate.breakdown.baselineRank} →
-                            Context #{activeCandidate.breakdown.combinedRank}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </section>
-          </div>
-        )}
       </div>
     </div>
   );

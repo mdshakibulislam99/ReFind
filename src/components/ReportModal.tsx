@@ -5,22 +5,32 @@ import {
   Camera,
   Check,
   Clock,
+  EyeOff,
   Loader2,
+  Lock,
   MapPin,
   Package,
   PackageCheck,
   Plus,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import { DocumentBlurModal } from "@/components/DocumentBlurModal";
 import { InteractiveMap } from "@/components/InteractiveMap";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import { DEFAULT_CENTER } from "@/lib/geo";
 import { compressImageFile, getPhotoSrc } from "@/lib/matching";
+import {
+  PRIVACY_BLUR_CATEGORIES,
+  applyRedactionBlur,
+  scanDocumentPrivacy,
+  type DocumentPrivacyScan,
+} from "@/lib/privacyBlur";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import {
   ITEM_CATEGORIES,
@@ -119,6 +129,17 @@ function ReportModalInner({
   );
   const [photos, setPhotos] = useState<ItemPhoto[]>(editingReport?.photos ?? []);
   const [photoBlobs, setPhotoBlobs] = useState<Map<number, Blob>>(new Map());
+  const [rawPhotoUrls, setRawPhotoUrls] = useState<Map<number, string>>(
+    new Map(),
+  );
+  const [privacyScans, setPrivacyScans] = useState<
+    Map<number, DocumentPrivacyScan>
+  >(new Map());
+  const [scanningIndices, setScanningIndices] = useState<Set<number>>(
+    new Set(),
+  );
+  const [editingBlurIdx, setEditingBlurIdx] = useState<number | null>(null);
+  const [privacyWarning, setPrivacyWarning] = useState<string | null>(null);
 
   const [pickedPoint, setPickedPoint] = useState<{
     lat: number;
@@ -140,6 +161,9 @@ function ReportModalInner({
   const [error, setError] = useState<string | null>(null);
 
   const isLost = type === "lost";
+  const shouldAutoPrivacyBlur =
+    !isLost && PRIVACY_BLUR_CATEGORIES.has(category);
+  const isPrivacyScanning = scanningIndices.size > 0;
   const accentBtnClass = isLost
     ? "bg-[#C2410C] hover:bg-[#9A3412] dark:bg-orange-600 dark:hover:bg-orange-500"
     : "bg-[#0F766E] hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500";
@@ -156,6 +180,75 @@ function ReportModalInner({
     ? "bg-[#C2410C] dark:bg-orange-500"
     : "bg-[#0F766E] dark:bg-teal-500";
 
+  async function runSmartPrivacyScan(
+    idx: number,
+    rawDataUrl: string,
+  ): Promise<DocumentPrivacyScan | null> {
+    setPrivacyWarning(null);
+    setScanningIndices((prev) => {
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+
+    try {
+      const scan = await scanDocumentPrivacy(rawDataUrl);
+      setPrivacyScans((prev) => {
+        const next = new Map(prev);
+        next.set(idx, scan);
+        return next;
+      });
+
+      if (scan.regions.length > 0) {
+        const blurred = await applyRedactionBlur(rawDataUrl, scan.regions);
+        setPhotos((prev) =>
+          prev.map((item, i) =>
+            i === idx
+              ? {
+                  ...item,
+                  label: `Privacy-protected ${scan.documentType}`,
+                  previewDataUrl: blurred.dataUrl,
+                }
+              : item,
+          ),
+        );
+        setPhotoBlobs((prev) => {
+          const next = new Map(prev);
+          next.set(idx, blurred.blob);
+          return next;
+        });
+      }
+      return scan;
+    } catch (err) {
+      setPrivacyWarning(
+        err instanceof Error
+          ? `${err.message} Tap "Adjust Blur" on any photo to blur sensitive areas manually.`
+          : "AI privacy scan was unavailable. Tap \"Adjust Blur\" to redact sensitive details manually.",
+      );
+      return null;
+    } finally {
+      setScanningIndices((prev) => {
+        const next = new Set(prev);
+        next.delete(idx);
+        return next;
+      });
+    }
+  }
+
+  function triggerScanForExistingPhotos(
+    nextType: ReportType,
+    nextCategory: ItemCategory,
+  ) {
+    if (nextType !== "found" || !PRIVACY_BLUR_CATEGORIES.has(nextCategory)) {
+      return;
+    }
+    for (const [idx, rawUrl] of rawPhotoUrls.entries()) {
+      if (!privacyScans.has(idx) && !scanningIndices.has(idx)) {
+        void runSmartPrivacyScan(idx, rawUrl);
+      }
+    }
+  }
+
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
     if (files.length === 0) return;
@@ -167,6 +260,8 @@ function ReportModalInner({
     try {
       const nextPhotos = [...photos];
       const nextBlobs = new Map(photoBlobs);
+      const nextRawUrls = new Map(rawPhotoUrls);
+      const newlyAdded: Array<{ idx: number; dataUrl: string }> = [];
 
       for (const file of selected) {
         const idx = nextPhotos.length;
@@ -176,9 +271,18 @@ function ReportModalInner({
           previewDataUrl: dataUrl,
         });
         nextBlobs.set(idx, blob);
+        nextRawUrls.set(idx, dataUrl);
+        newlyAdded.push({ idx, dataUrl });
       }
       setPhotos(nextPhotos);
       setPhotoBlobs(nextBlobs);
+      setRawPhotoUrls(nextRawUrls);
+
+      if (shouldAutoPrivacyBlur && newlyAdded.length > 0) {
+        for (const item of newlyAdded) {
+          void runSmartPrivacyScan(item.idx, item.dataUrl);
+        }
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -200,11 +304,33 @@ function ReportModalInner({
       }
       return next;
     });
+    setRawPhotoUrls((prev) => {
+      const next = new Map<number, string>();
+      for (const [k, v] of prev.entries()) {
+        if (k < index) next.set(k, v);
+        else if (k > index) next.set(k - 1, v);
+      }
+      return next;
+    });
+    setPrivacyScans((prev) => {
+      const next = new Map<number, DocumentPrivacyScan>();
+      for (const [k, v] of prev.entries()) {
+        if (k < index) next.set(k, v);
+        else if (k > index) next.set(k - 1, v);
+      }
+      return next;
+    });
   }
 
   function validateStep(current: number): boolean {
     setError(null);
     if (current === 0) {
+      if (isPrivacyScanning) {
+        setError(
+          "Please wait a moment while AI finishes blurring sensitive document details.",
+        );
+        return false;
+      }
       if (title.trim().length < 3) {
         setError(
           "Give the item a short descriptive title (at least 3 characters).",
@@ -248,6 +374,12 @@ function ReportModalInner({
 
   async function handleSubmit() {
     if (!validateStep(2)) return;
+    if (isPrivacyScanning) {
+      setError(
+        "Please wait while AI finishes protecting sensitive document fields.",
+      );
+      return;
+    }
     if (user.isGuest && isSupabaseConfigured) {
       setAuthModalOpen(true);
       setError("Sign in or create an account to publish reports.");
@@ -482,7 +614,10 @@ function ReportModalInner({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setType("found")}
+                  onClick={() => {
+                    setType("found");
+                    triggerScanForExistingPhotos("found", category);
+                  }}
                   className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
                     !isLost
                       ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
@@ -530,6 +665,12 @@ function ReportModalInner({
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                     {photos.map((p, idx) => {
                       const src = getPhotoSrc(p);
+                      const isScanning = scanningIndices.has(idx);
+                      const scan = privacyScans.get(idx);
+                      const activeBlurCount =
+                        scan?.regions.filter((r) => r.enabled).length ?? 0;
+                      const canEditBlur = rawPhotoUrls.has(idx);
+
                       return (
                         <div
                           key={idx}
@@ -543,11 +684,41 @@ function ReportModalInner({
                               className="h-full w-full object-cover"
                             />
                           )}
-                          {idx === 0 && (
+
+                          {isScanning && (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-zinc-950/65 px-2 text-center text-white backdrop-blur-[2px]">
+                              <Loader2 className="h-5 w-5 animate-spin text-teal-300" />
+                              <span className="text-[10px] font-semibold leading-tight">
+                                AI blurring sensitive ID info...
+                              </span>
+                            </div>
+                          )}
+
+                          {!isScanning && activeBlurCount > 0 && (
+                            <span className="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-[#0F766E]/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-2xs">
+                              <Lock className="h-2.5 w-2.5" />
+                              <span>Blurred ({activeBlurCount})</span>
+                            </span>
+                          )}
+
+                          {idx === 0 && !isScanning && (
                             <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-zinc-950/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                               Cover
                             </span>
                           )}
+
+                          {canEditBlur && !isScanning && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingBlurIdx(idx)}
+                              title="Inspect or adjust privacy blur"
+                              className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-white transition hover:bg-[#0F766E]"
+                            >
+                              <EyeOff className="h-2.5 w-2.5" />
+                              <span>Blur</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             aria-label="Remove photo"
@@ -574,6 +745,71 @@ function ReportModalInner({
                         />
                       </label>
                     )}
+                  </div>
+                )}
+
+                {(shouldAutoPrivacyBlur || privacyScans.size > 0) && (
+                  <div className="mt-3 space-y-2 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1]/60 p-3 text-xs dark:border-teal-900/50 dark:bg-[#0B2E2B]/50">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-300" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-semibold text-[#0F766E] dark:text-teal-200">
+                          Smart ID &amp; Document Privacy Blur Active
+                        </p>
+                        <p className="text-[11px] leading-relaxed text-[#18181B]/80 dark:text-zinc-300">
+                          AI automatically detects and blurs sensitive fields
+                          (ID/passport numbers, dates of birth, barcodes, MRZ
+                          lines, addresses) while keeping the holder&apos;s
+                          photo &amp; name visible so the owner can recognize
+                          it.
+                        </p>
+                        {Array.from(privacyScans.entries()).map(
+                          ([idx, scan]) => {
+                            const hiddenLabels = scan.regions
+                              .filter((r) => r.enabled)
+                              .map((r) => r.label);
+                            return (
+                              <div
+                                key={idx}
+                                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/85 px-2.5 py-1.5 text-[11px] dark:bg-[#141A1A]/90"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-[#18181B] dark:text-white">
+                                    Photo {idx + 1} ({scan.documentType}):
+                                  </span>{" "}
+                                  <span className="text-[#52525B] dark:text-zinc-400">
+                                    {hiddenLabels.length > 0
+                                      ? `Hidden ${hiddenLabels.join(", ")}`
+                                      : scan.summary}
+                                  </span>
+                                  {scan.keptVisible.length > 0 && (
+                                    <span className="ml-1 inline-flex items-center gap-0.5 text-[#0F766E] dark:text-teal-400">
+                                      <Sparkles className="h-2.5 w-2.5" />
+                                      Kept: {scan.keptVisible.join(", ")}
+                                    </span>
+                                  )}
+                                </div>
+                                {rawPhotoUrls.has(idx) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingBlurIdx(idx)}
+                                    className="shrink-0 font-semibold text-[#0F766E] hover:underline dark:text-teal-300"
+                                  >
+                                    Adjust Blur
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          },
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {privacyWarning && (
+                  <div className="mt-2 rounded-xl border border-[#C2410C]/30 bg-[#FFF1EB] px-3 py-2 text-[11px] text-[#9A3412] dark:border-orange-900/50 dark:bg-[#2E160B] dark:text-orange-200">
+                    {privacyWarning}
                   </div>
                 )}
               </div>
@@ -608,9 +844,11 @@ function ReportModalInner({
                     <select
                       id="report-category"
                       value={category}
-                      onChange={(e) =>
-                        setCategory(e.target.value as ItemCategory)
-                      }
+                      onChange={(e) => {
+                        const nextCat = e.target.value as ItemCategory;
+                        setCategory(nextCat);
+                        triggerScanForExistingPhotos(type, nextCat);
+                      }}
                       className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
                     >
                       {ITEM_CATEGORIES.map((c) => (
@@ -940,20 +1178,25 @@ function ReportModalInner({
           {step < 2 ? (
             <button
               type="button"
+              disabled={isPrivacyScanning}
               onClick={() => {
                 if (validateStep(step)) setStep((s) => s + 1);
               }}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition ${accentBtnClass}`}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition disabled:opacity-60 ${accentBtnClass}`}
             >
               <span>
-                {step === 0 ? "Continue to Location" : "Continue to Verification"}
+                {isPrivacyScanning
+                  ? "Protecting Document..."
+                  : step === 0
+                    ? "Continue to Location"
+                    : "Continue to Verification"}
               </span>
               <ArrowRight className="h-4 w-4 shrink-0" />
             </button>
           ) : (
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || isPrivacyScanning}
               onClick={handleSubmit}
               className={`inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition disabled:opacity-60 ${accentBtnClass}`}
             >
@@ -967,6 +1210,53 @@ function ReportModalInner({
           )}
         </div>
       </div>
+
+      {editingBlurIdx !== null && rawPhotoUrls.has(editingBlurIdx) && (
+        <DocumentBlurModal
+          open
+          onClose={() => setEditingBlurIdx(null)}
+          originalDataUrl={rawPhotoUrls.get(editingBlurIdx)!}
+          scan={privacyScans.get(editingBlurIdx) ?? null}
+          onRescan={async () => {
+            const rawUrl = rawPhotoUrls.get(editingBlurIdx);
+            if (!rawUrl) return null;
+            return runSmartPrivacyScan(editingBlurIdx, rawUrl);
+          }}
+          onApply={(nextRegions, blurredResult) => {
+            const targetIdx = editingBlurIdx;
+            setPrivacyScans((prev) => {
+              const next = new Map(prev);
+              const existing = next.get(targetIdx);
+              next.set(targetIdx, {
+                isIdentityDocument:
+                  existing?.isIdentityDocument ?? nextRegions.length > 0,
+                documentType: existing?.documentType ?? "Protected Document",
+                keptVisible: existing?.keptVisible ?? [],
+                summary:
+                  nextRegions.filter((r) => r.enabled).length > 0
+                    ? `Blurred ${nextRegions.filter((r) => r.enabled).length} sensitive areas.`
+                    : "No blur regions applied.",
+                regions: nextRegions,
+                model: existing?.model,
+              });
+              return next;
+            });
+            setPhotos((prev) =>
+              prev.map((item, i) =>
+                i === targetIdx
+                  ? { ...item, previewDataUrl: blurredResult.dataUrl }
+                  : item,
+              ),
+            );
+            setPhotoBlobs((prev) => {
+              const next = new Map(prev);
+              next.set(targetIdx, blurredResult.blob);
+              return next;
+            });
+            showToast("Privacy blur updated", "success");
+          }}
+        />
+      )}
     </ModalFrame>
   );
 }

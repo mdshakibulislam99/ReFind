@@ -4,11 +4,13 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  Camera,
   Check,
   CheckCircle2,
   Edit3,
   KeyRound,
   Loader2,
+  Lock,
   MapPin,
   MessageSquare,
   Package,
@@ -17,19 +19,27 @@ import {
   Send,
   Share2,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  Users,
   X,
   XCircle,
+  ZoomIn,
 } from "lucide-react";
 import { CaseCommentsPanel } from "@/components/CaseCommentsPanel";
+import { HandoverCompletionModal } from "@/components/HandoverCompletionModal";
 import { HandoverPassModal } from "@/components/HandoverPassModal";
 import { InteractiveMap } from "@/components/InteractiveMap";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import { formatRelativeTime, formatReportLocation } from "@/lib/geo";
-import { getFullPhotoSrc, getPhotoSrc } from "@/lib/matching";
-import { categoryLabel } from "@/types/refind";
+import {
+  compressImageFile,
+  getFullPhotoSrc,
+  getPhotoSrc,
+} from "@/lib/matching";
+import { categoryLabel, type ReportClaim } from "@/types/refind";
 
 export function CaseDetailPage() {
   const params = useParams<{ id: string }>();
@@ -63,6 +73,24 @@ export function CaseDetailPage() {
   const [copied, setCopied] = useState(false);
   const [quickMessage, setQuickMessage] = useState("");
   const [verifyAnswer, setVerifyAnswer] = useState("");
+  const [claimProof, setClaimProof] = useState<{
+    blob: Blob;
+    previewUrl: string;
+  } | null>(null);
+  const [compressingClaimProof, setCompressingClaimProof] = useState(false);
+  const [zoomMedia, setZoomMedia] = useState<{
+    url: string;
+    title: string;
+    notice: string;
+  } | null>(null);
+  const [selectedHandoverCode, setSelectedHandoverCode] = useState<
+    string | null
+  >(null);
+  const [completingClaim, setCompletingClaim] = useState<ReportClaim | null>(
+    null,
+  );
+  const [completingLegacyHandover, setCompletingLegacyHandover] =
+    useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -111,11 +139,20 @@ export function CaseDetailPage() {
   const showSecondaryCta = report.isMine || canClaim;
   const showPrimaryCta = report.status === "open";
 
+  const claims = report.claims ?? [];
+  const approvedClaim = claims.find((c) => c.status === "approved") ?? null;
+  const myClaim: ReportClaim | null =
+    !report.isMine && !user.isGuest
+      ? (claims.find((c) => c.claimantId === user.id) ?? claims[0] ?? null)
+      : null;
+
   const showOwnerHandoverCard =
-    Boolean(report.handoverCode) ||
     (report.isMine &&
-      (report.claimStatus === "pending" ||
-        (report.claimStatus === "approved" && report.status === "open")));
+      (claims.length > 0 ||
+        Boolean(report.handoverCode) ||
+        report.claimStatus === "pending" ||
+        (report.claimStatus === "approved" && report.status === "open"))) ||
+    (!report.isMine && !user.isGuest && (Boolean(myClaim) || Boolean(report.handoverCode)));
 
   const statusTag =
     report.status === "reunited"
@@ -158,7 +195,12 @@ export function CaseDetailPage() {
       return;
     }
     if (report!.isMine) {
-      navigate(`/messages/${encodeURIComponent(report!.id)}`);
+      const targetClaim = claims[0];
+      navigate(
+        targetClaim
+          ? `/messages/${encodeURIComponent(report!.id)}?claimId=${encodeURIComponent(targetClaim.id)}`
+          : `/messages/${encodeURIComponent(report!.id)}`,
+      );
       return;
     }
     setActionError(null);
@@ -171,12 +213,40 @@ export function CaseDetailPage() {
       showToast("Please sign in to claim this item.", "info");
       return;
     }
-    if (report!.verifiedByCurrentUser) {
-      navigate(`/messages/${encodeURIComponent(report!.id)}`);
+    if (report!.verifiedByCurrentUser || myClaim) {
+      navigate(
+        myClaim
+          ? `/messages/${encodeURIComponent(report!.id)}?claimId=${encodeURIComponent(myClaim.id)}`
+          : `/messages/${encodeURIComponent(report!.id)}`,
+      );
       return;
     }
     setActionError(null);
     setClaimModalOpen(true);
+  }
+
+  async function handleClaimProofSelect(
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setActionError("Please upload a JPEG, PNG, or WebP image.");
+      return;
+    }
+    setActionError(null);
+    setCompressingClaimProof(true);
+    try {
+      const { blob, dataUrl } = await compressImageFile(file);
+      setClaimProof({ blob, previewUrl: dataUrl });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not process photo.",
+      );
+    } finally {
+      setCompressingClaimProof(false);
+    }
   }
 
   async function handleQuickSend(e: React.FormEvent) {
@@ -193,10 +263,14 @@ export function CaseDetailPage() {
     setActionError(null);
     setBusyAction("message");
     try {
-      await sendHandoverMessage(report!.id, trimmed);
+      await sendHandoverMessage(report!.id, trimmed, null, myClaim?.id);
       setQuickMessage("");
       setMessageModalOpen(false);
-      navigate(`/messages/${encodeURIComponent(report!.id)}`);
+      navigate(
+        myClaim
+          ? `/messages/${encodeURIComponent(report!.id)}?claimId=${encodeURIComponent(myClaim.id)}`
+          : `/messages/${encodeURIComponent(report!.id)}`,
+      );
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "Could not send message.",
@@ -217,10 +291,15 @@ export function CaseDetailPage() {
     setActionError(null);
     setBusyAction("verify");
     try {
-      await submitVerificationAnswer(report!.id, verifyAnswer);
+      await submitVerificationAnswer(
+        report!.id,
+        verifyAnswer,
+        claimProof?.blob ?? null,
+      );
       setVerifyAnswer("");
+      setClaimProof(null);
       setClaimModalOpen(false);
-      showToast("Verification answer sent to finder", "success");
+      showToast("Private claim & proof sent to finder", "success");
       navigate(`/messages/${encodeURIComponent(report!.id)}`);
     } catch (err) {
       setActionError(
@@ -492,6 +571,10 @@ export function CaseDetailPage() {
                         type="button"
                         disabled={busyAction === "resolve"}
                         onClick={async () => {
+                          if (approvedClaim) {
+                            setCompletingClaim(approvedClaim);
+                            return;
+                          }
                           setBusyAction("resolve");
                           try {
                             await resolveReport(
@@ -554,12 +637,433 @@ export function CaseDetailPage() {
             </div>
           </div>
 
-          {/* Right column: Active Handover Status (if any) + Community Comments & Sightings */}
+          {/* Right column: Owner AI Match + Active Handover Status + Community Comments */}
           <div className="space-y-4 lg:col-span-5">
             <div className="space-y-4 lg:sticky lg:top-24">
-              {showOwnerHandoverCard && (
+              {report.isMine && report.status === "open" && (
+                <div className="rounded-2xl border border-[#0F766E]/25 bg-[#F4FBF9] p-4 dark:border-teal-900/50 dark:bg-[#0B2220]">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0F766E] text-white dark:bg-teal-600">
+                        <Sparkles className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-bold text-[#18181B] dark:text-white">
+                          AI Match Check
+                        </h2>
+                        <p className="mt-0.5 text-xs leading-relaxed text-[#52525B] dark:text-zinc-300">
+                          {report.type === "lost"
+                            ? "Automatically scan open Found posts to check if anyone found this item."
+                            : "Automatically scan open Lost reports to check if the owner posted about it."}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    {report.photos[0] ? (
+                      <Link
+                        to={`/match?reportId=${encodeURIComponent(report.id)}`}
+                        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
+                      >
+                        <ScanSearch className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {report.type === "lost"
+                            ? "Find Matching Found Posts"
+                            : "Find Matching Lost Posts"}
+                        </span>
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openReportModal(report.type, report)}
+                        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#0F766E]/30 bg-white px-4 text-xs font-semibold text-[#0F766E] transition hover:bg-[#E6F4F1] dark:border-teal-800 dark:bg-[#151A1A] dark:text-teal-300"
+                      >
+                        <Camera className="h-3.5 w-3.5 shrink-0" />
+                        <span>Add a Photo to Run AI Match</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {showOwnerHandoverCard && report.isMine && (
                 <div className="overflow-hidden rounded-2xl border border-[#0F766E]/25 bg-white dark:border-teal-900/50 dark:bg-[#141A1A]">
-                  {report.handoverCode && (
+                  <div className="flex items-center justify-between gap-2 border-b border-[#E4E1D8] bg-[#FAF9F6] px-4 py-3 dark:border-[#272F2F] dark:bg-[#111717]">
+                    <div className="flex items-center gap-2">
+                      <Users className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-[#18181B] dark:text-white">
+                        Claims Review
+                      </h2>
+                      {claims.length > 0 && (
+                        <span className="tabular-nums rounded-full bg-[#E6F4F1] px-2 py-0.5 text-[11px] font-bold text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300">
+                          {claims.length}
+                        </span>
+                      )}
+                    </div>
+                    <Link
+                      to={`/messages/${encodeURIComponent(report.id)}`}
+                      className="text-xs font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
+                    >
+                      Inbox →
+                    </Link>
+                  </div>
+
+                  {claims.length > 0 ? (
+                    <div className="divide-y divide-[#E4E1D8] dark:divide-[#272F2F]">
+                      {claims.map((claim) => {
+                        const badge =
+                          claim.status === "approved"
+                            ? {
+                                label: "Approved",
+                                cls: "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300",
+                              }
+                            : claim.status === "pending"
+                              ? {
+                                  label: "Pending",
+                                  cls: "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300",
+                                }
+                              : claim.status === "resolved"
+                                ? {
+                                    label: "Completed",
+                                    cls: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300",
+                                  }
+                                : {
+                                    label: "Rejected",
+                                    cls: "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400",
+                                  };
+                        const anotherApproved =
+                          Boolean(approvedClaim) &&
+                          approvedClaim?.id !== claim.id;
+
+                        return (
+                          <div key={claim.id} className="space-y-3 p-4">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="truncate text-sm font-bold text-[#18181B] dark:text-white">
+                                    {claim.claimantName || "Claimant"}
+                                  </span>
+                                  <span
+                                    className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${badge.cls}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 tabular-nums text-[11px] text-[#71717A] dark:text-zinc-400">
+                                  Updated {formatRelativeTime(claim.updatedAt)}
+                                </p>
+                              </div>
+                              <Link
+                                to={`/messages/${encodeURIComponent(report.id)}?claimId=${encodeURIComponent(claim.id)}`}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E4E1D8] px-2.5 py-1 text-xs font-semibold text-[#18181B] transition hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+                              >
+                                <MessageSquare className="h-3 w-3 text-[#0F766E] dark:text-teal-400" />
+                                <span>Chat</span>
+                              </Link>
+                            </div>
+
+                            {claim.verificationAnswer && (
+                              <div className="rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-3 dark:border-[#272F2F] dark:bg-[#0F1414]">
+                                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#71717A]">
+                                  Verification Answer
+                                </p>
+                                <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[#18181B] dark:text-zinc-200">
+                                  {claim.verificationAnswer}
+                                </p>
+                              </div>
+                            )}
+
+                            {claim.proofPhotoUrl && (
+                              <div className="space-y-1.5">
+                                <p className="flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] dark:text-teal-400">
+                                  <Lock className="h-3 w-3 shrink-0" />
+                                  <span>
+                                    Private proof photo (only you &amp;{" "}
+                                    {claim.claimantName || "this claimant"})
+                                  </span>
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setZoomMedia({
+                                      url: claim.proofPhotoUrl!,
+                                      title: "Private Ownership Proof",
+                                      notice:
+                                        "Security notice: Only the claimant who submitted this proof and the item's finder can view it.",
+                                    })
+                                  }
+                                  className="group relative block w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] dark:border-[#272F2F] dark:bg-[#0E1111]"
+                                >
+                                  <img
+                                    src={claim.proofPhotoUrl}
+                                    alt={`Private proof from ${claim.claimantName}`}
+                                    className="h-36 w-full object-cover transition group-hover:opacity-95"
+                                  />
+                                  <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
+                                    <ZoomIn className="h-3 w-3" />
+                                    Inspect
+                                  </span>
+                                </button>
+                              </div>
+                            )}
+
+                            {claim.handoverCode && (
+                              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#E6F4F1] px-3.5 py-2.5 dark:bg-[#0B2E2B]">
+                                <div className="min-w-0">
+                                  <p className="flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                                    <KeyRound className="h-3 w-3 shrink-0" />
+                                    <span>Handover Pass</span>
+                                  </p>
+                                  <p className="font-mono text-base font-bold tabular-nums text-[#18181B] dark:text-white">
+                                    {claim.handoverCode}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedHandoverCode(
+                                      claim.handoverCode ?? null,
+                                    );
+                                    setHandoverPassOpen(true);
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] shadow-2xs hover:bg-[#F8F7F4] dark:bg-[#151A1A] dark:text-teal-300"
+                                >
+                                  <QrCode className="h-3.5 w-3.5" />
+                                  Show QR
+                                </button>
+                              </div>
+                            )}
+
+                            {claim.status === "pending" && (
+                              <div className="space-y-2">
+                                {anotherApproved && (
+                                  <p className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                                    Another claim is already approved for pickup.
+                                  </p>
+                                )}
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      busyAction !== null || anotherApproved
+                                    }
+                                    onClick={async () => {
+                                      setBusyAction(`approve-${claim.id}`);
+                                      try {
+                                        await approveClaim(report.id, claim.id);
+                                        showToast(
+                                          `Approved ${claim.claimantName || "claim"} & issued handover pass`,
+                                          "success",
+                                        );
+                                      } catch (err) {
+                                        showToast(
+                                          err instanceof Error
+                                            ? err.message
+                                            : "Approval failed.",
+                                          "error",
+                                        );
+                                      } finally {
+                                        setBusyAction(null);
+                                      }
+                                    }}
+                                    className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    Approve &amp; Issue Code
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyAction !== null}
+                                    onClick={async () => {
+                                      setBusyAction(`reject-${claim.id}`);
+                                      try {
+                                        await rejectClaim(report.id, claim.id);
+                                        showToast("Claim rejected", "info");
+                                      } finally {
+                                        setBusyAction(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#C2410C]/30 px-3 py-2 text-xs font-semibold text-[#C2410C] transition hover:bg-[#FFF1EB] dark:border-orange-900/50 dark:text-orange-400"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                    Reject
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {claim.status === "approved" &&
+                              report.status === "open" && (
+                                <button
+                                  type="button"
+                                  disabled={busyAction !== null}
+                                  onClick={() => setCompletingClaim(claim)}
+                                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-50"
+                                >
+                                  <Camera className="h-3.5 w-3.5" />
+                                  <span>Mark as Claimed &amp; Take Photo</span>
+                                </button>
+                              )}
+
+                            {claim.status === "resolved" &&
+                              (claim.handoverPhotoUrl || claim.handoverNote) && (
+                                <div className="space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="flex items-center gap-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                                      <span>Handover Security Record</span>
+                                    </p>
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0F766E] dark:text-teal-300">
+                                      <Lock className="h-3 w-3 shrink-0" />
+                                      Private
+                                    </span>
+                                  </div>
+                                  {claim.handoverNote && (
+                                    <p className="text-xs leading-relaxed text-[#18181B] dark:text-zinc-200">
+                                      {claim.handoverNote}
+                                    </p>
+                                  )}
+                                  {claim.handoverPhotoUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setZoomMedia({
+                                          url: claim.handoverPhotoUrl!,
+                                          title: "Handover Security Record",
+                                          notice: `Security notice: Only you (finder) and ${claim.claimantName || "the verified claimant"} can view this handover photo.`,
+                                        })
+                                      }
+                                      className="group relative block w-full overflow-hidden rounded-xl border border-emerald-200 bg-white dark:border-emerald-900/50 dark:bg-[#0E1111]"
+                                    >
+                                      <img
+                                        src={claim.handoverPhotoUrl}
+                                        alt={`Handover security photo for ${claim.claimantName || "claimant"}`}
+                                        className="h-36 w-full object-cover transition group-hover:opacity-95"
+                                      />
+                                      <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
+                                        <ZoomIn className="h-3 w-3" />
+                                        Inspect
+                                      </span>
+                                    </button>
+                                  )}
+                                  <p className="text-[11px] text-[#52525B] dark:text-zinc-400">
+                                    Handed over to{" "}
+                                    <span className="font-semibold">
+                                      {claim.claimantName || "verified claimant"}
+                                    </span>{" "}
+                                    · Visible only to you &amp; them
+                                  </p>
+                                </div>
+                              )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <>
+                      {report.handoverCode && (
+                        <div className="flex items-center justify-between gap-3 bg-[#E6F4F1] px-5 py-3.5 dark:bg-[#0B2E2B]">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                              <span>Approved Handover Pass</span>
+                            </div>
+                            <p className="mt-0.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[#18181B] dark:text-white">
+                              {report.handoverCode}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedHandoverCode(
+                                report.handoverCode ?? null,
+                              );
+                              setHandoverPassOpen(true);
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-[#0F766E] shadow-2xs transition hover:bg-[#F8F7F4] dark:bg-[#151A1A] dark:text-teal-300"
+                          >
+                            <QrCode className="h-3.5 w-3.5" />
+                            Show QR
+                          </button>
+                        </div>
+                      )}
+
+                      {report.claimStatus === "pending" && (
+                        <div className="space-y-3 p-4">
+                          <span className="text-xs font-bold text-[#18181B] dark:text-white">
+                            Pending ownership claim
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={async () => {
+                                setBusyAction("approve");
+                                try {
+                                  await approveClaim(report.id);
+                                  showToast(
+                                    "Claim approved & handover pass issued",
+                                    "success",
+                                  );
+                                } catch (err) {
+                                  showToast(
+                                    err instanceof Error
+                                      ? err.message
+                                      : "Approval failed.",
+                                    "error",
+                                  );
+                                } finally {
+                                  setBusyAction(null);
+                                }
+                              }}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve &amp; Issue Code
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={async () => {
+                                setBusyAction("reject");
+                                try {
+                                  await rejectClaim(report.id);
+                                  showToast("Claim rejected", "info");
+                                } finally {
+                                  setBusyAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#C2410C]/30 px-3.5 py-2 text-xs font-semibold text-[#C2410C] transition hover:bg-[#FFF1EB] dark:border-orange-900/50 dark:text-orange-400"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {report.claimStatus === "approved" &&
+                        report.status === "open" && (
+                          <div className="border-t border-[#E4E1D8] p-4 dark:border-[#272F2F]">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => setCompletingLegacyHandover(true)}
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] py-2.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
+                            >
+                              <Camera className="h-3.5 w-3.5" />
+                              <span>Mark as Claimed &amp; Take Photo</span>
+                            </button>
+                          </div>
+                        )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {showOwnerHandoverCard && !report.isMine && !user.isGuest && (
+                <div className="overflow-hidden rounded-2xl border border-[#0F766E]/25 bg-white dark:border-teal-900/50 dark:bg-[#141A1A]">
+                  {(myClaim?.handoverCode || report.handoverCode) && (
                     <div className="flex items-center justify-between gap-3 bg-[#E6F4F1] px-5 py-3.5 dark:bg-[#0B2E2B]">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
@@ -567,12 +1071,17 @@ export function CaseDetailPage() {
                           <span>Approved Handover Pass</span>
                         </div>
                         <p className="mt-0.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[#18181B] dark:text-white">
-                          {report.handoverCode}
+                          {myClaim?.handoverCode ?? report.handoverCode}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setHandoverPassOpen(true)}
+                        onClick={() => {
+                          setSelectedHandoverCode(
+                            myClaim?.handoverCode ?? report.handoverCode ?? null,
+                          );
+                          setHandoverPassOpen(true);
+                        }}
                         className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-[#0F766E] shadow-2xs transition hover:bg-[#F8F7F4] dark:bg-[#151A1A] dark:text-teal-300"
                       >
                         <QrCode className="h-3.5 w-3.5" />
@@ -581,93 +1090,124 @@ export function CaseDetailPage() {
                     </div>
                   )}
 
-                  {report.isMine && report.claimStatus === "pending" && (
+                  {myClaim && (
                     <div className="space-y-3 p-4">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-[#18181B] dark:text-white">
-                          Pending ownership claim
+                          Your Claim Status
                         </span>
-                        <Link
-                          to={`/messages/${encodeURIComponent(report.id)}`}
-                          className="text-xs font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
+                        <span
+                          className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                            myClaim.status === "approved"
+                              ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                              : myClaim.status === "pending"
+                                ? "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300"
+                                : myClaim.status === "resolved"
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                  : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                          }`}
                         >
-                          Review in Inbox →
-                        </Link>
+                          {myClaim.status}
+                        </span>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={async () => {
-                            setBusyAction("approve");
-                            try {
-                              await approveClaim(report.id);
-                              showToast(
-                                "Claim approved & handover pass issued",
-                                "success",
-                              );
-                            } catch (err) {
-                              showToast(
-                                err instanceof Error
-                                  ? err.message
-                                  : "Approval failed.",
-                                "error",
-                              );
-                            } finally {
-                              setBusyAction(null);
+
+                      {myClaim.verificationAnswer && (
+                        <p className="rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-3 text-xs leading-relaxed text-[#52525B] dark:border-[#272F2F] dark:bg-[#0F1414] dark:text-zinc-300">
+                          {myClaim.verificationAnswer}
+                        </p>
+                      )}
+
+                      {myClaim.proofPhotoUrl && (
+                        <div className="space-y-1">
+                          <p className="flex items-center gap-1 text-[11px] font-medium text-[#0F766E] dark:text-teal-400">
+                            <Lock className="h-3 w-3 shrink-0" />
+                            <span>
+                              Private proof (visible only to you &amp; finder)
+                            </span>
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setZoomMedia({
+                                url: myClaim.proofPhotoUrl!,
+                                title: "Private Ownership Proof",
+                                notice:
+                                  "Security notice: Only you and the item's finder can view this proof photo.",
+                              })
                             }
-                          }}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Approve &amp; Issue Code
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={async () => {
-                            setBusyAction("reject");
-                            try {
-                              await rejectClaim(report.id);
-                              showToast("Claim rejected", "info");
-                            } finally {
-                              setBusyAction(null);
-                            }
-                          }}
-                          className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#C2410C]/30 px-3.5 py-2 text-xs font-semibold text-[#C2410C] transition hover:bg-[#FFF1EB] dark:border-orange-900/50 dark:text-orange-400"
-                        >
-                          <XCircle className="h-3.5 w-3.5" />
-                          Reject
-                        </button>
-                      </div>
+                            className="group relative block w-full overflow-hidden rounded-xl border border-[#E4E1D8] dark:border-[#272F2F]"
+                          >
+                            <img
+                              src={myClaim.proofPhotoUrl}
+                              alt="Your private ownership proof"
+                              className="h-32 w-full object-cover transition group-hover:opacity-95"
+                            />
+                            <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
+                              <ZoomIn className="h-3 w-3" />
+                              Inspect
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {myClaim.status === "resolved" &&
+                        (myClaim.handoverPhotoUrl || myClaim.handoverNote) && (
+                          <div className="space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="flex items-center gap-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                                <span>Handover Security Record</span>
+                              </p>
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0F766E] dark:text-teal-300">
+                                <Lock className="h-3 w-3 shrink-0" />
+                                Private
+                              </span>
+                            </div>
+                            {myClaim.handoverNote && (
+                              <p className="text-xs leading-relaxed text-[#18181B] dark:text-zinc-200">
+                                {myClaim.handoverNote}
+                              </p>
+                            )}
+                            {myClaim.handoverPhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomMedia({
+                                    url: myClaim.handoverPhotoUrl!,
+                                    title: "Handover Security Record",
+                                    notice:
+                                      "Security notice: Only you (verified claimant) and the finder who handed over this item can view this photo.",
+                                  })
+                                }
+                                className="group relative block w-full overflow-hidden rounded-xl border border-emerald-200 bg-white dark:border-emerald-900/50 dark:bg-[#0E1111]"
+                              >
+                                <img
+                                  src={myClaim.handoverPhotoUrl}
+                                  alt="Handover security record photo"
+                                  className="h-32 w-full object-cover transition group-hover:opacity-95"
+                                />
+                                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
+                                  <ZoomIn className="h-3 w-3" />
+                                  Inspect
+                                </span>
+                              </button>
+                            )}
+                            <p className="text-[11px] text-[#52525B] dark:text-zinc-400">
+                              Handed over to <span className="font-semibold">You</span>{" "}
+                              · Visible only to you &amp; finder
+                            </p>
+                          </div>
+                        )}
+
+                      <Link
+                        to={`/messages/${encodeURIComponent(report.id)}?claimId=${encodeURIComponent(myClaim.id)}`}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#E4E1D8] px-3.5 py-2 text-xs font-semibold text-[#18181B] transition hover:bg-[#F8F7F4] dark:border-[#272F2F] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
+                        <span>Open Private Claim Chat</span>
+                      </Link>
                     </div>
                   )}
-
-                  {report.isMine &&
-                    report.claimStatus === "approved" &&
-                    report.status === "open" && (
-                      <div className="border-t border-[#E4E1D8] p-4 dark:border-[#272F2F]">
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={async () => {
-                            setBusyAction("resolveClaim");
-                            try {
-                              await resolveClaim(
-                                report.id,
-                                "Handover completed with code.",
-                              );
-                              showToast("Handover marked completed", "success");
-                            } finally {
-                              setBusyAction(null);
-                            }
-                          }}
-                          className="w-full rounded-xl bg-[#0F766E] py-2.5 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
-                        >
-                          Confirm Handover Completed
-                        </button>
-                      </div>
-                    )}
                 </div>
               )}
 
@@ -847,14 +1387,78 @@ export function CaseDetailPage() {
             className="w-full resize-none rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#0F766E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0F1414] dark:text-white"
           />
 
+          <div className="space-y-2 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-3.5 dark:border-[#272F2F] dark:bg-[#0F1414]">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-[#18181B] dark:text-white">
+                  <Lock className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
+                  <span>Private real photo proof (optional)</span>
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[#71717A] dark:text-zinc-400">
+                  Upload a photo of you with the item or proof of ownership.
+                  Strictly hidden from other users — only you &amp; the finder
+                  can view it.
+                </p>
+              </div>
+            </div>
+
+            {claimProof ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/25 bg-white p-2 dark:border-teal-900/50 dark:bg-[#151A1A]">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <img
+                    src={claimProof.previewUrl}
+                    alt="Selected private ownership proof"
+                    className="h-14 w-14 shrink-0 rounded-lg object-cover"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#0F766E] dark:text-teal-300">
+                      Private proof attached
+                    </p>
+                    <p className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                      Visible only to you &amp; finder
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setClaimProof(null)}
+                  aria-label="Remove proof photo"
+                  className="rounded-lg p-1.5 text-[#71717A] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:hover:bg-[#1D2424]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ) : (
+              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[#D4D0C5] bg-white px-3 py-2.5 text-xs font-semibold text-[#18181B] transition hover:border-[#0F766E] hover:text-[#0F766E] dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:border-teal-500">
+                {compressingClaimProof ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+                )}
+                <span>
+                  {compressingClaimProof
+                    ? "Preparing photo..."
+                    : "Upload Real Photo Proof"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleClaimProofSelect}
+                  disabled={compressingClaimProof}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+
           <p className="text-xs text-[#71717A] dark:text-zinc-400">
-            Your answer is sent privately to the finder so they can confirm
-            ownership and issue a handover pass.
+            Your answer and private photo are sent only to the finder so they
+            can confirm ownership and issue a handover pass.
           </p>
 
           <button
             type="submit"
-            disabled={busyAction === "verify"}
+            disabled={busyAction === "verify" || compressingClaimProof}
             className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-4 text-sm font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-60"
           >
             {busyAction === "verify" ? (
@@ -869,9 +1473,72 @@ export function CaseDetailPage() {
 
       <HandoverPassModal
         open={handoverPassOpen}
-        onClose={() => setHandoverPassOpen(false)}
+        onClose={() => {
+          setHandoverPassOpen(false);
+          setSelectedHandoverCode(null);
+        }}
         report={report}
+        handoverCode={selectedHandoverCode}
       />
+
+      <HandoverCompletionModal
+        open={Boolean(completingClaim) || completingLegacyHandover}
+        onClose={() => {
+          setCompletingClaim(null);
+          setCompletingLegacyHandover(false);
+        }}
+        report={report}
+        claim={completingClaim}
+        onConfirm={async (note, photoBlob) => {
+          await resolveClaim(
+            report.id,
+            note,
+            completingClaim?.id,
+            photoBlob,
+          );
+          showToast(
+            "Handover marked as claimed & security record saved",
+            "success",
+          );
+        }}
+      />
+
+      <ModalFrame
+        open={Boolean(zoomMedia)}
+        onClose={() => setZoomMedia(null)}
+        ariaLabel={zoomMedia?.title ?? "Private photo"}
+        maxWidthClassName="max-w-lg"
+      >
+        <div className="space-y-3 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#18181B] dark:text-white">
+              <Lock className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+              <span>{zoomMedia?.title ?? "Private Photo"}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setZoomMedia(null)}
+              aria-label="Close photo preview"
+              className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          {zoomMedia && (
+            <div className="overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] dark:border-[#272F2F] dark:bg-[#0E1111]">
+              <img
+                src={zoomMedia.url}
+                alt={zoomMedia.title}
+                className="max-h-[65vh] w-full object-contain"
+              />
+            </div>
+          )}
+          <p className="text-xs text-[#52525B] dark:text-zinc-400">
+            {zoomMedia?.notice ??
+              "Security notice: Only the claimant and the item's finder can view this photo."}
+          </p>
+        </div>
+      </ModalFrame>
 
       <ModalFrame
         open={confirmDeleteOpen}

@@ -33,6 +33,190 @@ export function isOutOfChina(lat: number, lng: number): boolean {
   return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
 }
 
+const CHINA_MAINLAND_POLYGON: ReadonlyArray<readonly [number, number]> = [
+  [53.56, 123.27],
+  [48.45, 134.8],
+  [45.05, 133.1],
+  [42.45, 130.65],
+  [41.4, 128.2],
+  [39.8, 124.2],
+  [38.7, 121.1],
+  [37.5, 122.7],
+  [35.0, 119.5],
+  [31.2, 122.2],
+  [29.9, 122.45],
+  [25.3, 119.8],
+  [22.15, 114.45],
+  [22.1, 113.5],
+  [20.2, 110.5],
+  [21.5, 108.0],
+  [22.8, 106.5],
+  [21.15, 101.6],
+  [24.0, 97.6],
+  [28.2, 97.3],
+  [27.7, 91.8],
+  [27.3, 88.8],
+  [28.3, 85.2],
+  [30.8, 79.0],
+  [35.5, 76.0],
+  [39.5, 73.5],
+  [45.1, 79.9],
+  [49.2, 87.3],
+  [44.8, 96.0],
+  [42.0, 106.0],
+  [45.2, 112.0],
+  [49.9, 117.5],
+  [53.3, 120.5],
+];
+
+export function isInChinaLocation(lat: number, lng: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (isOutOfChina(lat, lng)) return false;
+
+  // Hainan Island
+  if (lat >= 18.1 && lat <= 20.2 && lng >= 108.5 && lng <= 111.3) {
+    return true;
+  }
+
+  let inside = false;
+  for (
+    let i = 0, j = CHINA_MAINLAND_POLYGON.length - 1;
+    i < CHINA_MAINLAND_POLYGON.length;
+    j = i++
+  ) {
+    const [yi, xi] = CHINA_MAINLAND_POLYGON[i];
+    const [yj, xj] = CHINA_MAINLAND_POLYGON[j];
+    const intersects =
+      yi > lat !== yj > lat &&
+      lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+const USER_COORDS_STORAGE_KEY = "refind_user_coords_v1";
+const CHINA_TIMEZONES = new Set([
+  "Asia/Shanghai",
+  "Asia/Chongqing",
+  "Asia/Harbin",
+  "Asia/Urumqi",
+  "Asia/Kashgar",
+]);
+
+export function isChinaTimezone(): boolean {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return CHINA_TIMEZONES.has(tz);
+  } catch {
+    return false;
+  }
+}
+
+export function getCachedUserLocation(): { lat: number; lng: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(USER_COORDS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      lat?: number;
+      lng?: number;
+      ts?: number;
+    };
+    if (
+      typeof parsed.lat === "number" &&
+      typeof parsed.lng === "number" &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lng)
+    ) {
+      return { lat: parsed.lat, lng: parsed.lng };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveCachedUserLocation(lat: number, lng: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      USER_COORDS_STORAGE_KEY,
+      JSON.stringify({ lat, lng, ts: Date.now() }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getInitialInChinaHint(): boolean {
+  const cached = getCachedUserLocation();
+  if (cached) return isInChinaLocation(cached.lat, cached.lng);
+  return isChinaTimezone();
+}
+
+let cachedRegionPromise: Promise<boolean> | null = null;
+
+export function detectUserInChina(): Promise<boolean> {
+  const cached = getCachedUserLocation();
+  if (cached) return Promise.resolve(isInChinaLocation(cached.lat, cached.lng));
+  if (cachedRegionPromise) return cachedRegionPromise;
+
+  cachedRegionPromise = (async () => {
+    // 1. Check silent browser geolocation if permission was already granted
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.permissions?.query &&
+      navigator.geolocation
+    ) {
+      try {
+        const perm = await navigator.permissions.query({
+          name: "geolocation",
+        });
+        if (perm.state === "granted") {
+          const coords = await new Promise<{ lat: number; lng: number }>(
+            (resolve, reject) => {
+              navigator.geolocation.getCurrentPosition(
+                (pos) =>
+                  resolve({
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                  }),
+                (err) => reject(err),
+                { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 },
+              );
+            },
+          );
+          saveCachedUserLocation(coords.lat, coords.lng);
+          return isInChinaLocation(coords.lat, coords.lng);
+        }
+      } catch {
+        // continue to IP/timezone checks
+      }
+    }
+
+    // 2. Check server request proxy country headers (when deployed behind proxy/CDN)
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1200);
+      const res = await fetch("/api/geo/region", { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = (await res.json()) as { inChina?: boolean | null };
+        if (typeof data.inChina === "boolean") {
+          return data.inChina;
+        }
+      }
+    } catch {
+      // ignore network timeout and fall back to timezone
+    }
+
+    // 3. Fallback to browser timezone
+    return isChinaTimezone();
+  })();
+
+  return cachedRegionPromise;
+}
+
 function transformLat(x: number, y: number): number {
   let ret =
     -100.0 +

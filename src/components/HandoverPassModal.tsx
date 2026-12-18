@@ -9,6 +9,7 @@ interface HandoverPassModalProps {
   open: boolean;
   onClose: () => void;
   report: ItemReport;
+  handoverCode?: string | null;
 }
 
 /**
@@ -92,17 +93,20 @@ export function HandoverPassModal({
   open,
   onClose,
   report,
+  handoverCode,
 }: HandoverPassModalProps) {
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
 
   const code =
-    report.handoverCode ?? `HND-${report.caseCode.split("-").pop() ?? "0000"}`;
+    handoverCode ??
+    report.handoverCode ??
+    `HND-${report.caseCode.split("-").pop() ?? "0000"}`;
   const locationLabel = formatReportLocation(report);
   const statusLabel =
     report.status === "reunited"
       ? "Returned & Closed"
-      : report.claimStatus === "approved"
+      : handoverCode || report.claimStatus === "approved"
         ? "Approved for Pickup"
         : "Pending Owner Confirmation";
 

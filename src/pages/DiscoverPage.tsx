@@ -2,18 +2,26 @@ import React, { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Backpack,
+  BookOpen,
   Camera,
+  ChevronsDown,
   Coffee,
   Droplets,
+  Dumbbell,
+  Gem,
+  Glasses,
+  HeartPulse,
+  IdCard,
   KeyRound,
   LayoutGrid,
   Loader2,
   Map as MapIcon,
   MapPin,
   Package,
-  Plus,
+  PawPrint,
   ScanSearch,
   Search,
+  Shirt,
   SlidersHorizontal,
   Smartphone,
   Umbrella,
@@ -38,6 +46,7 @@ import {
 } from "@/lib/geo";
 import { compressImageFile, getPhotoSrc, rankCandidates } from "@/lib/matching";
 import {
+  FEATURED_CATEGORY_IDS,
   ITEM_CATEGORIES,
   PENDING_MATCH_PHOTO_STORAGE_KEY,
   type ItemCategory,
@@ -45,7 +54,6 @@ import {
 
 type StatusFilter = "all" | "found" | "lost" | "reunited";
 type SortOrder = "recent" | "nearest" | "newest" | "oldest" | "title";
-type IntentMode = "lost" | "found";
 type ViewMode = "grid" | "split";
 
 const AREA_RADIUS_PRESETS = [300, 500, 1000, 2000, 5000, 15000] as const;
@@ -58,18 +66,34 @@ function formatRadiusLabel(meters: number): string {
 
 function categoryIcon(id: ItemCategory | "all") {
   switch (id) {
+    case "documents":
+      return IdCard;
     case "electronics":
       return Smartphone;
     case "wallets":
       return Wallet;
-    case "keysAndIds":
-      return KeyRound;
     case "bags":
       return Backpack;
+    case "keysAndIds":
+      return KeyRound;
+    case "eyewear":
+      return Glasses;
+    case "clothing":
+      return Shirt;
+    case "jewelry":
+      return Gem;
     case "drinkware":
       return Coffee;
     case "umbrellas":
       return Umbrella;
+    case "books":
+      return BookOpen;
+    case "sports":
+      return Dumbbell;
+    case "pets":
+      return PawPrint;
+    case "medical":
+      return HeartPulse;
     case "accessories":
       return Watch;
     case "all":
@@ -88,7 +112,6 @@ export function DiscoverPage() {
     openReportModal,
   } = useRefind();
 
-  const [intent, setIntent] = useState<IntentMode>("lost");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<ItemCategory | "all">(
@@ -103,6 +126,7 @@ export function DiscoverPage() {
   const [heroPhotoPreview, setHeroPhotoPreview] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
+  const [moreCategoriesOpen, setMoreCategoriesOpen] = useState(false);
   const [areaModalOpen, setAreaModalOpen] = useState(false);
   const [areaCenter, setAreaCenter] = useState<{
     lat: number;
@@ -116,6 +140,25 @@ export function DiscoverPage() {
     label: string;
   } | null>(null);
   const [draftRadiusMeters, setDraftRadiusMeters] = useState(1000);
+
+  const featuredCategories = useMemo(
+    () =>
+      FEATURED_CATEGORY_IDS.map((id) =>
+        ITEM_CATEGORIES.find((c) => c.id === id),
+      ).filter((c): c is (typeof ITEM_CATEGORIES)[number] => Boolean(c)),
+    [],
+  );
+
+  const moreCategories = useMemo(
+    () =>
+      ITEM_CATEGORIES.filter((c) => !FEATURED_CATEGORY_IDS.includes(c.id)),
+    [],
+  );
+
+  const activeMoreCategory = useMemo(
+    () => moreCategories.find((c) => c.id === categoryFilter) ?? null,
+    [categoryFilter, moreCategories],
+  );
 
   const filteredReports = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -334,17 +377,17 @@ export function DiscoverPage() {
     : topSuggestion
       ? `/match?reportId=${encodeURIComponent(topSuggestion.source.id)}`
       : rightCompareReport
-        ? `/match?reportId=${encodeURIComponent(rightCompareReport.id)}`
+        ? `/cases/${encodeURIComponent(rightCompareReport.id)}`
         : "/match";
 
   return (
     <div>
-      <section className="border-b border-zinc-200 bg-white dark:border-[#272F2F] dark:bg-[#0E1111]">
-        <div className="mx-auto max-w-7xl px-4 py-3 sm:px-6 sm:py-10 lg:py-12">
+      <section className="bg-white dark:bg-[#151A1A]">
+        <div className="mx-auto max-w-7xl px-4 pt-3.5 pb-1 sm:px-6 sm:py-10 lg:py-12">
           <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
             <div className="space-y-2.5 sm:space-y-5 lg:col-span-7">
               <div className="hidden space-y-2.5 sm:block">
-                <h1 className="text-balance text-3xl font-bold leading-[1.14] tracking-tight text-[#18181B] sm:text-4xl lg:text-[42px] dark:text-white">
+                <h1 className="text-balance text-3xl font-bold leading-[1.15] tracking-tight text-[#18181B] sm:text-4xl lg:text-[42px] dark:text-white">
                   Lost something nearby?
                   <br />
                   Let&apos;s help bring it back.
@@ -355,98 +398,38 @@ export function DiscoverPage() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <div
-                  role="tablist"
-                  aria-label="Choose your recovery task"
-                  className="grid w-full grid-cols-2 rounded-xl border border-[#E4E1D8] bg-white p-0.5 shadow-2xs sm:inline-flex sm:w-auto sm:rounded-full sm:p-1 dark:border-[#272F2F] dark:bg-[#151A1A]"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={intent === "lost"}
-                    onClick={() => {
-                      setIntent("lost");
-                      setStatusFilter("all");
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition sm:rounded-full sm:px-4 sm:text-sm ${
-                      intent === "lost"
-                        ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                        : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
-                    }`}
-                  >
-                    <span className="sm:hidden">Lost</span>
-                    <span className="hidden sm:inline">I Lost Something</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={intent === "found"}
-                    onClick={() => {
-                      setIntent("found");
-                      setStatusFilter("lost");
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition sm:rounded-full sm:px-4 sm:text-sm ${
-                      intent === "found"
-                        ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
-                        : "text-[#52525B] hover:text-[#18181B] dark:text-zinc-400 dark:hover:text-white"
-                    }`}
-                  >
-                    <span className="sm:hidden">Found</span>
-                    <span className="hidden sm:inline">I Found Something</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => openReportModal(intent)}
-                  className="hidden items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline sm:inline-flex dark:text-teal-400"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>
-                    {intent === "lost"
-                      ? "Post a lost alert"
-                      : "Post a found item"}
-                  </span>
-                </button>
-              </div>
-
               <form
                 onSubmit={handleHeroSearchSubmit}
-                className="flex items-stretch gap-2.5"
+                className="flex items-stretch gap-2"
               >
-                <div className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-[#E4E1D8] bg-white px-3 shadow-2xs transition focus-within:border-[#0F766E] focus-within:ring-2 focus-within:ring-[#0F766E]/15 sm:h-auto sm:px-3.5 sm:py-2 dark:border-[#272F2F] dark:bg-[#151A1A] dark:focus-within:border-teal-500">
-                  <Search className="mr-2 h-4 w-4 shrink-0 text-[#71717A] sm:hidden" />
+                <div className="flex h-11 min-w-0 flex-1 items-center rounded-xl border border-[#E4E1D8] bg-white px-3.5 transition focus-within:border-[#0F766E] focus-within:ring-2 focus-within:ring-[#0F766E]/15 sm:h-12 dark:border-[#272F2F] dark:bg-[#151A1A] dark:focus-within:border-teal-500">
+                  <Search className="mr-2.5 h-4 w-4 shrink-0 text-[#71717A]" />
                   <input
                     type="search"
                     enterKeyHint="search"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder={
-                      intent === "lost"
-                        ? "Search item, color, or stop..."
-                        : "Search lost reports matching found item..."
-                    }
-                    className="min-w-0 flex-1 bg-transparent text-xs text-[#18181B] placeholder:text-[#71717A] focus:outline-none sm:text-sm dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                    placeholder="Search item, color, or stop..."
+                    className="min-w-0 flex-1 bg-transparent text-sm text-[#18181B] placeholder:text-[#71717A] focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
                   />
                   {query && (
                     <button
                       type="button"
                       aria-label="Clear search"
                       onClick={() => setQuery("")}
-                      className="mr-1 rounded p-1 text-[#71717A] hover:text-[#18181B] dark:hover:text-white"
+                      className="mr-1 rounded-md p-1 text-[#71717A] hover:bg-[#F4F2EC] hover:text-[#18181B] dark:hover:bg-[#1D2424] dark:hover:text-white"
                     >
-                      <X className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                      <X className="h-4 w-4" />
                     </button>
                   )}
                   <label
                     title="Upload photo to run AI Match"
-                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#52525B] transition hover:bg-[#F8F7F4] hover:text-[#0F766E] sm:h-8 sm:w-8 dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-teal-400"
+                    className="cursor-pointer rounded-lg p-1.5 text-[#52525B] transition hover:bg-[#F4F2EC] hover:text-[#18181B] dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
                   >
                     {uploadingPhoto ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-[#0F766E]" />
+                      <Loader2 className="h-[18px] w-[18px] animate-spin text-[#0F766E]" />
                     ) : (
-                      <Camera className="h-4 w-4" />
+                      <Camera className="h-[18px] w-[18px]" />
                     )}
                     <input
                       type="file"
@@ -459,7 +442,7 @@ export function DiscoverPage() {
 
                 <button
                   type="submit"
-                  className="hidden shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#0D5E57] sm:inline-flex dark:bg-teal-600 dark:hover:bg-teal-500"
+                  className="hidden shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#0D5E57] sm:inline-flex dark:bg-teal-600 dark:hover:bg-teal-500"
                 >
                   <Search className="h-4 w-4 shrink-0" />
                   <span>Search</span>
@@ -782,11 +765,11 @@ export function DiscoverPage() {
             </div>
           )}
 
-          {/* Structured category selector: symmetrical 4x2 grid on mobile, inline row on desktop */}
+          {/* Structured category selector: compact 2x3 grid on mobile (All + Top 4 + More), single row on desktop */}
           <div
             role="group"
             aria-label="Filter by category"
-            className="mt-3 grid grid-cols-4 gap-1.5 border-b border-[#E4E1D8] pb-3.5 sm:mt-4 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:pb-4 dark:border-[#272F2F]"
+            className="mt-3 grid grid-cols-3 gap-1.5 border-b border-[#E4E1D8] pb-3.5 sm:mt-4 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:pb-4 dark:border-[#272F2F]"
           >
             <button
               type="button"
@@ -802,17 +785,9 @@ export function DiscoverPage() {
               <span className="max-w-full truncate">All</span>
             </button>
 
-            {ITEM_CATEGORIES.map((cat) => {
+            {featuredCategories.map((cat) => {
               const Icon = categoryIcon(cat.id);
               const active = categoryFilter === cat.id;
-              const shortLabel =
-                cat.id === "wallets"
-                  ? "Wallets"
-                  : cat.id === "keysAndIds"
-                    ? "Keys"
-                    : cat.id === "bags"
-                      ? "Bags"
-                      : cat.label;
               return (
                 <button
                   key={cat.id}
@@ -827,7 +802,7 @@ export function DiscoverPage() {
                 >
                   <Icon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
                   <span className="max-w-full truncate sm:hidden">
-                    {shortLabel}
+                    {cat.shortLabel}
                   </span>
                   <span className="hidden whitespace-nowrap sm:inline">
                     {cat.label}
@@ -835,6 +810,34 @@ export function DiscoverPage() {
                 </button>
               );
             })}
+
+            {(() => {
+              const MoreIcon = activeMoreCategory
+                ? categoryIcon(activeMoreCategory.id)
+                : ChevronsDown;
+              const isMoreActive = Boolean(activeMoreCategory);
+              return (
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={moreCategoriesOpen}
+                  onClick={() => setMoreCategoriesOpen(true)}
+                  className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition sm:min-h-0 sm:flex-row sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+                    isMoreActive
+                      ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                      : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <MoreIcon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                  <span className="max-w-full truncate sm:hidden">
+                    {activeMoreCategory ? activeMoreCategory.shortLabel : "More"}
+                  </span>
+                  <span className="hidden whitespace-nowrap sm:inline">
+                    {activeMoreCategory ? activeMoreCategory.label : "More"}
+                  </span>
+                </button>
+              );
+            })()}
           </div>
 
           {loading ? (
@@ -867,7 +870,9 @@ export function DiscoverPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => openReportModal(intent)}
+                  onClick={() =>
+                    openReportModal(statusFilter === "found" ? "found" : "lost")
+                  }
                   className="rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D5E57]"
                 >
                   Report Lost / Found
@@ -1083,6 +1088,75 @@ export function DiscoverPage() {
             >
               Apply area ({draftAreaMatchCount})
             </button>
+          </div>
+        </div>
+      </ModalFrame>
+
+      {/* More Categories Popup (matching the exact category tile style) */}
+      <ModalFrame
+        open={moreCategoriesOpen}
+        onClose={() => setMoreCategoriesOpen(false)}
+        ariaLabel="More categories"
+        maxWidthClassName="max-w-md"
+      >
+        <div className="p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-[#18181B] dark:text-white">
+                More Categories
+              </h3>
+              <p className="mt-0.5 text-xs text-[#71717A] dark:text-zinc-400">
+                Browse every lost &amp; found item category
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {categoryFilter !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryFilter("all");
+                    setMoreCategoriesOpen(false);
+                  }}
+                  className="rounded-lg border border-[#E4E1D8] px-2.5 py-1 text-xs font-semibold text-[#0F766E] transition hover:bg-[#E6F4F1] dark:border-[#272F2F] dark:text-teal-300 dark:hover:bg-[#0B2E2B]"
+                >
+                  Show All
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMoreCategoriesOpen(false)}
+                aria-label="Close categories"
+                className="rounded-lg p-1 text-[#71717A] hover:bg-[#F8F7F4] dark:hover:bg-[#1D2424]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-3 gap-2">
+            {moreCategories.map((cat) => {
+              const Icon = categoryIcon(cat.id);
+              const active = categoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setCategoryFilter(cat.id);
+                    setMoreCategoriesOpen(false);
+                  }}
+                  className={`flex min-h-[60px] flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-center text-[11px] transition ${
+                    active
+                      ? "border-[#0F766E]/45 bg-[#E6F4F1] font-semibold text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                      : "border-[#ECE9E1] bg-[#FBFBF9] font-medium text-[#52525B] hover:border-[#D8D4C8] hover:bg-[#F5F4F0] hover:text-[#18181B] dark:border-[#232B2B] dark:bg-[#111616] dark:text-zinc-400 dark:hover:bg-[#1B2222] dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Icon className="h-4.5 w-4.5 shrink-0" />
+                  <span className="max-w-full truncate">{cat.shortLabel}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </ModalFrame>

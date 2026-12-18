@@ -2,9 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { Loader2, LocateFixed, Search, X } from "lucide-react";
 import {
   DEFAULT_CENTER,
+  detectUserInChina,
   gcj02ToWgs84,
+  getInitialInChinaHint,
+  isInChinaLocation,
   requestBrowserGeolocation,
   reverseGeocodeNominatim,
+  saveCachedUserLocation,
   searchPlacesNominatim,
   wgs84ToGcj02,
 } from "@/lib/geo";
@@ -151,7 +155,9 @@ export function InteractiveMap({
   searchPlaceholder = "Search neighborhood, landmark, or address...",
 }: InteractiveMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapModeRef = useRef<"amap" | "leaflet" | null>(null);
+  const mapModeRef = useRef<"amap" | "leaflet-amap" | "leaflet-osm" | null>(
+    null,
+  );
   const amapInstanceRef = useRef<AMapMapInstance | null>(null);
   const amapOverlaysRef = useRef<AMapOverlay[]>([]);
   const leafletMapRef = useRef<import("leaflet").Map | null>(null);
@@ -160,7 +166,12 @@ export function InteractiveMap({
   );
 
   const [engineReady, setEngineReady] = useState(false);
-  const [preferOsm, setPreferOsm] = useState(false);
+  const [detectedInChina, setDetectedInChina] = useState<boolean>(() =>
+    getInitialInChinaHint(),
+  );
+  const [mapOverride, setMapOverride] = useState<"amap" | "osm" | null>(null);
+  const shouldUseAmap = mapOverride ? mapOverride === "amap" : detectedInChina;
+
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<GeoPlaceResult[]>([]);
@@ -173,6 +184,8 @@ export function InteractiveMap({
 
   const onMapClickRef = useRef(onMapClick);
   const onPinClickRef = useRef(onPinClick);
+  const latestCenterRef = useRef(center);
+  const latestZoomRef = useRef(zoom);
   const clickSeqRef = useRef(0);
 
   useEffect(() => {
@@ -181,22 +194,40 @@ export function InteractiveMap({
   }, [onMapClick, onPinClick]);
 
   useEffect(() => {
+    latestCenterRef.current = center;
+    latestZoomRef.current = zoom;
+  }, [center, zoom]);
+
+  // Detect user's region (China -> AMap, outside China -> OpenStreetMap)
+  useEffect(() => {
+    let cancelled = false;
+    void detectUserInChina().then((inChina) => {
+      if (!cancelled) setDetectedInChina(inChina);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
 
     async function init() {
       const container = containerRef.current;
       if (!container) return;
 
-      const useAmap = preferOsm ? false : await loadAmapScript();
+      const initCenter = latestCenterRef.current;
+      const initZoom = latestZoomRef.current;
+
+      const useAmapSdk = shouldUseAmap ? await loadAmapScript() : false;
       if (cancelled) return;
 
       const w = window as AMapWindow;
-      if (useAmap && w.AMap) {
+      if (shouldUseAmap && useAmapSdk && w.AMap) {
         mapModeRef.current = "amap";
-        const gcj = wgs84ToGcj02(center.lat, center.lng);
         const map = new w.AMap.Map(container, {
-          zoom,
-          center: [gcj.lng, gcj.lat],
+          zoom: initZoom,
+          center: [initCenter.lng, initCenter.lat],
           viewMode: "2D",
         });
 
@@ -239,28 +270,48 @@ export function InteractiveMap({
         return;
       }
 
-      mapModeRef.current = "leaflet";
+      const useAmapTiles = shouldUseAmap;
+      mapModeRef.current = useAmapTiles ? "leaflet-amap" : "leaflet-osm";
       const L = await import("leaflet");
       if (cancelled) return;
 
-      const wgs = gcj02ToWgs84(center.lat, center.lng);
+      const displayCenter = useAmapTiles
+        ? initCenter
+        : gcj02ToWgs84(initCenter.lat, initCenter.lng);
+
       const lMap = L.map(container, {
-        center: [wgs.lat, wgs.lng],
-        zoom,
+        center: [displayCenter.lat, displayCenter.lng],
+        zoom: initZoom,
         zoomControl: true,
       });
 
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "&copy; OpenStreetMap contributors",
-        maxZoom: 19,
-      }).addTo(lMap);
+      if (useAmapTiles) {
+        L.tileLayer(
+          "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
+          {
+            subdomains: ["1", "2", "3", "4"],
+            attribution: "&copy; 高德地图 AutoNavi",
+            maxZoom: 18,
+          },
+        ).addTo(lMap);
+      } else {
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          attribution: "&copy; OpenStreetMap contributors",
+          maxZoom: 19,
+        }).addTo(lMap);
+      }
 
       const group = L.layerGroup().addTo(lMap);
 
       lMap.on("click", async (e) => {
         if (!onMapClickRef.current) return;
         const seq = ++clickSeqRef.current;
-        const gcjPt = wgs84ToGcj02(e.latlng.lat, e.latlng.lng);
+        const gcjPt = useAmapTiles
+          ? { lat: e.latlng.lat, lng: e.latlng.lng }
+          : wgs84ToGcj02(e.latlng.lat, e.latlng.lng);
+        const wgsForLookup = useAmapTiles
+          ? gcj02ToWgs84(e.latlng.lat, e.latlng.lng)
+          : { lat: e.latlng.lat, lng: e.latlng.lng };
         const fallbackLabel = `${gcjPt.lat.toFixed(4)}, ${gcjPt.lng.toFixed(4)}`;
         onMapClickRef.current?.({
           lat: gcjPt.lat,
@@ -268,8 +319,8 @@ export function InteractiveMap({
           label: fallbackLabel,
         });
         const resolvedLabel = await reverseGeocodeNominatim(
-          e.latlng.lat,
-          e.latlng.lng,
+          wgsForLookup.lat,
+          wgsForLookup.lng,
         );
         if (seq === clickSeqRef.current && resolvedLabel !== fallbackLabel) {
           onMapClickRef.current?.({
@@ -297,13 +348,21 @@ export function InteractiveMap({
       leafletLayerGroupRef.current = null;
       mapModeRef.current = null;
     };
-  }, [preferOsm]);
+  }, [shouldUseAmap]);
 
   useEffect(() => {
     if (!engineReady) return;
     if (mapModeRef.current === "amap" && amapInstanceRef.current) {
       amapInstanceRef.current.setCenter([center.lng, center.lat]);
-    } else if (mapModeRef.current === "leaflet" && leafletMapRef.current) {
+    } else if (
+      mapModeRef.current === "leaflet-amap" &&
+      leafletMapRef.current
+    ) {
+      leafletMapRef.current.panTo([center.lat, center.lng]);
+    } else if (
+      mapModeRef.current === "leaflet-osm" &&
+      leafletMapRef.current
+    ) {
       const wgs = gcj02ToWgs84(center.lat, center.lng);
       leafletMapRef.current.panTo([wgs.lat, wgs.lng]);
     }
@@ -404,18 +463,23 @@ export function InteractiveMap({
     }
 
     if (
-      mapModeRef.current === "leaflet" &&
+      (mapModeRef.current === "leaflet-amap" ||
+        mapModeRef.current === "leaflet-osm") &&
       leafletMapRef.current &&
       leafletLayerGroupRef.current
     ) {
+      const isAmapTiles = mapModeRef.current === "leaflet-amap";
+      const toDisplay = (lat: number, lng: number) =>
+        isAmapTiles ? { lat, lng } : gcj02ToWgs84(lat, lng);
+
       void import("leaflet").then((L) => {
         const group = leafletLayerGroupRef.current;
         if (!group) return;
         group.clearLayers();
 
         if (selectedPoint && radiusMeters && radiusMeters > 0) {
-          const wgs = gcj02ToWgs84(selectedPoint.lat, selectedPoint.lng);
-          L.circle([wgs.lat, wgs.lng], {
+          const pt = toDisplay(selectedPoint.lat, selectedPoint.lng);
+          L.circle([pt.lat, pt.lng], {
             radius: radiusMeters,
             color: "#0F766E",
             weight: 1.5,
@@ -426,8 +490,8 @@ export function InteractiveMap({
 
         if (routePoints.length >= 2) {
           const latlngs = routePoints.map((p) => {
-            const wgs = gcj02ToWgs84(p.lat, p.lng);
-            return [wgs.lat, wgs.lng] as [number, number];
+            const pt = toDisplay(p.lat, p.lng);
+            return [pt.lat, pt.lng] as [number, number];
           });
           L.polyline(latlngs, {
             color: "#D97706",
@@ -453,8 +517,8 @@ export function InteractiveMap({
         ];
 
         for (const pin of allPins) {
-          const wgs = gcj02ToWgs84(pin.lat, pin.lng);
-          const marker = L.circleMarker([wgs.lat, wgs.lng], {
+          const pt = toDisplay(pin.lat, pin.lng);
+          const marker = L.circleMarker([pt.lat, pt.lng], {
             radius: pin.variant === "selected" ? 9 : 7,
             color: "#ffffff",
             weight: 2.5,
@@ -469,8 +533,8 @@ export function InteractiveMap({
         }
 
         if (currentLocation) {
-          const wgsMe = gcj02ToWgs84(currentLocation.lat, currentLocation.lng);
-          L.circle([wgsMe.lat, wgsMe.lng], {
+          const mePt = toDisplay(currentLocation.lat, currentLocation.lng);
+          L.circle([mePt.lat, mePt.lng], {
             radius: 45,
             color: "#2563EB",
             weight: 1,
@@ -478,7 +542,7 @@ export function InteractiveMap({
             fillColor: "#3B82F6",
             fillOpacity: 0.16,
           }).addTo(group);
-          const meDot = L.circleMarker([wgsMe.lat, wgsMe.lng], {
+          const meDot = L.circleMarker([mePt.lat, mePt.lng], {
             radius: 7,
             color: "#ffffff",
             weight: 2.5,
@@ -559,7 +623,15 @@ export function InteractiveMap({
     setSearchQuery(place.name);
     if (mapModeRef.current === "amap" && amapInstanceRef.current) {
       amapInstanceRef.current.setZoomAndCenter(15.5, [coords.lng, coords.lat]);
-    } else if (mapModeRef.current === "leaflet" && leafletMapRef.current) {
+    } else if (
+      mapModeRef.current === "leaflet-amap" &&
+      leafletMapRef.current
+    ) {
+      leafletMapRef.current.setView([coords.lat, coords.lng], 15.5);
+    } else if (
+      mapModeRef.current === "leaflet-osm" &&
+      leafletMapRef.current
+    ) {
       const wgs = gcj02ToWgs84(coords.lat, coords.lng);
       leafletMapRef.current.setView([wgs.lat, wgs.lng], 15.5);
     }
@@ -575,12 +647,25 @@ export function InteractiveMap({
     setGeoError(null);
     try {
       const wgs = await requestBrowserGeolocation();
+      saveCachedUserLocation(wgs.lat, wgs.lng);
+      const inChina = isInChinaLocation(wgs.lat, wgs.lng);
+      setDetectedInChina(inChina);
+
       const gcj = wgs84ToGcj02(wgs.lat, wgs.lng);
+      latestCenterRef.current = { lat: gcj.lat, lng: gcj.lng };
       const seq = ++clickSeqRef.current;
       setCurrentLocation({ lat: gcj.lat, lng: gcj.lng });
       if (mapModeRef.current === "amap" && amapInstanceRef.current) {
         amapInstanceRef.current.setZoomAndCenter(15, [gcj.lng, gcj.lat]);
-      } else if (mapModeRef.current === "leaflet" && leafletMapRef.current) {
+      } else if (
+        mapModeRef.current === "leaflet-amap" &&
+        leafletMapRef.current
+      ) {
+        leafletMapRef.current.setView([gcj.lat, gcj.lng], 15);
+      } else if (
+        mapModeRef.current === "leaflet-osm" &&
+        leafletMapRef.current
+      ) {
         leafletMapRef.current.setView([wgs.lat, wgs.lng], 15);
       }
       const fallbackLabel = "My current location";
@@ -680,15 +765,20 @@ export function InteractiveMap({
         className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#151A1A] ${heightClassName}`}
       >
         <div ref={containerRef} className="h-full w-full" />
-        {AMAP_KEY && (
-          <button
-            type="button"
-            onClick={() => setPreferOsm((v) => !v)}
-            className="absolute right-2.5 top-2.5 z-[500] rounded-lg border border-[#E4E1D8] bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-[#18181B] shadow-sm backdrop-blur-xs hover:bg-white dark:border-[#272F2F] dark:bg-[#151A1A]/90 dark:text-zinc-200"
-          >
-            {preferOsm ? "Switch to AMap" : "Switch to OSM"}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() =>
+            setMapOverride(shouldUseAmap ? "osm" : "amap")
+          }
+          title={
+            shouldUseAmap
+              ? "Using AMap (China) · Click to switch to OpenStreetMap"
+              : "Using OpenStreetMap · Click to switch to AMap"
+          }
+          className="absolute right-2.5 top-2.5 z-[500] rounded-lg border border-[#E4E1D8] bg-white/90 px-2 py-1 text-[11px] font-semibold text-[#18181B] shadow-sm backdrop-blur-xs hover:bg-white dark:border-[#272F2F] dark:bg-[#151A1A]/90 dark:text-zinc-200"
+        >
+          {shouldUseAmap ? "AMap · OSM" : "OSM · AMap"}
+        </button>
         <button
           type="button"
           onClick={handleLocateMe}

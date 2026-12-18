@@ -57,9 +57,38 @@ export function Navbar() {
   };
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const pendingClaims = reports.filter(
-    (r) => r.isMine && r.claimStatus === "pending",
-  );
+  const pendingClaimItems: Array<{
+    key: string;
+    reportId: string;
+    claimId?: string;
+    title: string;
+    claimantName: string | null;
+  }> = reports.flatMap((r) => {
+    if (!r.isMine) return [];
+    if (r.claims && r.claims.length > 0) {
+      return r.claims
+        .filter((c) => c.status === "pending")
+        .map((c) => ({
+          key: `claim-${r.id}-${c.id}`,
+          reportId: r.id,
+          claimId: c.id as string | undefined,
+          title: r.title,
+          claimantName: c.claimantName as string | null,
+        }));
+    }
+    if (r.claimStatus === "pending") {
+      return [
+        {
+          key: `claim-${r.id}`,
+          reportId: r.id,
+          claimId: undefined as string | undefined,
+          title: r.title,
+          claimantName: null as string | null,
+        },
+      ];
+    }
+    return [];
+  });
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -203,24 +232,30 @@ export function Navbar() {
                     )}
                   </div>
 
-                  {pendingClaims.length === 0 && alerts.length === 0 ? (
+                  {pendingClaimItems.length === 0 && alerts.length === 0 ? (
                     <p className="py-6 text-center text-xs text-[#71717A] dark:text-zinc-400">
                       No new claim requests or match alerts yet.
                     </p>
                   ) : (
                     <div className="max-h-72 space-y-2 overflow-y-auto">
-                      {pendingClaims.map((r) => (
+                      {pendingClaimItems.map((item) => (
                         <Link
-                          key={`claim-${r.id}`}
-                          to={`/cases/${encodeURIComponent(r.id)}`}
+                          key={item.key}
+                          to={
+                            item.claimId
+                              ? `/cases/${encodeURIComponent(item.reportId)}?claimId=${encodeURIComponent(item.claimId)}`
+                              : `/cases/${encodeURIComponent(item.reportId)}`
+                          }
                           onClick={() => setNotifOpen(false)}
                           className="block rounded-xl border border-[#C2410C]/20 bg-[#FFF1EB] p-2.5 text-xs hover:bg-[#FFE6DB] dark:border-orange-900/50 dark:bg-[#2E160B]"
                         >
                           <p className="font-semibold text-[#9A3412] dark:text-orange-200">
-                            Pending claim on {r.title}
+                            {item.claimantName
+                              ? `${item.claimantName} claimed ${item.title}`
+                              : `Pending claim on ${item.title}`}
                           </p>
                           <p className="mt-0.5 text-[#C2410C] dark:text-orange-300">
-                            Review the verification answer and reply.
+                            Review their verification answer and proof.
                           </p>
                         </Link>
                       ))}
