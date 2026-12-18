@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Backpack,
@@ -15,6 +15,7 @@ import {
   KeyRound,
   LayoutGrid,
   Loader2,
+  LocateFixed,
   Map as MapIcon,
   MapPin,
   Package,
@@ -111,6 +112,10 @@ export function DiscoverPage() {
   const {
     reports,
     loading,
+    userLocation,
+    locationStatus,
+    refreshUserLocation,
+    rememberUserLocation,
     openReportModal,
   } = useRefind();
 
@@ -141,6 +146,19 @@ export function DiscoverPage() {
     label: string;
   } | null>(null);
   const [draftRadiusMeters, setDraftRadiusMeters] = useState(1000);
+  const [enablingLocation, setEnablingLocation] = useState(false);
+  const draftPickedManuallyRef = useRef(false);
+
+  useEffect(() => {
+    if (!areaModalOpen || draftPickedManuallyRef.current || !userLocation) {
+      return;
+    }
+    setDraftPoint({
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      label: userLocation.label,
+    });
+  }, [areaModalOpen, userLocation]);
 
   const featuredCategories = useMemo(
     () =>
@@ -243,13 +261,13 @@ export function DiscoverPage() {
   );
 
   const draftAreaMatchCount = useMemo(() => {
-    const pt = draftPoint ?? areaCenter ?? DEFAULT_CENTER;
+    const pt = draftPoint ?? areaCenter ?? userLocation ?? DEFAULT_CENTER;
     return reports.filter((r) => {
       if (r.flagged && !r.isMine) return false;
       if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
       return geoDistanceMeters(r.lat, r.lng, pt.lat, pt.lng) <= draftRadiusMeters;
     }).length;
-  }, [areaCenter, draftPoint, draftRadiusMeters, reports]);
+  }, [areaCenter, draftPoint, draftRadiusMeters, reports, userLocation]);
 
   const mapPins = useMemo<CanvasPin[]>(
     () =>
@@ -621,21 +639,31 @@ export function DiscoverPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    draftPickedManuallyRef.current = Boolean(areaCenter);
                     const initialCenter =
                       areaCenter ??
-                      (reports[0]
+                      (userLocation
                         ? {
-                            lat: reports[0].lat,
-                            lng: reports[0].lng,
-                            label: formatReportLocation(reports[0]),
+                            lat: userLocation.lat,
+                            lng: userLocation.lng,
+                            label: userLocation.label,
                           }
-                        : {
-                            ...DEFAULT_CENTER,
-                            label: "City Center",
-                          });
+                        : reports[0]
+                          ? {
+                              lat: reports[0].lat,
+                              lng: reports[0].lng,
+                              label: formatReportLocation(reports[0]),
+                            }
+                          : {
+                              ...DEFAULT_CENTER,
+                              label: "City Center",
+                            });
                     setDraftPoint(initialCenter);
                     setDraftRadiusMeters(areaRadiusMeters);
                     setAreaModalOpen(true);
+                    if (!userLocation) {
+                      void refreshUserLocation({ interactive: false });
+                    }
                   }}
                   className="inline-flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-semibold sm:px-3 md:justify-start"
                 >
@@ -853,7 +881,7 @@ export function DiscoverPage() {
                               lat: activeSplitReport.lat,
                               lng: activeSplitReport.lng,
                             }
-                          : areaCenter ?? DEFAULT_CENTER
+                          : areaCenter ?? userLocation ?? DEFAULT_CENTER
                       }
                       zoom={14}
                       pins={mapPins}
@@ -937,17 +965,68 @@ export function DiscoverPage() {
             </button>
           </div>
 
+          {!userLocation &&
+            (locationStatus === "denied" ||
+              locationStatus === "unavailable") && (
+              <div className="mb-3 flex items-center justify-between gap-2.5 rounded-xl border border-[#0F766E]/25 bg-[#F2FAF8] px-3 py-2 text-xs text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2220] dark:text-teal-300">
+                <span className="min-w-0 leading-snug">
+                  Location access is off — enable it to center near you, or pick
+                  a spot on the map.
+                </span>
+                <button
+                  type="button"
+                  disabled={enablingLocation}
+                  onClick={async () => {
+                    setEnablingLocation(true);
+                    const loc = await refreshUserLocation({
+                      interactive: true,
+                    });
+                    setEnablingLocation(false);
+                    if (loc) {
+                      draftPickedManuallyRef.current = false;
+                      setDraftPoint({
+                        lat: loc.lat,
+                        lng: loc.lng,
+                        label: loc.label,
+                      });
+                      showToast(`Centered on ${loc.label}`, "success");
+                    } else {
+                      showToast(
+                        "Location permission blocked — search or tap the map to pick an area",
+                        "info",
+                      );
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
+                >
+                  {enablingLocation ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <LocateFixed className="h-3 w-3" />
+                  )}
+                  <span>Enable</span>
+                </button>
+              </div>
+            )}
+
           <InteractiveMap
-            center={draftPoint ?? DEFAULT_CENTER}
+            center={draftPoint ?? userLocation ?? DEFAULT_CENTER}
             zoom={14}
             pins={areaPickerPins}
             selectedPoint={draftPoint}
             radiusMeters={draftRadiusMeters}
             heightClassName="h-72"
-            onMapClick={(pt) => setDraftPoint(pt)}
+            onMapClick={(pt) => {
+              draftPickedManuallyRef.current = true;
+              setDraftPoint(pt);
+              if (!userLocation) {
+                rememberUserLocation(pt, "picked");
+              }
+            }}
             onPinClick={(reportId) => {
               const found = reports.find((r) => r.id === reportId);
               if (found) {
+                draftPickedManuallyRef.current = true;
                 setDraftPoint({
                   lat: found.lat,
                   lng: found.lng,
@@ -1021,10 +1100,19 @@ export function DiscoverPage() {
             <button
               type="button"
               onClick={() => {
-                const target = draftPoint ?? areaCenter ?? {
-                  ...DEFAULT_CENTER,
-                  label: "City Center",
-                };
+                const target =
+                  draftPoint ??
+                  areaCenter ??
+                  (userLocation
+                    ? {
+                        lat: userLocation.lat,
+                        lng: userLocation.lng,
+                        label: userLocation.label,
+                      }
+                    : {
+                        ...DEFAULT_CENTER,
+                        label: "City Center",
+                      });
                 setAreaCenter(target);
                 setAreaRadiusMeters(draftRadiusMeters);
                 setSortOrder("nearest");

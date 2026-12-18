@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Loader2,
+  LocateFixed,
   MapPin,
   Package,
   RefreshCw,
@@ -111,8 +112,18 @@ export function MatchPage() {
   const initialReportId = searchParams.get("reportId");
   const { showToast } = useToast();
 
-  const { user, reports, loading, stopsForDay, setAuthModalOpen, openReportModal } =
-    useRefind();
+  const {
+    user,
+    reports,
+    loading,
+    stopsForDay,
+    userLocation,
+    locationStatus,
+    refreshUserLocation,
+    rememberUserLocation,
+    setAuthModalOpen,
+    openReportModal,
+  } = useRefind();
 
   const [mobileStep, setMobileStep] = useState<"setup" | "results">("setup");
   const [sourceCaseReport, setSourceCaseReport] = useState<ItemReport | null>(
@@ -138,11 +149,30 @@ export function MatchPage() {
     lat: number;
     lng: number;
     label: string;
-  }>({
-    lat: DEFAULT_CENTER.lat,
-    lng: DEFAULT_CENTER.lng,
-    label: "Central Area",
-  });
+  }>(() =>
+    userLocation
+      ? {
+          lat: userLocation.lat,
+          lng: userLocation.lng,
+          label: userLocation.label,
+        }
+      : {
+          lat: DEFAULT_CENTER.lat,
+          lng: DEFAULT_CENTER.lng,
+          label: "Pick search area",
+        },
+  );
+  const userPickedCenterRef = useRef(false);
+  const [enablingLocation, setEnablingLocation] = useState(false);
+
+  useEffect(() => {
+    if (initialReportId || userPickedCenterRef.current || !userLocation) return;
+    setSearchCenter({
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      label: userLocation.label,
+    });
+  }, [initialReportId, userLocation]);
   const [radiusMeters, setRadiusMeters] = useState(500);
   const [includeRoute, setIncludeRoute] = useState(true);
   const routeDayKey = formatDayKey(new Date());
@@ -870,6 +900,55 @@ export function MatchPage() {
                     </span>
                   </div>
 
+                  {!userLocation &&
+                    !userPickedCenterRef.current &&
+                    !initialReportId &&
+                    (locationStatus === "denied" ||
+                      locationStatus === "unavailable") && (
+                      <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#0F766E]/25 bg-[#F2FAF8] px-3 py-2 text-xs text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2220] dark:text-teal-300">
+                        <span className="min-w-0 leading-snug">
+                          Enable location for your exact area, or pick/search a
+                          spot on the map.
+                        </span>
+                        <button
+                          type="button"
+                          disabled={enablingLocation}
+                          onClick={async () => {
+                            setEnablingLocation(true);
+                            const loc = await refreshUserLocation({
+                              interactive: true,
+                            });
+                            setEnablingLocation(false);
+                            if (loc) {
+                              userPickedCenterRef.current = false;
+                              setSearchCenter({
+                                lat: loc.lat,
+                                lng: loc.lng,
+                                label: loc.label,
+                              });
+                              showToast(
+                                `Location updated: ${loc.label}`,
+                                "success",
+                              );
+                            } else {
+                              showToast(
+                                "Location permission blocked — search or click on the map to pick an area",
+                                "info",
+                              );
+                            }
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
+                        >
+                          {enablingLocation ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <LocateFixed className="h-3 w-3" />
+                          )}
+                          <span>Enable</span>
+                        </button>
+                      </div>
+                    )}
+
                   <InteractiveMap
                     center={searchCenter}
                     zoom={mapZoom}
@@ -879,7 +958,13 @@ export function MatchPage() {
                     routePoints={includeRoute ? dayStops : []}
                     heightClassName="h-44 sm:h-48 lg:h-[clamp(175px,24vh,245px)]"
                     searchPlaceholder="Search area or stop..."
-                    onMapClick={(pt) => setSearchCenter(pt)}
+                    onMapClick={(pt) => {
+                      userPickedCenterRef.current = true;
+                      setSearchCenter(pt);
+                      if (!userLocation) {
+                        rememberUserLocation(pt, "picked");
+                      }
+                    }}
                     onPinClick={(id) => {
                       if (
                         searchCompleted &&
@@ -890,6 +975,7 @@ export function MatchPage() {
                       }
                       const hit = openReports.find((r) => r.id === id);
                       if (hit) {
+                        userPickedCenterRef.current = true;
                         setSearchCenter({
                           lat: hit.lat,
                           lng: hit.lng,

@@ -112,23 +112,43 @@ export function isChinaTimezone(): boolean {
   }
 }
 
-export function getCachedUserLocation(): { lat: number; lng: number } | null {
+export interface CachedUserLocation {
+  lat: number;
+  lng: number;
+  label?: string;
+  source?: "gps" | "picked";
+  ts?: number;
+}
+
+export interface RememberedLocation {
+  lat: number;
+  lng: number;
+  label: string;
+  source: "gps" | "picked";
+}
+
+export function getCachedUserLocation(): CachedUserLocation | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(USER_COORDS_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      lat?: number;
-      lng?: number;
-      ts?: number;
-    };
+    const parsed = JSON.parse(raw) as CachedUserLocation;
     if (
       typeof parsed.lat === "number" &&
       typeof parsed.lng === "number" &&
       Number.isFinite(parsed.lat) &&
       Number.isFinite(parsed.lng)
     ) {
-      return { lat: parsed.lat, lng: parsed.lng };
+      return {
+        lat: parsed.lat,
+        lng: parsed.lng,
+        label:
+          typeof parsed.label === "string" && parsed.label.trim()
+            ? parsed.label.trim()
+            : undefined,
+        source: parsed.source === "picked" ? "picked" : "gps",
+        ts: typeof parsed.ts === "number" ? parsed.ts : undefined,
+      };
     }
   } catch {
     // ignore storage errors
@@ -136,16 +156,81 @@ export function getCachedUserLocation(): { lat: number; lng: number } | null {
   return null;
 }
 
-export function saveCachedUserLocation(lat: number, lng: number): void {
+export function saveCachedUserLocation(
+  lat: number,
+  lng: number,
+  label?: string,
+  source: "gps" | "picked" = "gps",
+): void {
   if (typeof window === "undefined") return;
   try {
+    const prev = getCachedUserLocation();
+    const resolvedLabel =
+      typeof label === "string" && label.trim()
+        ? label.trim()
+        : prev?.label;
     window.localStorage.setItem(
       USER_COORDS_STORAGE_KEY,
-      JSON.stringify({ lat, lng, ts: Date.now() }),
+      JSON.stringify({
+        lat,
+        lng,
+        ...(resolvedLabel ? { label: resolvedLabel } : {}),
+        source,
+        ts: Date.now(),
+      }),
     );
+    window.dispatchEvent(new CustomEvent("refind:location-updated"));
   } catch {
     // ignore storage errors
   }
+}
+
+export function getRememberedMapLocation(): RememberedLocation | null {
+  const cached = getCachedUserLocation();
+  if (!cached) return null;
+  const mapCoords = wgs84ToGcj02(cached.lat, cached.lng);
+  return {
+    lat: mapCoords.lat,
+    lng: mapCoords.lng,
+    label: cached.label || "Saved location",
+    source: cached.source === "picked" ? "picked" : "gps",
+  };
+}
+
+export function saveRememberedMapLocation(
+  lat: number,
+  lng: number,
+  label?: string,
+  source: "gps" | "picked" = "picked",
+): RememberedLocation {
+  const wgs = gcj02ToWgs84(lat, lng);
+  const cleanLabel =
+    typeof label === "string" && label.trim()
+      ? label.trim()
+      : `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  saveCachedUserLocation(wgs.lat, wgs.lng, cleanLabel, source);
+  return { lat, lng, label: cleanLabel, source };
+}
+
+export async function getLocationPermissionState(): Promise<
+  "granted" | "prompt" | "denied" | "unknown"
+> {
+  if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+    return "unknown";
+  }
+  try {
+    const perm = await navigator.permissions.query({ name: "geolocation" });
+    if (
+      perm.state === "granted" ||
+      perm.state === "prompt" ||
+      perm.state === "denied"
+    ) {
+      return perm.state;
+    }
+  } catch {
+    // Safari / restricted iframes may throw on permissions.query
+  }
+  return "unknown";
 }
 
 export function getInitialInChinaHint(): boolean {
@@ -364,7 +449,11 @@ export async function reverseGeocodeNominatim(
   return `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
 }
 
-export function requestBrowserGeolocation(): Promise<{
+export function requestBrowserGeolocation(options?: {
+  highAccuracy?: boolean;
+  timeout?: number;
+  maximumAge?: number;
+}): Promise<{
   lat: number;
   lng: number;
 }> {
@@ -375,15 +464,45 @@ export function requestBrowserGeolocation(): Promise<{
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        resolve({
+        const coords = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
-        });
+        };
+        saveCachedUserLocation(coords.lat, coords.lng, undefined, "gps");
+        resolve(coords);
       },
       (err) => {
+        if (err.code === 1) {
+          reject(
+            new Error(
+              "Location access was denied. Enable location in your browser or pick a spot on the map.",
+            ),
+          );
+          return;
+        }
+        if (err.code === 2) {
+          reject(
+            new Error(
+              "Current GPS location is unavailable. Please pick an area on the map.",
+            ),
+          );
+          return;
+        }
+        if (err.code === 3) {
+          reject(
+            new Error(
+              "Location lookup timed out. Tap GPS again or pick an area on the map.",
+            ),
+          );
+          return;
+        }
         reject(new Error(err.message || "Location permission denied."));
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
+      {
+        enableHighAccuracy: options?.highAccuracy ?? true,
+        timeout: options?.timeout ?? 10000,
+        maximumAge: options?.maximumAge ?? 60000,
+      },
     );
   });
 }

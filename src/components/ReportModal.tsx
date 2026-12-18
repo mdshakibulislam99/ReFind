@@ -7,6 +7,7 @@ import {
   Clock,
   EyeOff,
   Loader2,
+  LocateFixed,
   Lock,
   MapPin,
   Package,
@@ -104,9 +105,18 @@ function ReportModalInner({
   initialType: ReportType;
   editingReport: ItemReport | null;
 }) {
-  const { user, closeReportModal, createOrUpdateReport, setAuthModalOpen } =
-    useRefind();
+  const {
+    user,
+    userLocation,
+    locationStatus,
+    refreshUserLocation,
+    rememberUserLocation,
+    closeReportModal,
+    createOrUpdateReport,
+    setAuthModalOpen,
+  } = useRefind();
   const { showToast } = useToast();
+  const [enablingLocation, setEnablingLocation] = useState(false);
 
   const [step, setStep] = useState(0);
   const [type, setType] = useState<ReportType>(
@@ -1010,22 +1020,88 @@ function ReportModalInner({
                   <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                     Pin approximate area <span className="text-[#C2410C]">*</span>
                   </span>
-                  <span className="tabular-nums text-xs text-zinc-500 dark:text-zinc-400">
-                    {pickedPoint
-                      ? `${pickedPoint.lat.toFixed(4)}, ${pickedPoint.lng.toFixed(4)}`
-                      : "Click map or tap GPS icon"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {userLocation && !pickedPoint && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickedPoint({
+                            lat: userLocation.lat,
+                            lng: userLocation.lng,
+                          });
+                          if (!locationNote.trim() && userLocation.label) {
+                            setLocationNote(userLocation.label);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md bg-[#E6F4F1] px-2 py-0.5 text-[11px] font-semibold text-[#0F766E] transition hover:bg-[#D2ECE6] dark:bg-[#0B2E2B] dark:text-teal-300"
+                      >
+                        <LocateFixed className="h-3 w-3" />
+                        <span>Use my location</span>
+                      </button>
+                    )}
+                    <span className="tabular-nums text-xs text-zinc-500 dark:text-zinc-400">
+                      {pickedPoint
+                        ? `${pickedPoint.lat.toFixed(4)}, ${pickedPoint.lng.toFixed(4)}`
+                        : "Click map or tap GPS icon"}
+                    </span>
+                  </div>
                 </div>
 
+                {!userLocation &&
+                  !pickedPoint &&
+                  (locationStatus === "denied" ||
+                    locationStatus === "unavailable") && (
+                    <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#0F766E]/25 bg-[#F2FAF8] px-3 py-2 text-xs text-[#0F766E] dark:border-teal-800/60 dark:bg-[#0B2E2B] dark:text-teal-300">
+                      <span className="min-w-0 leading-snug">
+                        Location access is off — tap Enable or click the map to
+                        pin the location.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={enablingLocation}
+                        onClick={async () => {
+                          setEnablingLocation(true);
+                          const loc = await refreshUserLocation({
+                            interactive: true,
+                          });
+                          setEnablingLocation(false);
+                          if (loc) {
+                            setPickedPoint({ lat: loc.lat, lng: loc.lng });
+                            if (!locationNote.trim() && loc.label) {
+                              setLocationNote(loc.label);
+                            }
+                            showToast(`Pinned: ${loc.label}`, "success");
+                          } else {
+                            showToast(
+                              "Location permission blocked — search or tap the map to pin",
+                              "info",
+                            );
+                          }
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#0D5E57] disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-500"
+                      >
+                        {enablingLocation ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <LocateFixed className="h-3 w-3" />
+                        )}
+                        <span>Enable</span>
+                      </button>
+                    </div>
+                  )}
+
                 <InteractiveMap
-                  center={pickedPoint ?? DEFAULT_CENTER}
-                  zoom={pickedPoint ? 15 : 12}
+                  center={pickedPoint ?? userLocation ?? DEFAULT_CENTER}
+                  zoom={pickedPoint ? 15 : userLocation ? 14 : 12}
                   selectedPoint={pickedPoint}
                   heightClassName="h-60 sm:h-64"
                   onMapClick={(pt) => {
                     setPickedPoint({ lat: pt.lat, lng: pt.lng });
                     if (!locationNote.trim()) {
                       setLocationNote(pt.label);
+                    }
+                    if (!userLocation) {
+                      rememberUserLocation(pt, "picked");
                     }
                   }}
                 />

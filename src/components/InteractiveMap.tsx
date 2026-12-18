@@ -4,7 +4,9 @@ import {
   DEFAULT_CENTER,
   detectUserInChina,
   gcj02ToWgs84,
+  geoDistanceMeters,
   getInitialInChinaHint,
+  getRememberedMapLocation,
   isInChinaLocation,
   requestBrowserGeolocation,
   reverseGeocodeNominatim,
@@ -185,12 +187,18 @@ export function InteractiveMap({
   const [currentLocation, setCurrentLocation] = useState<{
     lat: number;
     lng: number;
-  } | null>(null);
+  } | null>(() => {
+    const remembered = getRememberedMapLocation();
+    return remembered && remembered.source === "gps"
+      ? { lat: remembered.lat, lng: remembered.lng }
+      : null;
+  });
 
   const onMapClickRef = useRef(onMapClick);
   const onPinClickRef = useRef(onPinClick);
   const latestCenterRef = useRef(center);
   const latestZoomRef = useRef(zoom);
+  const prevCenteredRef = useRef(center);
   const clickSeqRef = useRef(0);
 
   useEffect(() => {
@@ -203,14 +211,22 @@ export function InteractiveMap({
     latestZoomRef.current = zoom;
   }, [center, zoom]);
 
-  // Detect user's region for AMap SDK if configured
+  // Detect user's region for AMap SDK if configured & keep blue GPS dot synced
   useEffect(() => {
     let cancelled = false;
     void detectUserInChina().then((inChina) => {
       if (!cancelled) setDetectedInChina(inChina);
     });
+    const syncRememberedGps = () => {
+      const remembered = getRememberedMapLocation();
+      if (remembered && remembered.source === "gps") {
+        setCurrentLocation({ lat: remembered.lat, lng: remembered.lng });
+      }
+    };
+    window.addEventListener("refind:location-updated", syncRememberedGps);
     return () => {
       cancelled = true;
+      window.removeEventListener("refind:location-updated", syncRememberedGps);
     };
   }, []);
 
@@ -356,21 +372,42 @@ export function InteractiveMap({
 
   useEffect(() => {
     if (!engineReady) return;
+    const prev = prevCenteredRef.current;
+    const dist = geoDistanceMeters(prev.lat, prev.lng, center.lat, center.lng);
+    prevCenteredRef.current = center;
+    const bigJump = dist > 50_000;
+
     if (mapModeRef.current === "amap" && amapInstanceRef.current) {
-      amapInstanceRef.current.setCenter([center.lng, center.lat]);
+      if (bigJump) {
+        amapInstanceRef.current.setZoomAndCenter(zoom, [center.lng, center.lat]);
+      } else {
+        amapInstanceRef.current.setCenter([center.lng, center.lat]);
+      }
     } else if (
       mapModeRef.current === "leaflet-amap" &&
       leafletMapRef.current
     ) {
-      leafletMapRef.current.panTo([center.lat, center.lng]);
+      if (bigJump) {
+        leafletMapRef.current.setView([center.lat, center.lng], zoom, {
+          animate: false,
+        });
+      } else {
+        leafletMapRef.current.panTo([center.lat, center.lng]);
+      }
     } else if (
       mapModeRef.current === "leaflet-osm" &&
       leafletMapRef.current
     ) {
       const wgs = gcj02ToWgs84(center.lat, center.lng);
-      leafletMapRef.current.panTo([wgs.lat, wgs.lng]);
+      if (bigJump) {
+        leafletMapRef.current.setView([wgs.lat, wgs.lng], zoom, {
+          animate: false,
+        });
+      } else {
+        leafletMapRef.current.panTo([wgs.lat, wgs.lng]);
+      }
     }
-  }, [center.lat, center.lng, engineReady]);
+  }, [center, center.lat, center.lng, engineReady, zoom]);
 
   useEffect(() => {
     if (!engineReady) return;
@@ -717,6 +754,9 @@ export function InteractiveMap({
       const fallbackLabel = "My current location";
       onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: fallbackLabel });
       const resolvedLabel = await reverseGeocodeNominatim(wgs.lat, wgs.lng);
+      if (resolvedLabel) {
+        saveCachedUserLocation(wgs.lat, wgs.lng, resolvedLabel, "gps");
+      }
       if (seq === clickSeqRef.current && resolvedLabel) {
         onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: resolvedLabel });
       }

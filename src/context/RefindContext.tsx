@@ -8,6 +8,16 @@ import React, {
   useState,
 } from "react";
 import { DEMO_FALLBACK_REPORTS } from "@/lib/demo-data";
+import {
+  getLocationPermissionState,
+  getRememberedMapLocation,
+  requestBrowserGeolocation,
+  reverseGeocodeNominatim,
+  saveCachedUserLocation,
+  saveRememberedMapLocation,
+  wgs84ToGcj02,
+  type RememberedLocation,
+} from "@/lib/geo";
 import { rankCandidates } from "@/lib/matching";
 import {
   browsePublicReports,
@@ -276,6 +286,16 @@ interface RefindContextValue {
   unreadMessagesCount: number;
   unreadByReport: Record<string, number>;
   roomPresence: Record<string, ChatParticipant[]>;
+  userLocation: RememberedLocation | null;
+  locationStatus: "idle" | "locating" | "ready" | "denied" | "unavailable";
+  locationPermission: "granted" | "prompt" | "denied" | "unknown";
+  refreshUserLocation: (options?: {
+    interactive?: boolean;
+  }) => Promise<RememberedLocation | null>;
+  rememberUserLocation: (
+    loc: { lat: number; lng: number; label?: string },
+    source?: "gps" | "picked",
+  ) => RememberedLocation;
   setAuthModalOpen: (open: boolean) => void;
   openAuthModal: (mode?: "signin" | "signup" | "forgot") => void;
   clearAuthRedirectError: () => void;
@@ -400,10 +420,22 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   const [roomPresence, setRoomPresence] = useState<
     Record<string, ChatParticipant[]>
   >({});
+  const [userLocation, setUserLocation] = useState<RememberedLocation | null>(
+    () => getRememberedMapLocation(),
+  );
+  const [locationStatus, setLocationStatus] = useState<
+    "idle" | "locating" | "ready" | "denied" | "unavailable"
+  >(() => (getRememberedMapLocation() ? "ready" : "idle"));
+  const [locationPermission, setLocationPermission] = useState<
+    "granted" | "prompt" | "denied" | "unknown"
+  >("unknown");
 
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeChatReportIdRef = useRef<string | null>(null);
   const userRef = useRef<UserProfile>(user);
+  const locatingPromiseRef = useRef<Promise<RememberedLocation | null> | null>(
+    null,
+  );
 
   useEffect(() => {
     userRef.current = user;
@@ -412,6 +444,165 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       user.isGuest ? `Member ${user.memberCode.slice(-4)}` : user.name,
     );
   }, [user]);
+
+  const rememberUserLocation = useCallback(
+    (
+      loc: { lat: number; lng: number; label?: string },
+      source: "gps" | "picked" = "picked",
+    ): RememberedLocation => {
+      const saved = saveRememberedMapLocation(
+        loc.lat,
+        loc.lng,
+        loc.label,
+        source,
+      );
+      setUserLocation(saved);
+      setLocationStatus("ready");
+      return saved;
+    },
+    [],
+  );
+
+  const refreshUserLocation = useCallback(
+    async (options?: {
+      interactive?: boolean;
+    }): Promise<RememberedLocation | null> => {
+      if (locatingPromiseRef.current) {
+        return locatingPromiseRef.current;
+      }
+
+      const task = (async (): Promise<RememberedLocation | null> => {
+        const perm = await getLocationPermissionState();
+        setLocationPermission(perm);
+
+        if (perm === "denied" && !options?.interactive) {
+          if (!getRememberedMapLocation()) {
+            setLocationStatus("denied");
+          }
+          return null;
+        }
+
+        if (
+          typeof navigator === "undefined" ||
+          !navigator.geolocation
+        ) {
+          if (!getRememberedMapLocation()) {
+            setLocationStatus("unavailable");
+          }
+          return null;
+        }
+
+        setLocationStatus((prev) => (prev === "ready" ? "ready" : "locating"));
+        try {
+          const wgs = await requestBrowserGeolocation({
+            highAccuracy: true,
+            timeout: options?.interactive ? 12000 : 8000,
+            maximumAge: options?.interactive ? 0 : 180000,
+          });
+          setLocationPermission("granted");
+          const mapPt = wgs84ToGcj02(wgs.lat, wgs.lng);
+          const initialLabel =
+            getRememberedMapLocation()?.label &&
+            getRememberedMapLocation()?.source === "gps"
+              ? getRememberedMapLocation()!.label
+              : "My current location";
+          const immediate: RememberedLocation = {
+            lat: mapPt.lat,
+            lng: mapPt.lng,
+            label: initialLabel,
+            source: "gps",
+          };
+          saveCachedUserLocation(wgs.lat, wgs.lng, initialLabel, "gps");
+          setUserLocation(immediate);
+          setLocationStatus("ready");
+
+          void reverseGeocodeNominatim(wgs.lat, wgs.lng)
+            .then((resolvedLabel) => {
+              if (!resolvedLabel) return;
+              saveCachedUserLocation(wgs.lat, wgs.lng, resolvedLabel, "gps");
+              setUserLocation((cur) =>
+                cur &&
+                Math.abs(cur.lat - mapPt.lat) < 0.0002 &&
+                Math.abs(cur.lng - mapPt.lng) < 0.0002
+                  ? { ...cur, label: resolvedLabel }
+                  : cur,
+              );
+            })
+            .catch(() => {});
+
+          return immediate;
+        } catch {
+          const postPerm = await getLocationPermissionState();
+          setLocationPermission(postPerm);
+          const cached = getRememberedMapLocation();
+          if (cached) {
+            setUserLocation(cached);
+            setLocationStatus("ready");
+            return cached;
+          }
+          setLocationStatus(postPerm === "denied" ? "denied" : "unavailable");
+          return null;
+        }
+      })().finally(() => {
+        locatingPromiseRef.current = null;
+      });
+
+      locatingPromiseRef.current = task;
+      return task;
+    },
+    [],
+  );
+
+  // Auto-detect user location on app open & keep synced if browser permission changes
+  useEffect(() => {
+    void refreshUserLocation({ interactive: false });
+
+    const onUpdated = () => {
+      const remembered = getRememberedMapLocation();
+      if (remembered) {
+        setUserLocation(remembered);
+        setLocationStatus("ready");
+      }
+    };
+    window.addEventListener("refind:location-updated", onUpdated);
+
+    let permObj: PermissionStatus | null = null;
+    const onPermChange = () => {
+      if (!permObj) return;
+      if (
+        permObj.state === "granted" ||
+        permObj.state === "prompt" ||
+        permObj.state === "denied"
+      ) {
+        setLocationPermission(permObj.state);
+      }
+      if (permObj.state === "granted") {
+        void refreshUserLocation({ interactive: false });
+      }
+    };
+
+    if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: "geolocation" })
+        .then((status) => {
+          permObj = status;
+          if (
+            status.state === "granted" ||
+            status.state === "prompt" ||
+            status.state === "denied"
+          ) {
+            setLocationPermission(status.state);
+          }
+          status.addEventListener?.("change", onPermChange);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener("refind:location-updated", onUpdated);
+      permObj?.removeEventListener?.("change", onPermChange);
+    };
+  }, [refreshUserLocation]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -2076,6 +2267,11 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     unreadMessagesCount,
     unreadByReport,
     roomPresence,
+    userLocation,
+    locationStatus,
+    locationPermission,
+    refreshUserLocation,
+    rememberUserLocation,
     setAuthModalOpen,
     openAuthModal,
     clearAuthRedirectError,
