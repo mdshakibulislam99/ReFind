@@ -19,6 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { FitImage } from "@/components/FitImage";
 import {
   InteractiveMap,
   type MapPin as CanvasMapPin,
@@ -1095,11 +1096,11 @@ export function MatchPage() {
                   {queryPreview ? (
                     <div className="mt-1.5 flex items-center gap-3 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-2 lg:mt-2.5 lg:gap-3.5 lg:p-2.5 dark:border-[#272F2F] dark:bg-[#151A1A]">
                       <div className="relative h-14 w-18 shrink-0 overflow-hidden rounded-lg bg-zinc-100 sm:h-16 sm:w-20 lg:h-18 lg:w-22 dark:bg-[#1D2424]">
-                        <img
+                        <FitImage
                           src={queryPreview}
                           alt="Uploaded query item"
-                          referrerPolicy="no-referrer"
-                          className={`h-full w-full object-cover transition ${
+                          backdrop="blur"
+                          imgClassName={`transition ${
                             uploadingQueryPhoto ? "opacity-50 blur-[1px]" : ""
                           }`}
                         />

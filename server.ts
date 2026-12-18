@@ -14,11 +14,16 @@ import { WebSocket, WebSocketServer } from "ws";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const BIGMODEL_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+const DEFAULT_BIGMODEL_URL =
+  "https://open.bigmodel.cn/api/paas/v4/chat/completions";
 const ALLOWED_VISION_MODELS = [
-  "glm-4v-flash",
+  "glm-4.6v",
+  "glm-4.6v-flashx",
+  "glm-4.6v-flash",
+  "glm-4.5v",
   "glm-4.1v-thinking-flash",
   "glm-4v-plus",
+  "glm-4v-flash",
 ];
 const GEMINI_VISION_MODEL = "gemini-4-hydrogen";
 const GEMINI_IMAGE_EDIT_MODEL = "gemini-3.1-flash-lite-image";
@@ -500,6 +505,27 @@ function getGeminiClient(): GoogleGenAI | null {
   return cachedGeminiClient;
 }
 
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function isValidBase64Image(encoded: string, maxBytes = 4 * 1024 * 1024): boolean {
   return (
     encoded.length > 0 &&
@@ -641,20 +667,24 @@ async function verifyPairWithGemini(params: {
           },
         ];
 
-  const interaction = await ai.interactions.create({
-    model: GEMINI_VISION_MODEL,
-    system_instruction: PRODUCT_MATCH_SYSTEM_INSTRUCTION,
-    input,
-    generation_config: {
-      thinking_level: "low",
-    },
-    response_format: {
-      type: "text",
-      mime_type: "application/json",
-      schema: PRODUCT_MATCH_RESPONSE_SCHEMA,
-    },
-    store: false,
-  });
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: GEMINI_VISION_MODEL,
+      system_instruction: PRODUCT_MATCH_SYSTEM_INSTRUCTION,
+      input,
+      generation_config: {
+        thinking_level: "low",
+      },
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: PRODUCT_MATCH_RESPONSE_SCHEMA,
+      },
+      store: false,
+    }),
+    15_000,
+    "Gemini vision match",
+  );
 
   const text = interaction.output_text?.trim() ?? "";
   const start = text.indexOf("{");
@@ -674,45 +704,94 @@ async function verifyPairWithGemini(params: {
   return normalizeVerdict(parsed, GEMINI_VISION_MODEL);
 }
 
+function getBigModelEndpoint(): string {
+  const custom = (process.env.ZHIPU_BASE_URL ?? "").trim();
+  if (!custom) return DEFAULT_BIGMODEL_URL;
+  const cleaned = custom.replace(/\/+$/, "");
+  if (cleaned.endsWith("/chat/completions")) return cleaned;
+  return `${cleaned}/chat/completions`;
+}
+
+function extractJsonObjectText(rawText: string): string {
+  const stripped = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/```(?:json)?\s*/gi, "")
+    .replace(/```/g, "")
+    .replace(/<\|begin_of_box\|>/g, "")
+    .replace(/<\|end_of_box\|>/g, "")
+    .trim();
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+  if (start < 0 || end <= start) return "";
+  return stripped.slice(start, end + 1);
+}
+
 async function callBigModelJsonWithRetry(params: {
   model: string;
   content: unknown[];
   maxTokens?: number;
   label: string;
+  jsonMode?: boolean;
+  disableThinking?: boolean;
 }): Promise<Record<string, unknown>> {
   const apiKey = (process.env.ZHIPU_API_KEY ?? "").trim();
   if (!apiKey) {
     throw new Error("No vision API key is configured on the server.");
   }
 
-  const delays = [0, 450, 1200];
+  const endpoint = getBigModelEndpoint();
+  const supportsThinkingToggle =
+    params.model.startsWith("glm-4.6v") ||
+    params.model.startsWith("glm-4.5v") ||
+    params.model.startsWith("glm-4.1v");
+  const delays = [0, 500, 1400];
   let lastError: Error = new Error(`${params.label} failed.`);
+  let useJsonFormat = Boolean(params.jsonMode);
+  let useThinkingParam = Boolean(params.disableThinking && supportsThinkingToggle);
 
   for (let attempt = 0; attempt < delays.length; attempt++) {
     if (delays[attempt] > 0) {
       await new Promise((r) => setTimeout(r, delays[attempt]));
     }
     try {
-      const response = await fetch(BIGMODEL_URL, {
+      const requestBody: Record<string, unknown> = {
+        model: params.model,
+        temperature: 0.1,
+        max_tokens: params.maxTokens ?? 1024,
+        messages: [{ role: "user", content: params.content }],
+      };
+      if (useJsonFormat) {
+        requestBody.response_format = { type: "json_object" };
+      }
+      if (useThinkingParam) {
+        requestBody.thinking = { type: "disabled" };
+      }
+
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model: params.model,
-          temperature: 0.1,
-          max_tokens: params.maxTokens ?? 512,
-          messages: [{ role: "user", content: params.content }],
-        }),
-        signal: AbortSignal.timeout(35_000),
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(45_000),
       });
 
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
+        // Some model versions reject response_format or thinking params with 400; retry cleanly without them.
+        if (
+          response.status === 400 &&
+          attempt < delays.length - 1 &&
+          (useJsonFormat || useThinkingParam)
+        ) {
+          useJsonFormat = false;
+          useThinkingParam = false;
+          continue;
+        }
         const retriable = response.status === 429 || response.status >= 500;
         lastError = new Error(
-          `BigModel API failed (${response.status})${errBody ? `: ${errBody.slice(0, 140)}` : "."}`,
+          `BigModel API failed (${response.status})${errBody ? `: ${errBody.slice(0, 180)}` : "."}`,
         );
         if (retriable && attempt < delays.length - 1) {
           continue;
@@ -721,12 +800,17 @@ async function callBigModelJsonWithRetry(params: {
       }
 
       const payload = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
       };
-      const text = payload.choices?.[0]?.message?.content ?? "";
-      const start = text.indexOf("{");
-      const end = text.lastIndexOf("}");
-      if (start < 0 || end <= start) {
+      const rawContent = payload.choices?.[0]?.message?.content;
+      const text =
+        typeof rawContent === "string"
+          ? rawContent
+          : Array.isArray(rawContent)
+            ? rawContent.map((part) => part?.text ?? "").join("\n")
+            : "";
+      const jsonText = extractJsonObjectText(text);
+      if (!jsonText) {
         lastError = new Error(`${params.label} did not contain JSON.`);
         if (attempt < delays.length - 1) {
           continue;
@@ -734,10 +818,7 @@ async function callBigModelJsonWithRetry(params: {
         throw lastError;
       }
 
-      const parsed = JSON.parse(text.slice(start, end + 1)) as Record<
-        string,
-        unknown
-      >;
+      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
       return parsed;
     } catch (err) {
       lastError =
@@ -753,11 +834,11 @@ async function callBigModelJsonWithRetry(params: {
 
 function getConfiguredBigModel(): string {
   const configuredModel = (
-    process.env.ZHIPU_VISION_MODEL ?? "glm-4v-flash"
+    process.env.ZHIPU_VISION_MODEL ?? "glm-4.6v-flash"
   ).trim();
   return ALLOWED_VISION_MODELS.includes(configuredModel)
     ? configuredModel
-    : "glm-4v-flash";
+    : "glm-4.6v-flash";
 }
 
 async function describeQueryProductWithBigModel(
@@ -879,16 +960,45 @@ async function runVisionComparison(params: {
   queryTitle?: string;
   candidateTitle?: string;
   queryDescription?: string;
+  preferBigModel?: boolean;
 }): Promise<RawVerdictResponse> {
-  if (getGeminiClient()) {
-    return verifyPairWithGemini(params);
+  const hasGemini = Boolean(getGeminiClient());
+  const hasBigModel = Boolean((process.env.ZHIPU_API_KEY ?? "").trim());
+
+  if (!hasGemini && !hasBigModel) {
+    throw new Error(
+      "AI vision verification is not configured. Check your API key in Settings > Secrets.",
+    );
   }
-  if ((process.env.ZHIPU_API_KEY ?? "").trim()) {
-    return verifyPairWithBigModel(params);
+
+  const providers: Array<"gemini" | "bigmodel"> = params.preferBigModel
+    ? [
+        ...(hasBigModel ? (["bigmodel"] as const) : []),
+        ...(hasGemini ? (["gemini"] as const) : []),
+      ]
+    : [
+        ...(hasGemini ? (["gemini"] as const) : []),
+        ...(hasBigModel ? (["bigmodel"] as const) : []),
+      ];
+
+  let lastErr: unknown = null;
+  for (const provider of providers) {
+    try {
+      return provider === "bigmodel"
+        ? await verifyPairWithBigModel(params)
+        : await verifyPairWithGemini(params);
+    } catch (err) {
+      lastErr = err;
+      console.warn(
+        `[vision-compare] Provider ${provider} failed, trying fallback:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
-  throw new Error(
-    "AI vision verification is not configured. Check your API key in Settings > Secrets.",
-  );
+
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("AI vision verification failed.");
 }
 
 async function handleVisionVerify(req: Request, res: Response) {
@@ -900,6 +1010,8 @@ async function handleVisionVerify(req: Request, res: Response) {
     candidateMimeType?: unknown;
     queryTitle?: unknown;
     candidateTitle?: unknown;
+    preferBigModel?: unknown;
+    region?: unknown;
   };
 
   const queryImg =
@@ -931,6 +1043,8 @@ async function handleVisionVerify(req: Request, res: Response) {
     return;
   }
 
+  const preferBigModel = isChinaRequest(req, body);
+
   try {
     const verdict = await runVisionComparison({
       queryImageBase64: hasSeparatePair ? queryImg : undefined,
@@ -946,6 +1060,7 @@ async function handleVisionVerify(req: Request, res: Response) {
         typeof body.candidateTitle === "string"
           ? body.candidateTitle.slice(0, 120)
           : undefined,
+      preferBigModel,
     });
     res.json(verdict);
   } catch (err) {
@@ -957,7 +1072,9 @@ async function handleVisionVerify(req: Request, res: Response) {
 }
 
 async function handleVisionBatchMatch(req: Request, res: Response) {
-  if (!getGeminiClient() && !(process.env.ZHIPU_API_KEY ?? "").trim()) {
+  const hasGemini = Boolean(getGeminiClient());
+  const hasBigModel = Boolean((process.env.ZHIPU_API_KEY ?? "").trim());
+  if (!hasGemini && !hasBigModel) {
     res.status(503).json({
       error:
         "AI vision matching is not configured. Check your API key in Settings > Secrets.",
@@ -969,6 +1086,8 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
     queryImageBase64?: unknown;
     queryMimeType?: unknown;
     candidates?: unknown;
+    preferBigModel?: unknown;
+    region?: unknown;
   };
 
   const queryImg =
@@ -1014,9 +1133,10 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
     return;
   }
 
-  const usingGemini = Boolean(getGeminiClient());
+  const preferBigModel = isChinaRequest(req, body);
+  const primaryBigModel = hasBigModel && (preferBigModel || !hasGemini);
   let bigModelQueryDescription: string | undefined;
-  if (!usingGemini && (process.env.ZHIPU_API_KEY ?? "").trim()) {
+  if (primaryBigModel) {
     try {
       bigModelQueryDescription = await describeQueryProductWithBigModel(
         queryImg,
@@ -1030,7 +1150,7 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
   const results: Array<{ id: string; verdict: RawVerdictResponse }> = [];
   let failedCount = 0;
   let lastError = "";
-  const concurrency = usingGemini ? 4 : 2;
+  const concurrency = primaryBigModel ? 2 : 4;
 
   for (let i = 0; i < sanitized.length; i += concurrency) {
     const batch = sanitized.slice(i, i + concurrency);
@@ -1044,6 +1164,7 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
           compositeImageBase64: cand.compositeImageBase64,
           candidateTitle: cand.title,
           queryDescription: bigModelQueryDescription,
+          preferBigModel,
         });
         return { id: cand.id, verdict };
       }),
@@ -1093,14 +1214,14 @@ CRITICAL WORKFLOW (FOLLOW IN ORDER):
    - kind "holder_name": The cardholder's main printed display name (e.g. "Samantha JENKINS"). Keep this clear so the owner recognizes their card. (DO blur names only inside MRZ lines or full mailing address blocks.)
    - kind "issuer_header": Institution/company/university header text, card title ("Student ID", "Passport"), or issuer logo.
 4. NEXT locate every "sensitive_regions" box that MUST BE BLURRED (strictly separate from the profile_photo):
-   - "code_mrz": QR codes, barcodes, PDF417/Aztec/DataMatrix 2D codes, and bottom MRZ "<<<" lines. Measure the FULL square/rectangle of the entire QR code or barcode from corner to corner.
-   - "id_number": ID numbers, student/employee numbers, passport numbers, driver's license numbers, national ID / SSN / tax IDs, document serial numbers, badge numbers.
-   - "date": Date of birth (DOB), issue date, expiration/valid-thru date.
-   - "contact_address": Street/home address, postal/ZIP code, email address, phone number, emergency contact info.
-   - "signature": Handwritten signature.
+   - "code_mrz": QR codes, 1D/2D barcodes, PDF417/Aztec/DataMatrix codes, chip/magstripe text, and bottom MRZ "<<<" lines. Measure the FULL square/rectangle from corner to corner.
+   - "id_number": Student ID, employee ID, national ID, passport number, driver's license number, SSN/tax ID, badge/access/RFID/library number, document serial numbers.
+   - "date": Date of birth (DOB), issue date, expiration/valid-thru date, enrollment/validity period.
+   - "contact_address": Home/street address, postal/ZIP code, email address, phone number, emergency contact info.
+   - "signature": Handwritten signature, biometric notes, blood group, organ donor/medical notes.
    - "financial": Bank/credit card number, expiry, CVV/CVC, routing/account/IBAN number, PIN.
 5. STRICT ACCURACY RULES:
-   - NEVER blur the main portrait/profile face photo. Double-check every sensitive_region's xmin/xmax/ymin/ymax to verify it does NOT overlap the profile_photo.
+   - NEVER blur the main portrait/profile face photo or main printed holder name. Double-check every sensitive_region's xmin/xmax/ymin/ymax to verify it does NOT overlap the profile_photo or holder_name.
    - NEVER guess a wide horizontal strip across the middle of the card. Each sensitive item must get its OWN tight bounding box around that exact text or code.
    - List each kept-visible recognition feature in kept_visible (e.g. "Profile Photo", "Cardholder Name", "Issuer Header").`;
 
@@ -1324,12 +1445,82 @@ function sanitizeSensitiveAgainstProtected(
   return result;
 }
 
+function extractBoxCoords(obj: Record<string, unknown>): {
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
+} | null {
+  let rawX1: number | undefined;
+  let rawY1: number | undefined;
+  let rawX2: number | undefined;
+  let rawY2: number | undefined;
+
+  // Prefer Zhipu/Z.ai native box_2d / bbox_2d format: [xmin, ymin, xmax, ymax]
+  const arr = Array.isArray(obj.box_2d)
+    ? obj.box_2d
+    : Array.isArray(obj.bbox_2d)
+      ? obj.bbox_2d
+      : Array.isArray(obj.bbox)
+        ? obj.bbox
+        : Array.isArray(obj.box)
+          ? obj.box
+          : null;
+
+  if (arr && arr.length === 4) {
+    const nums = arr.map(Number);
+    if (nums.every((n) => Number.isFinite(n))) {
+      [rawX1, rawY1, rawX2, rawY2] = nums;
+    }
+  } else {
+    const xmin = Number(obj.xmin ?? obj.x1 ?? obj.left);
+    const ymin = Number(obj.ymin ?? obj.y1 ?? obj.top);
+    const xmax = Number(obj.xmax ?? obj.x2 ?? obj.right);
+    const ymax = Number(obj.ymax ?? obj.y2 ?? obj.bottom);
+    if ([xmin, ymin, xmax, ymax].every((n) => Number.isFinite(n))) {
+      rawX1 = xmin;
+      rawY1 = ymin;
+      rawX2 = xmax;
+      rawY2 = ymax;
+    }
+  }
+
+  if (
+    rawX1 === undefined ||
+    rawY1 === undefined ||
+    rawX2 === undefined ||
+    rawY2 === undefined
+  ) {
+    return null;
+  }
+
+  // Handle models returning normalized 0..1 floats instead of 0..1000 ints
+  const maxVal = Math.max(
+    Math.abs(rawX1),
+    Math.abs(rawY1),
+    Math.abs(rawX2),
+    Math.abs(rawY2),
+  );
+  const scale = maxVal > 0 && maxVal <= 1.01 ? 1000 : 1;
+
+  const xA = clampCoord(rawX1 * scale);
+  const xB = clampCoord(rawX2 * scale);
+  const yA = clampCoord(rawY1 * scale);
+  const yB = clampCoord(rawY2 * scale);
+
+  return {
+    xmin: Math.min(xA, xB),
+    xmax: Math.max(xA, xB),
+    ymin: Math.min(yA, yB),
+    ymax: Math.max(yA, yB),
+  };
+}
+
 function normalizeRedactionPayload(
   parsed: Record<string, unknown>,
   model: string,
+  assumeDocument = false,
 ): RawRedactionResponse {
-  const isDoc = parsed.is_identity_document === true;
-
   const rawProtected = Array.isArray(parsed.protected_regions)
     ? parsed.protected_regions
     : [];
@@ -1343,10 +1534,9 @@ function normalizeRedactionPayload(
   for (const item of rawProtected.slice(0, 12)) {
     if (!item || typeof item !== "object") continue;
     const p = item as Record<string, unknown>;
-    const ymin = clampCoord(p.ymin);
-    const xmin = clampCoord(p.xmin);
-    const ymax = clampCoord(p.ymax);
-    const xmax = clampCoord(p.xmax);
+    const coords = extractBoxCoords(p);
+    if (!coords) continue;
+    const { ymin, xmin, ymax, xmax } = coords;
     if (ymax - ymin < 12 || xmax - xmin < 12) continue;
     const rawKind = typeof p.kind === "string" ? p.kind.trim() : "";
     const kind = (
@@ -1376,10 +1566,9 @@ function normalizeRedactionPayload(
   for (const item of rawRegions.slice(0, 32)) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
-    const ymin = clampCoord(r.ymin);
-    const xmin = clampCoord(r.xmin);
-    const ymax = clampCoord(r.ymax);
-    const xmax = clampCoord(r.xmax);
+    const coords = extractBoxCoords(r);
+    if (!coords) continue;
+    const { ymin, xmin, ymax, xmax } = coords;
     if (ymax - ymin < 8 || xmax - xmin < 10) continue;
     if ((ymax - ymin) * (xmax - xmin) > 600_000) continue;
     const label =
@@ -1389,7 +1578,8 @@ function normalizeRedactionPayload(
     if (
       /\b(face|portrait|headshot|profile\s*photo|selfie|person\s*photo)\b/i.test(
         label,
-      )
+      ) ||
+      /头像|证件照|人像|肖像/.test(label)
     ) {
       continue;
     }
@@ -1405,6 +1595,10 @@ function normalizeRedactionPayload(
       xmax,
     });
   }
+
+  const isDoc =
+    parsed.is_identity_document === true ||
+    (assumeDocument && rawSensitive.length > 0);
 
   const safeRegions = isDoc
     ? sanitizeSensitiveAgainstProtected(rawSensitive, protectedRegions)
@@ -1465,33 +1659,37 @@ async function detectSensitiveDocumentWithGemini(
   }
 
   const dimHint = formatImageDimHint(imageWidth, imageHeight);
-  const interaction = await ai.interactions.create({
-    model: GEMINI_VISION_MODEL,
-    system_instruction: DOCUMENT_REDACTION_SYSTEM_INSTRUCTION,
-    input: [
-      {
-        type: "image",
-        mime_type: mimeType,
-        data: imageBase64,
-      },
-      {
-        type: "text",
-        text: `Analyze this found item photo carefully.${dimHint}
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: GEMINI_VISION_MODEL,
+      system_instruction: DOCUMENT_REDACTION_SYSTEM_INSTRUCTION,
+      input: [
+        {
+          type: "image",
+          mime_type: mimeType,
+          data: imageBase64,
+        },
+        {
+          type: "text",
+          text: `Analyze this found item photo carefully.${dimHint}
 Step 1: Locate all protected_regions first (main portrait face photo, cardholder printed name, issuer header/logo) so they stay completely unblurred.
 Step 2: Locate tight, exact bounding boxes for EVERY sensitive_region (QR codes, barcodes, PDF417, MRZ lines, ID/student/passport/license/bank card numbers, DOB, issue/expiry dates, addresses, phone/emails, signatures).
 Double-check that NO sensitive_region overlaps the profile_photo.`,
+        },
+      ],
+      generation_config: {
+        thinking_level: "medium",
       },
-    ],
-    generation_config: {
-      thinking_level: "medium",
-    },
-    response_format: {
-      type: "text",
-      mime_type: "application/json",
-      schema: DOCUMENT_REDACTION_SCHEMA,
-    },
-    store: false,
-  });
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: DOCUMENT_REDACTION_SCHEMA,
+      },
+      store: false,
+    }),
+    18_000,
+    "Gemini privacy scan",
+  );
 
   const text = interaction.output_text?.trim() ?? "";
   const start = text.indexOf("{");
@@ -1512,12 +1710,14 @@ async function detectSensitiveDocumentWithBigModel(
   mimeType: string,
   imageWidth?: number,
   imageHeight?: number,
+  assumeDocument = false,
 ): Promise<RawRedactionResponse> {
   const model = getConfiguredBigModel();
   const dimHint = formatImageDimHint(imageWidth, imageHeight);
   const parsed = await callBigModelJsonWithRetry({
     model,
-    maxTokens: 1100,
+    maxTokens: 2560,
+    jsonMode: true,
     label: "BigModel privacy scan",
     content: [
       {
@@ -1530,44 +1730,74 @@ async function detectSensitiveDocumentWithBigModel(
         type: "text",
         text: `${DOCUMENT_REDACTION_SYSTEM_INSTRUCTION}
 ${dimHint}
-Measure actual pixel locations inside this exact image. Do NOT invent placeholder numbers.
-Return ONLY valid JSON with these keys:
-- "is_identity_document": boolean
-- "document_type": string
-- "protected_regions": array of {"kind": "profile_photo"|"holder_name"|"issuer_header"|"logo", "label": string, "ymin": <int 0-1000>, "xmin": <int 0-1000>, "ymax": <int 0-1000>, "xmax": <int 0-1000>}
-- "sensitive_regions": array of {"label": string, "category": "id_number"|"date"|"code_mrz"|"contact_address"|"signature"|"financial"|"other", "ymin": <int 0-1000>, "xmin": <int 0-1000>, "ymax": <int 0-1000>, "xmax": <int 0-1000>}
-- "kept_visible": array of strings
-- "summary": string`,
+
+GROUNDING COORDINATE FORMAT (CRITICAL):
+- Use normalized integer coordinates from 0 to 1000 in [xmin, ymin, xmax, ymax] order (left, top, right, bottom).
+- Measure each box tightly around the exact visible text, number, QR code, barcode, MRZ line, portrait photo, or signature inside this image.
+- Support both English and Chinese ID / student cards:
+  * KEEP CLEAR (protected_regions): main portrait/headshot face photo (证件照/头像), main printed cardholder name (姓名), university/company/issuer header and logo.
+  * BLUR (sensitive_regions): QR codes (二维码), 1D/2D barcodes (条形码), PDF417/Aztec/DataMatrix, chip/magstripe text, MRZ "<<<" lines, ID/citizen/passport/student/employee/badge/access/RFID/library/serial numbers (身份证号/学号/证件号/卡号), DOB/birth date (出生), issue/expiry/validity/enrollment dates (有效期/签发), home/street address/postal code (住址/邮编), phone/email/emergency contact (电话/邮箱/紧急联系人), handwritten signature (签名), blood group/organ donor/medical notes (血型/医疗信息), bank/card numbers, CVV/CVC, account/IBAN/routing numbers.
+- Do NOT put any sensitive_region over the portrait face photo or main printed holder name.
+
+Return ONLY a single valid JSON object (no markdown fences, no commentary) with:
+{
+  "is_identity_document": true,
+  "document_type": "Student ID / National ID / Passport / Driver License / etc.",
+  "protected_regions": [
+    {"kind": "profile_photo" | "holder_name" | "issuer_header" | "logo", "label": "Profile Photo", "box_2d": [xmin, ymin, xmax, ymax]}
+  ],
+  "sensitive_regions": [
+    {"label": "Student ID Number", "category": "id_number" | "date" | "code_mrz" | "contact_address" | "signature" | "financial" | "other", "box_2d": [xmin, ymin, xmax, ymax]}
+  ],
+  "kept_visible": ["Profile Photo", "Cardholder Name"],
+  "summary": "Short summary of hidden vs kept-visible fields."
+}`,
       },
     ],
   });
-  return normalizeRedactionPayload(parsed, model);
+  return normalizeRedactionPayload(parsed, model, assumeDocument);
 }
 
 function isChinaRequest(
   req: Request,
   body?: { preferBigModel?: unknown; region?: unknown },
 ): boolean {
-  if (body?.preferBigModel === true) return true;
-  if (
-    typeof body?.region === "string" &&
-    body.region.trim().toUpperCase() === "CN"
-  ) {
+  const aiProvider = String(process.env.AI_PROVIDER ?? "")
+    .trim()
+    .toLowerCase();
+  if (aiProvider === "bigmodel" || aiProvider === "zhipu" || aiProvider === "zai") {
     return true;
   }
-  const rawHeader =
-    req.headers["cf-ipcountry"] ??
-    req.headers["x-appengine-country"] ??
-    req.headers["x-vercel-ip-country"] ??
-    req.headers["cloudfront-viewer-country"] ??
-    req.headers["x-country-code"];
-  const code =
-    typeof rawHeader === "string"
-      ? rawHeader.trim().toUpperCase()
-      : Array.isArray(rawHeader) && rawHeader[0]
-        ? String(rawHeader[0]).trim().toUpperCase()
-        : "";
-  return code === "CN";
+  if (aiProvider === "gemini") {
+    return false;
+  }
+  if (String(process.env.PREFER_BIGMODEL ?? "").trim().toLowerCase() === "true") {
+    return true;
+  }
+
+  if (body?.preferBigModel === true) return true;
+  if (body?.preferBigModel === false) return false;
+  if (typeof body?.region === "string") {
+    const region = body.region.trim().toUpperCase();
+    if (region === "CN") return true;
+    if (region === "GLOBAL") return false;
+  }
+
+  const countryHeaders = [
+    "cf-ipcountry",
+    "x-appengine-country",
+    "x-vercel-ip-country",
+    "cloudfront-viewer-country",
+    "x-country-code",
+  ];
+  for (const name of countryHeaders) {
+    const value = req.headers[name];
+    const code = (Array.isArray(value) ? value[0] : value ?? "")
+      .trim()
+      .toUpperCase();
+    if (code === "CN") return true;
+  }
+  return false;
 }
 
 async function handleDocumentRedaction(req: Request, res: Response) {
@@ -1597,7 +1827,6 @@ async function handleDocumentRedaction(req: Request, res: Response) {
     typeof body.imageHeight === "number" && body.imageHeight > 0
       ? body.imageHeight
       : undefined;
-  const preferBigModel = isChinaRequest(req, body);
   const hasBigModel = Boolean((process.env.ZHIPU_API_KEY ?? "").trim());
   const hasGemini = Boolean(getGeminiClient());
 
@@ -1609,6 +1838,10 @@ async function handleDocumentRedaction(req: Request, res: Response) {
     return;
   }
 
+  // Location-based routing with automatic failover:
+  // Mainland China -> Z.ai / BigModel first, Gemini fallback
+  // Outside China  -> Gemini first, Z.ai / BigModel fallback
+  const preferBigModel = isChinaRequest(req, body);
   const providers: Array<"gemini" | "bigmodel"> = preferBigModel
     ? [
         ...(hasBigModel ? (["bigmodel"] as const) : []),
@@ -1629,6 +1862,7 @@ async function handleDocumentRedaction(req: Request, res: Response) {
               mimeType,
               imageWidth,
               imageHeight,
+              true,
             )
           : await detectSensitiveDocumentWithGemini(
               imageBase64,
@@ -1690,12 +1924,13 @@ const DOCUMENT_IMAGE_BLUR_PROMPT = `Edit this identity card / document photo for
 STRICT PRIVACY RULES:
 1. HEAVILY BLUR / PIXELATE every sensitive piece of data so it is 100% unreadable and unscannable:
    - ALL QR codes (cover the ENTIRE square QR code completely with heavy mosaic/Gaussian blur so zero finder patterns or data squares remain scannable).
-   - ALL 1D barcodes, PDF417, Aztec, and DataMatrix codes.
+   - ALL 1D/2D barcodes, PDF417, Aztec, DataMatrix codes, and chip/magstripe text.
    - ALL machine-readable zone (MRZ) lines containing "<<<".
-   - ALL ID numbers, student/employee numbers, passport numbers, driver's license numbers, national ID / SSN / tax numbers, badge/serial numbers, bank/card numbers, CVV/CVC, and PINs.
-   - ALL dates of birth (DOB), issue dates, and expiration/valid-thru dates.
-   - ALL street/home addresses, postal codes, email addresses, phone numbers, and emergency contact details.
-   - ALL handwritten signatures.
+   - ALL ID numbers: student ID, employee ID, national ID, passport number, driver's license number, SSN/tax ID, badge/access/RFID/library number, and document serial numbers.
+   - ALL financial details: bank/credit card number, expiry date, CVV/CVC, routing/account/IBAN number, and PINs.
+   - ALL personal dates: date of birth (DOB), issue date, expiration/valid-thru date, and enrollment/validity period.
+   - ALL contact & address info: home/street address, postal/ZIP code, email address, phone number, and emergency contact details.
+   - ALL handwritten signatures and biometric/personal notes (blood group, organ donor, medical notes).
 2. KEEP THESE RECOGNITION ELEMENTS COMPLETELY SHARP, CLEAR, AND UNALTERED:
    - The cardholder's main portrait / headshot face photo MUST stay 100% sharp, natural, and unblurred — do NOT blur, alter, crop, or distort the face or head at all.
    - The cardholder's main printed full name (display name) MUST stay clear and readable so the real owner can recognize their card.
@@ -1711,24 +1946,28 @@ async function blurDocumentImageWithGemini(
     throw new Error("GEMINI_API_KEY is not configured on the server.");
   }
 
-  const interaction = await ai.interactions.create({
-    model: GEMINI_IMAGE_EDIT_MODEL,
-    input: [
-      {
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: GEMINI_IMAGE_EDIT_MODEL,
+      input: [
+        {
+          type: "image",
+          data: imageBase64,
+          mime_type: mimeType,
+        },
+        {
+          type: "text",
+          text: DOCUMENT_IMAGE_BLUR_PROMPT,
+        },
+      ],
+      response_format: {
         type: "image",
-        data: imageBase64,
-        mime_type: mimeType,
       },
-      {
-        type: "text",
-        text: DOCUMENT_IMAGE_BLUR_PROMPT,
-      },
-    ],
-    response_format: {
-      type: "image",
-    },
-    store: false,
-  });
+      store: false,
+    }),
+    22_000,
+    "Gemini image blur",
+  );
 
   const edited = interaction.output_image;
   if (edited?.data) {
@@ -1843,6 +2082,7 @@ function mergeServerAiAndQrBoxes(
 async function applyRedactionBlurServerSide(
   inputBuffer: Buffer,
   regions: NormalizedRedactionBox[],
+  protectedRegions: NormalizedProtectedBox[] = [],
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   const base = sharp(inputBuffer).rotate();
   const meta = await base.metadata();
@@ -1855,13 +2095,40 @@ async function applyRedactionBlurServerSide(
     return { buffer: normalizedBase, mimeType: "image/jpeg" };
   }
 
+  const keepClear = protectedRegions.filter(
+    (p) =>
+      (p.kind === "profile_photo" || p.kind === "holder_name") &&
+      p.ymax > p.ymin &&
+      p.xmax > p.xmin,
+  );
+
   const composites: OverlayOptions[] = [];
   for (const box of valid) {
-    const pad = box.category === "code_mrz" ? 4 : 4;
-    const left = Math.max(0, Math.floor(((box.xmin - pad) / 1000) * width));
-    const top = Math.max(0, Math.floor(((box.ymin - pad) / 1000) * height));
-    const right = Math.min(width, Math.ceil(((box.xmax + pad) / 1000) * width));
-    const bottom = Math.min(height, Math.ceil(((box.ymax + pad) / 1000) * height));
+    const padX = box.category === "code_mrz" ? 12 : 16;
+    const padY = box.category === "code_mrz" ? 12 : 5;
+    let ymin = Math.max(0, box.ymin - padY);
+    let ymax = Math.min(1000, box.ymax + padY);
+    const xmin = Math.max(0, box.xmin - padX);
+    const xmax = Math.min(1000, box.xmax + padX);
+
+    // Prevent vertical blur padding from clipping neighboring protected text/photo (e.g. holder name above ID number)
+    if (box.category !== "code_mrz") {
+      for (const prot of keepClear) {
+        const overlapsX = Math.min(xmax, prot.xmax) > Math.max(xmin, prot.xmin);
+        if (!overlapsX) continue;
+        if (prot.ymax <= box.ymin + 6 && ymin < prot.ymax + 2) {
+          ymin = Math.min(box.ymin, prot.ymax + 2);
+        }
+        if (prot.ymin >= box.ymax - 6 && ymax > prot.ymin - 2) {
+          ymax = Math.max(box.ymax, prot.ymin - 2);
+        }
+      }
+    }
+
+    const left = Math.max(0, Math.floor((xmin / 1000) * width));
+    const top = Math.max(0, Math.floor((ymin / 1000) * height));
+    const right = Math.min(width, Math.ceil((xmax / 1000) * width));
+    const bottom = Math.min(height, Math.ceil((ymax / 1000) * height));
     const rw = Math.max(2, right - left);
     const rh = Math.max(2, bottom - top);
 
@@ -1960,7 +2227,6 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
   }
 
   const mimeType = normalizeMimeType(body.mimeType);
-  const preferBigModel = isChinaRequest(req, body);
   const hasGemini = Boolean(getGeminiClient());
   const hasBigModel = Boolean((process.env.ZHIPU_API_KEY ?? "").trim());
   const jobId = crypto.randomUUID();
@@ -1995,7 +2261,13 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
     ) => {
       const [scan, qrBoxes] = await Promise.all([
         provider === "bigmodel"
-          ? detectSensitiveDocumentWithBigModel(origBase64, mimeType, imgW, imgH)
+          ? detectSensitiveDocumentWithBigModel(
+              origBase64,
+              mimeType,
+              imgW,
+              imgH,
+              true,
+            )
           : detectSensitiveDocumentWithGemini(origBase64, mimeType, imgW, imgH),
         serverQrPromise,
       ]);
@@ -2006,6 +2278,7 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
       const rendered = await applyRedactionBlurServerSide(
         originalBuffer,
         mergedBoxes,
+        scan.protected_regions,
       );
       saveRedactedAndRespond(res, {
         buffer: rendered.buffer,
@@ -2023,8 +2296,8 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
             : ["Profile Photo", "Cardholder Name"],
         summary:
           mergedBoxes.length > 0
-            ? `AI blurred ${mergedBoxes.length} sensitive field${mergedBoxes.length === 1 ? "" : "s"} while keeping the face photo and name clear.`
-            : scan.summary,
+            ? `AI (${scan.model}) blurred ${mergedBoxes.length} sensitive field${mergedBoxes.length === 1 ? "" : "s"} while keeping the face photo and name clear.`
+            : "No sensitive fields were auto-detected. Tap \"Blur\" to inspect and hide private numbers manually before publishing.",
         blurredRegionCount: mergedBoxes.length,
       });
     };
@@ -2060,16 +2333,18 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
       });
     };
 
-    // Route order:
-    // - China region: BigModel FIRST (since Gemini is blocked in China), then Gemini fallback if configured
-    // - Outside China: Gemini image edit -> Gemini box scan + sharp -> BigModel + sharp fallback
+    // Location-based routing with automatic failover:
+    // Mainland China -> BigModel box scan + sharp -> Gemini image edit -> Gemini box scan + sharp -> local jsQR
+    // Outside China  -> Gemini image edit -> Gemini box scan + sharp -> BigModel box scan + sharp -> local jsQR
+    const preferBigModel = isChinaRequest(req, body);
+
     if (preferBigModel && hasBigModel) {
       try {
         await runBoxScanAndBackendBlur("bigmodel");
         return;
       } catch (err) {
         console.warn(
-          "[redact-document-image] BigModel failed in CN path:",
+          "[redact-document-image] BigModel failed, falling back to Gemini:",
           err instanceof Error ? err.message : err,
         );
       }
@@ -2096,7 +2371,7 @@ async function handleDocumentImageRedaction(req: Request, res: Response) {
       }
     }
 
-    if (hasBigModel && !preferBigModel) {
+    if (!preferBigModel && hasBigModel) {
       try {
         await runBoxScanAndBackendBlur("bigmodel");
         return;

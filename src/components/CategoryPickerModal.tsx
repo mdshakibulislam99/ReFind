@@ -60,7 +60,7 @@ export function getCategoryIcon(id: ItemCategory | "all") {
 
 interface CategoryPickerModalProps {
   open: boolean;
-  value: ItemCategory;
+  value: ItemCategory | null;
   accentTone?: "lost" | "found";
   onClose: () => void;
   onSelect: (category: ItemCategory) => void;

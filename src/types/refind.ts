@@ -123,6 +123,9 @@ export interface ReportClaim {
   messages: HandoverMessage[];
 }
 
+export type CustodyStatus = "with_finder" | "handed_to_desk";
+export type ContactPreference = "in_app_chat" | "public_meetup" | "desk_dropoff";
+
 export interface ItemReport {
   id: string;
   caseCode: string;
@@ -150,6 +153,12 @@ export interface ItemReport {
   reporterId: string;
   isMine: boolean;
   verificationQuestion: string;
+  custodyStatus?: CustodyStatus;
+  custodyLocation?: string;
+  contactPreference?: ContactPreference;
+  rewardOffered?: boolean;
+  rewardLabel?: string;
+  privateProofNote?: string;
   verifiedByCurrentUser: boolean;
   claimStatus: ClaimStatus;
   handoverCode?: string | null;

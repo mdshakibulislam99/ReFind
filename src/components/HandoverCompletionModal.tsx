@@ -8,6 +8,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { FitImage } from "@/components/FitImage";
 import { ModalFrame } from "@/components/ModalFrame";
 import { compressImageFile } from "@/lib/matching";
 import type { ItemReport, ReportClaim } from "@/types/refind";
@@ -159,10 +160,11 @@ export function HandoverCompletionModal({
           {photo ? (
             <div className="space-y-2">
               <div className="relative overflow-hidden rounded-xl border border-[#0F766E]/30 bg-white dark:border-teal-900/50 dark:bg-[#151A1A]">
-                <img
+                <FitImage
                   src={photo.previewUrl}
                   alt="Handover security photo preview"
-                  className="max-h-52 w-full object-cover"
+                  backdrop="blur"
+                  className="h-52 w-full"
                 />
                 <button
                   type="button"

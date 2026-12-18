@@ -197,6 +197,11 @@ export function getRememberedMapLocation(): RememberedLocation | null {
   };
 }
 
+export function isCoordinateLabel(label?: string | null): boolean {
+  if (!label) return false;
+  return /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(label.trim());
+}
+
 export function saveRememberedMapLocation(
   lat: number,
   lng: number,
@@ -204,10 +209,9 @@ export function saveRememberedMapLocation(
   source: "gps" | "picked" = "picked",
 ): RememberedLocation {
   const wgs = gcj02ToWgs84(lat, lng);
+  const rawLabel = typeof label === "string" ? label.trim() : "";
   const cleanLabel =
-    typeof label === "string" && label.trim()
-      ? label.trim()
-      : `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    rawLabel && !isCoordinateLabel(rawLabel) ? rawLabel : "Selected location";
   saveCachedUserLocation(wgs.lat, wgs.lng, cleanLabel, source);
   return { lat, lng, label: cleanLabel, source };
 }
@@ -369,11 +373,13 @@ export function gcj02ToWgs84(
 
 export function formatReportLocation(report: ItemReport): string {
   const note = report.locationNote?.trim();
-  if (note && note !== "Approximate area") return note;
-  if (note === "Approximate area") {
-    return `Approximate area (${report.lat.toFixed(2)}, ${report.lng.toFixed(2)})`;
+  if (note && note !== "Approximate area" && !isCoordinateLabel(note)) {
+    return note;
   }
-  return `${report.lat.toFixed(4)}, ${report.lng.toFixed(4)}`;
+  if (note === "Approximate area") {
+    return "Approximate area";
+  }
+  return "Marked location";
 }
 
 export function formatRelativeTime(isoDate: string): string {
@@ -430,23 +436,67 @@ export async function reverseGeocodeNominatim(
   lng: number,
 ): Promise<string> {
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`;
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`;
     const res = await fetch(url, {
       headers: { Accept: "application/json" },
     });
-    if (!res.ok) return `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    if (!res.ok) return "";
     const data = (await res.json()) as {
       name?: string;
       display_name?: string;
+      address?: {
+        amenity?: string;
+        building?: string;
+        shop?: string;
+        tourism?: string;
+        leisure?: string;
+        university?: string;
+        road?: string;
+        pedestrian?: string;
+        neighbourhood?: string;
+        suburb?: string;
+        city_district?: string;
+        quarter?: string;
+        village?: string;
+        town?: string;
+        city?: string;
+      };
     };
-    if (data.name && data.name.trim()) return data.name.trim();
+    const addr = data.address;
+    const primary =
+      data.name?.trim() ||
+      addr?.amenity?.trim() ||
+      addr?.university?.trim() ||
+      addr?.building?.trim() ||
+      addr?.tourism?.trim() ||
+      addr?.leisure?.trim() ||
+      addr?.shop?.trim() ||
+      addr?.road?.trim() ||
+      addr?.pedestrian?.trim() ||
+      "";
+    const secondary =
+      addr?.neighbourhood?.trim() ||
+      addr?.quarter?.trim() ||
+      addr?.suburb?.trim() ||
+      addr?.city_district?.trim() ||
+      addr?.village?.trim() ||
+      addr?.town?.trim() ||
+      addr?.city?.trim() ||
+      "";
+
+    if (primary && secondary && primary !== secondary) {
+      return `${primary}, ${secondary}`;
+    }
+    if (primary) return primary;
+    if (secondary) return secondary;
     if (data.display_name) {
-      return data.display_name.split(",").slice(0, 2).join(", ").trim();
+      const cleaned = data.display_name.split(",").slice(0, 2).join(", ").trim();
+      if (cleaned && !isCoordinateLabel(cleaned)) return cleaned;
     }
   } catch {
-    // ignore network failure and fall back to coordinates
+    // ignore network failure; caller can keep an existing name or placeholder
   }
-  return `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  return "";
 }
 
 export function requestBrowserGeolocation(options?: {

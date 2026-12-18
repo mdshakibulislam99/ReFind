@@ -33,6 +33,7 @@ import {
   Wallet,
   Watch,
 } from "lucide-react";
+import { FitImage } from "@/components/FitImage";
 import { formatDistance } from "@/lib/geo";
 import { getFullPhotoSrc, getPhotoSrc } from "@/lib/matching";
 import {
@@ -117,11 +118,11 @@ export function SimilarProductsPanel({
             >
               <div className="aspect-[1.08/1] w-full overflow-hidden bg-[#F4F6F6] dark:bg-[#192020]">
                 {thumb ? (
-                  <img
+                  <FitImage
                     src={thumb}
                     alt={report.title}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                    backdrop="blur"
+                    imgClassName="transition-transform duration-200 group-hover:scale-[1.03]"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center text-zinc-400">
@@ -285,7 +286,6 @@ export function MatchResultShowcase({
   onBack,
   backHref,
 }: MatchResultShowcaseProps) {
-  const [containMode, setContainMode] = useState(false);
   const [swapped, setSwapped] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const touchStartXRef = useRef<number | null>(null);
@@ -638,15 +638,10 @@ export function MatchResultShowcase({
                 className="relative h-full min-h-[145px] overflow-hidden rounded-2xl bg-[#F4F4F5] dark:bg-[#0E1111]"
               >
                 {panel.src ? (
-                  <img
+                  <FitImage
                     src={panel.src}
                     alt={panel.alt}
-                    referrerPolicy="no-referrer"
-                    onClick={() => setContainMode((v) => !v)}
-                    title="Tap to toggle uncropped view"
-                    className={`h-full w-full cursor-pointer transition-transform duration-200 ${
-                      containMode ? "object-contain p-1.5" : "object-cover"
-                    }`}
+                    backdrop="blur"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center text-zinc-400">

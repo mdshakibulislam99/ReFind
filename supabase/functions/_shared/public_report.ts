@@ -23,6 +23,8 @@ export function redactPublicReport(
     lng: Math.round(lng * 100) / 100,
     routeZoneIds: [],
     verificationQuestion: "",
+    privateProofNote: "",
+    custodyLocation: "",
     verifiedByCurrentUser: false,
     claimStatus: "none",
     handoverCode: null,

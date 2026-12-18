@@ -295,11 +295,29 @@ function toPublicReportPayload(
     reporterName: "Campus User",
     reporterId: "CLOUD",
     isMine: false,
-    verificationQuestion: readRequiredString(
-      report.verificationQuestion,
-      "report.verificationQuestion",
-      500,
-    ),
+    verificationQuestion:
+      normalized.reportType === "found"
+        ? readRequiredString(
+            report.verificationQuestion,
+            "report.verificationQuestion",
+            500,
+          )
+        : optionalString(report.verificationQuestion, 500),
+    custodyStatus:
+      report.custodyStatus === "with_finder" ||
+      report.custodyStatus === "handed_to_desk"
+        ? report.custodyStatus
+        : undefined,
+    custodyLocation: optionalString(report.custodyLocation, 120) || undefined,
+    contactPreference:
+      report.contactPreference === "in_app_chat" ||
+      report.contactPreference === "public_meetup" ||
+      report.contactPreference === "desk_dropoff"
+        ? report.contactPreference
+        : undefined,
+    rewardOffered: report.rewardOffered === true,
+    rewardLabel: optionalString(report.rewardLabel, 60) || undefined,
+    privateProofNote: optionalString(report.privateProofNote, 500) || undefined,
     verifiedByCurrentUser: false,
     claimStatus: "none",
     messages: [],

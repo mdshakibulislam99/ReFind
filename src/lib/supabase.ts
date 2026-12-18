@@ -17,6 +17,7 @@ import type {
   VisualSearchResult,
 } from "@/types/refind";
 import { findItemColor } from "@/types/refind";
+import { detectUserInChina } from "@/lib/geo";
 
 const SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL ?? "").trim();
 const SUPABASE_ANON_KEY = String(
@@ -192,6 +193,30 @@ export function normalizeItemReport(
       typeof raw.verificationQuestion === "string"
         ? raw.verificationQuestion
         : "",
+    custodyStatus:
+      raw.custodyStatus === "with_finder" ||
+      raw.custodyStatus === "handed_to_desk"
+        ? raw.custodyStatus
+        : undefined,
+    custodyLocation:
+      typeof raw.custodyLocation === "string" && raw.custodyLocation.trim()
+        ? raw.custodyLocation.trim()
+        : undefined,
+    contactPreference:
+      raw.contactPreference === "in_app_chat" ||
+      raw.contactPreference === "public_meetup" ||
+      raw.contactPreference === "desk_dropoff"
+        ? raw.contactPreference
+        : undefined,
+    rewardOffered: raw.rewardOffered === true,
+    rewardLabel:
+      typeof raw.rewardLabel === "string" && raw.rewardLabel.trim()
+        ? raw.rewardLabel.trim()
+        : undefined,
+    privateProofNote:
+      typeof raw.privateProofNote === "string" && raw.privateProofNote.trim()
+        ? raw.privateProofNote.trim()
+        : undefined,
     verifiedByCurrentUser: raw.verifiedByCurrentUser === true,
     claimStatus: (typeof raw.claimStatus === "string"
       ? raw.claimStatus
@@ -726,10 +751,12 @@ export async function saveAndIndexCloudReport(
         throw new Error("A photo exceeds the 6 MB storage limit.");
       }
       path = `${userId}/${report.id}/${photoKey}.img`;
+      const contentType =
+        blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
       const { error: uploadErr } = await client.storage
         .from("report-photos")
         .upload(path, blob, {
-          contentType: blob.type || "image/jpeg",
+          contentType,
           upsert: true,
         });
       if (uploadErr) {
@@ -767,22 +794,66 @@ export async function saveAndIndexCloudReport(
     throw new Error(`Could not save report: ${upsertErr.message}`);
   }
 
+  // Keep user_reports clean while staying compatible with deployed index-report
+  // versions that still require a non-empty verificationQuestion on lost posts.
+  // Public listings redact verificationQuestion to "" before returning to clients.
+  const indexReportPayload: ItemReport =
+    cleanReport.type === "lost" && !cleanReport.verificationQuestion.trim()
+      ? {
+          ...cleanReport,
+          verificationQuestion:
+            "Share where you found it and how to arrange a safe return.",
+        }
+      : cleanReport;
+
   const { error: indexErr } = await client.functions.invoke("index-report", {
     body: {
-      report: cleanReport,
+      report: indexReportPayload,
       photos: photoRefs,
     },
   });
   if (indexErr) {
-    throw new Error(
-      `Report saved, but AI indexing failed: ${indexErr.message}`,
-    );
+    const detailed = await extractFunctionErrorMessage(indexErr);
+    throw new Error(`Report saved, but AI indexing failed: ${detailed}`);
   }
 
   return {
     ...report,
     photos: updatedPhotos,
   };
+}
+
+async function extractFunctionErrorMessage(err: unknown): Promise<string> {
+  if (err && typeof err === "object") {
+    const maybeErr = err as { message?: unknown; context?: unknown };
+    const ctx = maybeErr.context;
+    if (ctx instanceof Response) {
+      try {
+        const cloned = ctx.clone();
+        const json = (await cloned.json()) as {
+          error?: unknown;
+          message?: unknown;
+        };
+        if (typeof json.error === "string" && json.error.trim()) {
+          return json.error.trim();
+        }
+        if (typeof json.message === "string" && json.message.trim()) {
+          return json.message.trim();
+        }
+      } catch {
+        try {
+          const text = (await ctx.clone().text()).trim();
+          if (text) return text.slice(0, 220);
+        } catch {
+          // ignore body read failures
+        }
+      }
+    }
+    if (typeof maybeErr.message === "string" && maybeErr.message.trim()) {
+      return maybeErr.message.trim();
+    }
+  }
+  return "Unknown indexing error.";
 }
 
 export async function deleteCloudReport(reportId: string): Promise<void> {
@@ -950,7 +1021,8 @@ export async function verifyCompositeWithAi(params: {
     }
   }
 
-  // Server-side foreground product verification (Gemini Vision primary, Zhipu fallback)
+  // Location-based AI routing: China -> BigModel first, Global -> Gemini first (with automatic server failover)
+  const inChina = await detectUserInChina();
   const res = await fetch("/api/vision/verify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -968,6 +1040,8 @@ export async function verifyCompositeWithAi(params: {
         : {}),
       queryTitle: params.queryTitle,
       candidateTitle: params.candidateTitle,
+      preferBigModel: inChina,
+      region: inChina ? "CN" : "GLOBAL",
     }),
   });
   const payload = (await res.json()) as Record<string, unknown>;
@@ -996,6 +1070,7 @@ export async function matchProductsWithAi(params: {
   failedCount: number;
   error?: string;
 }> {
+  const inChina = await detectUserInChina();
   const res = await fetch("/api/vision/match", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1011,6 +1086,8 @@ export async function matchProductsWithAi(params: {
           ? { compositeImageBase64: c.compositeImageBase64 }
           : {}),
       })),
+      preferBigModel: inChina,
+      region: inChina ? "CN" : "GLOBAL",
     }),
   });
 

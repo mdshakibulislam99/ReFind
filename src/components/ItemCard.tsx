@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { Bookmark, Check, Package, Share2 } from "lucide-react";
+import { FitImage } from "@/components/FitImage";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
 import { formatRelativeTime, formatReportLocation } from "@/lib/geo";
@@ -75,12 +76,12 @@ export function ItemCard({
       >
         <div className="relative h-20 w-24 shrink-0 overflow-hidden rounded-lg bg-[#EFEDE8] dark:bg-[#1D2424]">
           {photoSrc ? (
-            <img
+            <FitImage
               src={photoSrc}
               alt={report.title}
-              referrerPolicy="no-referrer"
+              backdrop="blur"
               onError={() => setImgFailed(true)}
-              className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+              imgClassName="transition duration-300 group-hover:scale-105"
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center text-[#71717A]">
@@ -136,12 +137,12 @@ export function ItemCard({
     >
       <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#EFEDE8] sm:aspect-[4/3] dark:bg-[#1D2424]">
         {photoSrc ? (
-          <img
+          <FitImage
             src={photoSrc}
             alt={report.title}
-            referrerPolicy="no-referrer"
+            backdrop="blur"
             onError={() => setImgFailed(true)}
-            className="h-full w-full object-cover transition duration-300 ease-settle group-hover:scale-[1.03]"
+            imgClassName="transition duration-300 ease-settle group-hover:scale-[1.03]"
           />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#71717A] dark:text-zinc-400">

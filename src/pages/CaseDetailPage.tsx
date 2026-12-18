@@ -29,6 +29,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { CaseCommentsPanel } from "@/components/CaseCommentsPanel";
+import { FitImage } from "@/components/FitImage";
 import { HandoverCompletionModal } from "@/components/HandoverCompletionModal";
 import { HandoverPassModal } from "@/components/HandoverPassModal";
 import { InteractiveMap } from "@/components/InteractiveMap";
@@ -397,11 +398,10 @@ export function CaseDetailPage() {
               <div className="overflow-hidden rounded-2xl border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#151A1A]">
                 <div className="relative aspect-[16/10] w-full bg-[#EFEDE8] dark:bg-[#1D2424]">
                   {activePhotoSrc ? (
-                    <img
+                    <FitImage
                       src={activePhotoSrc}
                       alt={report.title}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
+                      backdrop="blur"
                     />
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#71717A]">
@@ -475,11 +475,10 @@ export function CaseDetailPage() {
                           }`}
                         >
                           {thumb && (
-                            <img
+                            <FitImage
                               src={thumb}
                               alt={`Thumbnail ${idx + 1}`}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
+                              backdrop="neutral"
                             />
                           )}
                         </button>
@@ -600,6 +599,44 @@ export function CaseDetailPage() {
                 </p>
               )}
 
+              {(report.type === "found" && report.custodyStatus) ||
+              (report.type === "lost" &&
+                (report.contactPreference || report.rewardOffered)) ? (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#52525B] dark:text-zinc-400">
+                  {report.type === "found" && report.custodyStatus && (
+                    <span>
+                      {report.custodyStatus === "handed_to_desk"
+                        ? `Turned in to desk${report.custodyLocation ? ` · ${report.custodyLocation}` : ""}`
+                        : "Kept safely by finder"}
+                    </span>
+                  )}
+                  {report.type === "lost" && report.contactPreference && (
+                    <span>
+                      Preferred handover:{" "}
+                      <span className="font-medium text-[#18181B] dark:text-zinc-200">
+                        {report.contactPreference === "in_app_chat"
+                          ? "In-app chat"
+                          : report.contactPreference === "public_meetup"
+                            ? "Public meetup"
+                            : "Desk drop-off"}
+                      </span>
+                    </span>
+                  )}
+                  {report.type === "lost" &&
+                    report.contactPreference &&
+                    report.rewardOffered && (
+                      <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">
+                        ·
+                      </span>
+                    )}
+                  {report.type === "lost" && report.rewardOffered && (
+                    <span className="font-semibold text-[#D44800] dark:text-orange-400">
+                      Reward: {report.rewardLabel || "Small thanks offered"}
+                    </span>
+                  )}
+                </div>
+              ) : null}
+
               {/* Primary CTA row */}
               {(showPrimaryCta || showSecondaryCta) && (
                 <div
@@ -630,8 +667,12 @@ export function CaseDetailPage() {
                       <ShieldCheck className="h-4 w-4 shrink-0" />
                       <span>
                         {report.verifiedByCurrentUser
-                          ? "Claim Submitted"
-                          : "Claim Item"}
+                          ? report.type === "lost"
+                            ? "Match Sent"
+                            : "Claim Submitted"
+                          : report.type === "lost"
+                            ? "I Found This"
+                            : "Claim Item"}
                       </span>
                     </button>
                   ) : null}
@@ -807,10 +848,12 @@ export function CaseDetailPage() {
                                   }
                                   className="group relative block w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] dark:border-[#272F2F] dark:bg-[#0E1111]"
                                 >
-                                  <img
+                                  <FitImage
                                     src={claim.proofPhotoUrl}
                                     alt={`Private proof from ${claim.claimantName}`}
-                                    className="h-36 w-full object-cover transition group-hover:opacity-95"
+                                    backdrop="blur"
+                                    className="h-36 w-full"
+                                    imgClassName="transition group-hover:opacity-95"
                                   />
                                   <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
                                     <ZoomIn className="h-3 w-3" />
@@ -1007,11 +1050,10 @@ export function CaseDetailPage() {
               <div className="overflow-hidden rounded-2xl border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#151A1A]">
                 <div className="relative aspect-[4/3] w-full bg-[#EFEDE8] dark:bg-[#1D2424]">
                   {activePhotoSrc ? (
-                    <img
+                    <FitImage
                       src={activePhotoSrc}
                       alt={report.title}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
+                      backdrop="blur"
                     />
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#71717A]">
@@ -1092,11 +1134,10 @@ export function CaseDetailPage() {
                           }`}
                         >
                           {thumb && (
-                            <img
+                            <FitImage
                               src={thumb}
                               alt={`Thumbnail ${idx + 1}`}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
+                              backdrop="neutral"
                             />
                           )}
                         </button>
@@ -1345,10 +1386,12 @@ export function CaseDetailPage() {
                                   }
                                   className="group relative block w-full overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] dark:border-[#272F2F] dark:bg-[#0E1111]"
                                 >
-                                  <img
+                                  <FitImage
                                     src={claim.proofPhotoUrl}
                                     alt={`Private proof from ${claim.claimantName}`}
-                                    className="h-36 w-full object-cover transition group-hover:opacity-95"
+                                    backdrop="blur"
+                                    className="h-36 w-full"
+                                    imgClassName="transition group-hover:opacity-95"
                                   />
                                   <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
                                     <ZoomIn className="h-3 w-3" />
@@ -1486,10 +1529,12 @@ export function CaseDetailPage() {
                                       }
                                       className="group relative block w-full overflow-hidden rounded-xl border border-emerald-200 bg-white dark:border-emerald-900/50 dark:bg-[#0E1111]"
                                     >
-                                      <img
+                                      <FitImage
                                         src={claim.handoverPhotoUrl}
                                         alt={`Handover security photo for ${claim.claimantName || "claimant"}`}
-                                        className="h-36 w-full object-cover transition group-hover:opacity-95"
+                                        backdrop="blur"
+                                        className="h-36 w-full"
+                                        imgClassName="transition group-hover:opacity-95"
                                       />
                                       <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
                                         <ZoomIn className="h-3 w-3" />
@@ -1688,10 +1733,12 @@ export function CaseDetailPage() {
                             }
                             className="group relative block w-full overflow-hidden rounded-xl border border-[#E4E1D8] dark:border-[#272F2F]"
                           >
-                            <img
+                            <FitImage
                               src={myClaim.proofPhotoUrl}
                               alt="Your private ownership proof"
-                              className="h-32 w-full object-cover transition group-hover:opacity-95"
+                              backdrop="blur"
+                              className="h-32 w-full"
+                              imgClassName="transition group-hover:opacity-95"
                             />
                             <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
                               <ZoomIn className="h-3 w-3" />
@@ -1732,10 +1779,12 @@ export function CaseDetailPage() {
                                 }
                                 className="group relative block w-full overflow-hidden rounded-xl border border-emerald-200 bg-white dark:border-emerald-900/50 dark:bg-[#0E1111]"
                               >
-                                <img
+                                <FitImage
                                   src={myClaim.handoverPhotoUrl}
                                   alt="Handover security record photo"
-                                  className="h-32 w-full object-cover transition group-hover:opacity-95"
+                                  backdrop="blur"
+                                  className="h-32 w-full"
+                                  imgClassName="transition group-hover:opacity-95"
                                 />
                                 <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[10px] font-semibold text-white">
                                   <ZoomIn className="h-3 w-3" />
@@ -1798,8 +1847,12 @@ export function CaseDetailPage() {
                 <ShieldCheck className="h-4 w-4 shrink-0" />
                 <span>
                   {report.verifiedByCurrentUser
-                    ? "Claim Submitted"
-                    : "Claim Item"}
+                    ? report.type === "lost"
+                      ? "Match Sent"
+                      : "Claim Submitted"
+                    : report.type === "lost"
+                      ? "I Found This"
+                      : "Claim Item"}
                 </span>
               </button>
             ) : null}
@@ -1855,11 +1908,10 @@ export function CaseDetailPage() {
           <div className="flex items-center gap-3 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-3 dark:border-[#272F2F] dark:bg-[#0F1414]">
             <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#EFEDE8] dark:bg-[#1D2424]">
               {thumbPhotoSrc ? (
-                <img
+                <FitImage
                   src={thumbPhotoSrc}
                   alt={report.title}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
+                  backdrop="neutral"
                 />
               ) : (
                 <div className="flex h-full w-full items-center justify-center text-[#71717A]">
@@ -1943,18 +1995,26 @@ export function CaseDetailPage() {
         </form>
       </ModalFrame>
 
-      {/* Claim & Ownership Verification Modal */}
+      {/* Claim & Ownership Verification / Found Match Modal */}
       <ModalFrame
         open={claimModalOpen}
         onClose={() => setClaimModalOpen(false)}
-        ariaLabel="Claim Item"
+        ariaLabel={report.type === "lost" ? "Report Found Match" : "Claim Item"}
         maxWidthClassName="max-w-md"
       >
         <div className="flex items-center justify-between border-b border-[#E4E1D8] px-5 py-4 dark:border-[#272F2F]">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-[#0F766E] dark:text-teal-400" />
+            <ShieldCheck
+              className={`h-4 w-4 ${
+                report.type === "lost"
+                  ? "text-[#D44800] dark:text-orange-400"
+                  : "text-[#0F766E] dark:text-teal-400"
+              }`}
+            />
             <h3 className="font-heading text-base font-bold text-[#18181B] dark:text-white">
-              Apply to Claim Item
+              {report.type === "lost"
+                ? "Report Found Match"
+                : "Apply to Claim Item"}
             </h3>
           </div>
           <button
@@ -1968,15 +2028,37 @@ export function CaseDetailPage() {
         </div>
 
         <form onSubmit={handleVerifySubmit} className="space-y-4 p-5">
-          <div>
-            <p className="text-xs font-medium text-[#71717A] dark:text-zinc-400">
-              Finder&apos;s verification question
-            </p>
-            <p className="mt-1 text-sm font-semibold leading-snug text-[#18181B] dark:text-white">
-              {report.verificationQuestion ||
-                "Describe a distinctive detail not shown in the photos."}
-            </p>
-          </div>
+          {report.type === "lost" ? (
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-[#71717A] dark:text-zinc-400">
+                Help return this item to the owner
+              </p>
+              <p className="text-sm font-semibold leading-snug text-[#18181B] dark:text-white">
+                Share where you found it and how you&apos;d like to hand it over.
+              </p>
+              {(report.contactPreference || report.rewardOffered) && (
+                <p className="pt-0.5 text-xs text-[#52525B] dark:text-zinc-400">
+                  {report.contactPreference === "public_meetup"
+                    ? "Owner prefers a public meetup"
+                    : report.contactPreference === "desk_dropoff"
+                      ? "Owner prefers a desk drop-off"
+                      : "Owner prefers in-app chat"}
+                  {report.rewardOffered &&
+                    ` · Reward: ${report.rewardLabel || "Small thanks offered"}`}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div>
+              <p className="text-xs font-medium text-[#71717A] dark:text-zinc-400">
+                Finder&apos;s verification question
+              </p>
+              <p className="mt-1 text-sm font-semibold leading-snug text-[#18181B] dark:text-white">
+                {report.verificationQuestion ||
+                  "Describe a distinctive detail not shown in the photos."}
+              </p>
+            </div>
+          )}
 
           {actionError && (
             <div className="rounded-xl border border-[#C2410C]/30 bg-[#FFF1EB] px-3.5 py-2.5 text-xs text-[#9A3412] dark:border-orange-900/50 dark:bg-[#2E160B] dark:text-orange-200">
@@ -1990,7 +2072,11 @@ export function CaseDetailPage() {
             autoFocus
             value={verifyAnswer}
             onChange={(e) => setVerifyAnswer(e.target.value)}
-            placeholder="Share a specific detail only the real owner would know (at least 6 characters)..."
+            placeholder={
+              report.type === "lost"
+                ? "Let the owner know where you found it and a safe time to meet (at least 6 characters)..."
+                : "Share a specific detail only the real owner would know (at least 6 characters)..."
+            }
             className="w-full resize-none rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#0F766E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0F1414] dark:text-white"
           />
 
@@ -2012,10 +2098,11 @@ export function CaseDetailPage() {
             {claimProof ? (
               <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/25 bg-white p-2 dark:border-teal-900/50 dark:bg-[#151A1A]">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <img
+                  <FitImage
                     src={claimProof.previewUrl}
                     alt="Selected private ownership proof"
-                    className="h-14 w-14 shrink-0 rounded-lg object-cover"
+                    backdrop="neutral"
+                    className="h-14 w-14 shrink-0 rounded-lg"
                   />
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#0F766E] dark:text-teal-300">
@@ -2073,7 +2160,11 @@ export function CaseDetailPage() {
             ) : (
               <ShieldCheck className="h-4 w-4" />
             )}
-            <span>Submit Claim &amp; Open Inbox</span>
+            <span>
+              {report.type === "lost"
+                ? "Send Match & Open Inbox"
+                : "Submit Claim & Open Inbox"}
+            </span>
           </button>
         </form>
       </ModalFrame>

@@ -15,6 +15,10 @@ test("lost reports share item details but redact precise and private fields", ()
     y: 230,
     routeZoneIds: ["private-route"],
     verificationQuestion: "What is inside the side pocket?",
+    privateProofNote: "Sticker with initials AB under flap",
+    contactPreference: "in_app_chat",
+    rewardOffered: true,
+    rewardLabel: "$20",
     verifiedByCurrentUser: true,
     claimStatus: "approved",
     handoverCode: "HND-12345678",
@@ -34,6 +38,10 @@ test("lost reports share item details but redact precise and private fields", ()
   assert.equal(report.locationNote, "Approximate area");
   assert.deepEqual(report.routeZoneIds, []);
   assert.equal(report.verificationQuestion, "");
+  assert.equal(report.privateProofNote, "");
+  assert.equal(report.contactPreference, "in_app_chat");
+  assert.equal(report.rewardOffered, true);
+  assert.equal(report.rewardLabel, "$20");
   assert.equal(report.verifiedByCurrentUser, false);
   assert.equal(report.claimStatus, "none");
   assert.equal(report.handoverCode, null);

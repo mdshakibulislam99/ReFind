@@ -12,6 +12,7 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
+import { FitImage } from "@/components/FitImage";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
 import { UserAvatar, resolveCounterpart } from "@/components/UserAvatar";
@@ -397,7 +398,7 @@ export function CaseChatPanel({
                             onClick={() => setZoomPhotoUrl(m.proofPhotoUrl!)}
                             className="group relative block overflow-hidden rounded-xl border border-black/10 bg-black/5 text-left dark:border-white/10"
                           >
-                            <img
+                            <FitImage
                               src={m.proofPhotoUrl}
                               alt={
                                 claim?.handoverPhotoUrl &&
@@ -405,7 +406,9 @@ export function CaseChatPanel({
                                   ? "Handover security photo"
                                   : "Private ownership proof"
                               }
-                              className="max-h-48 w-full max-w-[220px] object-cover transition group-hover:opacity-95"
+                              backdrop="blur"
+                              className="h-44 w-[220px] max-w-full"
+                              imgClassName="transition group-hover:opacity-95"
                             />
                             <div className="flex items-center justify-between gap-2 bg-black/65 px-2.5 py-1 text-[10px] font-medium text-white">
                               <span className="inline-flex items-center gap-1">
@@ -528,7 +531,7 @@ export function CaseChatPanel({
                           onClick={() => setZoomPhotoUrl(m.proofPhotoUrl!)}
                           className="group relative block overflow-hidden rounded-xl border border-black/10 bg-black/5 text-left dark:border-white/10"
                         >
-                          <img
+                          <FitImage
                             src={m.proofPhotoUrl}
                             alt={
                               claim?.handoverPhotoUrl &&
@@ -536,7 +539,9 @@ export function CaseChatPanel({
                                 ? "Handover security photo"
                                 : "Private ownership proof"
                             }
-                            className="max-h-48 w-full max-w-[240px] object-cover transition group-hover:opacity-95"
+                            backdrop="blur"
+                            className="h-44 w-[240px] max-w-full"
+                            imgClassName="transition group-hover:opacity-95"
                           />
                           <div className="flex items-center justify-between gap-2 bg-black/65 px-2.5 py-1 text-[10px] font-medium text-white">
                             <span className="inline-flex items-center gap-1">
@@ -623,10 +628,11 @@ export function CaseChatPanel({
           {stagedProof && (
             <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/25 bg-[#E6F4F1]/60 p-2 dark:border-teal-900/50 dark:bg-[#0B2E2B]/50">
               <div className="flex min-w-0 items-center gap-2.5">
-                <img
+                <FitImage
                   src={stagedProof.previewUrl}
                   alt="Staged private proof"
-                  className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                  backdrop="neutral"
+                  className="h-11 w-11 shrink-0 rounded-lg"
                 />
                 <div className="min-w-0">
                   <p className="flex items-center gap-1 text-xs font-semibold text-[#0F766E] dark:text-teal-300">

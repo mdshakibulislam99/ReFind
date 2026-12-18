@@ -1,16 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Building2,
   Camera,
   Check,
   ChevronDown,
   Clock,
   EyeOff,
+  Gift,
+  Handshake,
   Loader2,
   LocateFixed,
   Lock,
   MapPin,
+  MessageSquare,
   Package,
   PackageCheck,
   Plus,
@@ -18,6 +23,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
   X,
 } from "lucide-react";
 import {
@@ -25,11 +31,12 @@ import {
   getCategoryIcon,
 } from "@/components/CategoryPickerModal";
 import { DocumentBlurModal } from "@/components/DocumentBlurModal";
+import { FitImage } from "@/components/FitImage";
 import { InteractiveMap } from "@/components/InteractiveMap";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
-import { DEFAULT_CENTER } from "@/lib/geo";
+import { DEFAULT_CENTER, isCoordinateLabel } from "@/lib/geo";
 import { compressImageFile, getPhotoSrc } from "@/lib/matching";
 import {
   PRIVACY_BLUR_CATEGORIES,
@@ -41,16 +48,125 @@ import {
   ITEM_COLORS,
   categoryLabel,
   findItemColor,
+  type ContactPreference,
+  type CustodyStatus,
   type ItemCategory,
   type ItemPhoto,
   type ItemReport,
   type ReportType,
 } from "@/types/refind";
 
-const QUESTION_TEMPLATES = [
+const DEFAULT_QUESTION_TEMPLATES = [
   "What sticker, engraving, or scuff mark is on the item?",
-  "What items or cards are inside?",
-  "What lockscreen wallpaper or case design does it have?",
+  "What unique detail isn't visible in the photo?",
+  "Any specific wear, tag, or accessory attached to it?",
+];
+
+const CATEGORY_QUESTION_TEMPLATES: Partial<Record<ItemCategory, string[]>> = {
+  documents: [
+    "What are the last 3 digits or letters on the document?",
+    "Which organization, school, or year issued it?",
+    "What is printed on the back side not shown in the photo?",
+  ],
+  electronics: [
+    "What is the lockscreen wallpaper or profile name?",
+    "What sticker, engraving, or mark is on the back or case?",
+    "What are the last 4 characters of the serial number?",
+  ],
+  wallets: [
+    "Which cards or IDs are tucked inside?",
+    "What is inside the zipper or coin pocket?",
+    "Any small note, photo, or ticket kept inside?",
+  ],
+  bags: [
+    "What items are inside the main compartment or front pocket?",
+    "What color is the inner lining or zipper tag?",
+    "Any keychain, pin, or stain on the strap or bottom?",
+  ],
+  keysAndIds: [
+    "How many keys are on the ring and what charm is attached?",
+    "What color cap, label, or lanyard is attached?",
+    "What is the last 3 digits or issuer on the card/tag?",
+  ],
+  eyewear: [
+    "What brand or color is the case or cloth?",
+    "Is it prescription, blue-light, or tinted?",
+    "Any mark or loose hinge on the arms?",
+  ],
+  jewelry: [
+    "Is there an engraving or maker's mark inside?",
+    "What type of clasp or stone detail does it have?",
+    "Roughly what size or length is it?",
+  ],
+  clothing: [
+    "What size is printed on the inside tag?",
+    "Any name, label, or small mark inside the pocket?",
+    "What material detail or button is unique to it?",
+  ],
+  drinkware: [
+    "What sticker, dent, or writing is on the bottle?",
+    "What color is the lid or inside straw/ring?",
+    "Any mark or initials on the bottom?",
+  ],
+  umbrellas: [
+    "What color or material is the handle/strap?",
+    "Any print or tag inside the canopy?",
+    "What type of sleeve or button does it have?",
+  ],
+  books: [
+    "Is there a name, bookmark, or note inside the cover?",
+    "Which page has writing, highlights, or tabs?",
+    "Any sticker or crease on the back cover?",
+  ],
+  sports: [
+    "What size, grip color, or marking is on it?",
+    "Any initials or tape wrapped around it?",
+    "What brand detail or scuff identifies yours?",
+  ],
+  pets: [
+    "What text or number is engraved on the collar tag?",
+    "Any distinct marking, paw color, or harness detail?",
+    "What name does the pet respond to?",
+  ],
+  medical: [
+    "What name, pharmacy, or pouch color is on the case?",
+    "What items are stored inside the pouch?",
+    "Any unique label or note attached?",
+  ],
+  accessories: [
+    "Any engraving, scratch, or extra charm attached?",
+    "What unique detail is on the clasp or strap?",
+    "What else was kept with or inside it?",
+  ],
+};
+
+function getQuestionTemplates(category: ItemCategory | null): string[] {
+  if (category && CATEGORY_QUESTION_TEMPLATES[category]) {
+    return CATEGORY_QUESTION_TEMPLATES[category]!;
+  }
+  return DEFAULT_QUESTION_TEMPLATES;
+}
+
+const CONTACT_OPTIONS: ReadonlyArray<{
+  value: ContactPreference;
+  label: string;
+  desc: string;
+}> = [
+  {
+    value: "in_app_chat",
+    label: "In-app chat",
+    desc: "Safest — coordinate privately inside ReFind",
+  },
+  {
+    value: "public_meetup",
+    label: "Public meetup",
+    desc: "Meet at a busy nearby landmark or café",
+  },
+  {
+    value: "desk_dropoff",
+    label: "Desk drop-off",
+    desc: "Finder can leave it at a security or front desk",
+  },
 ];
 
 const TIME_PRESETS = [
@@ -59,24 +175,6 @@ const TIME_PRESETS = [
   { label: "6h ago", fullLabel: "~6 hours ago", value: 6 },
   { label: "Yesterday", fullLabel: "Yesterday", value: 24 },
   { label: "3d ago", fullLabel: "3 days ago", value: 72 },
-] as const;
-
-const WIZARD_STEPS = [
-  {
-    id: 0,
-    title: "Item details",
-    icon: Package,
-  },
-  {
-    id: 1,
-    title: "Location",
-    icon: MapPin,
-  },
-  {
-    id: 2,
-    title: "Verification",
-    icon: ShieldCheck,
-  },
 ] as const;
 
 export function ReportModal() {
@@ -123,8 +221,8 @@ function ReportModalInner({
     editingReport?.type ?? initialType,
   );
   const [title, setTitle] = useState(editingReport?.title ?? "");
-  const [category, setCategory] = useState<ItemCategory>(
-    editingReport?.category ?? "electronics",
+  const [category, setCategory] = useState<ItemCategory | null>(
+    editingReport?.category ?? null,
   );
   const [colorName, setColorName] = useState(
     editingReport?.colorName ?? "Black",
@@ -160,34 +258,130 @@ function ReportModalInner({
       : null,
   );
   const [locationNote, setLocationNote] = useState(
-    editingReport?.locationNote ?? "",
+    editingReport?.locationNote && !isCoordinateLabel(editingReport.locationNote)
+      ? editingReport.locationNote
+      : "",
   );
+  const lastAutoLocationRef = useRef<string>("");
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [hoursAgo, setHoursAgo] = useState(2);
 
+  useEffect(() => {
+    const el = scrollBodyRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    const raf = requestAnimationFrame(() => {
+      if (scrollBodyRef.current) {
+        scrollBodyRef.current.scrollTop = 0;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [step]);
+
   const [verificationQuestion, setVerificationQuestion] = useState(
-    editingReport?.verificationQuestion ?? "",
+    editingReport?.type === "lost" ? "" : editingReport?.verificationQuestion ?? "",
+  );
+  const [custodyStatus, setCustodyStatus] = useState<CustodyStatus>(
+    editingReport?.custodyStatus ?? "with_finder",
+  );
+  const [custodyLocation, setCustodyLocation] = useState(
+    editingReport?.custodyLocation ?? "",
+  );
+  const [contactPreference, setContactPreference] = useState<ContactPreference>(
+    editingReport?.contactPreference ?? "in_app_chat",
+  );
+  const [rewardOffered, setRewardOffered] = useState(
+    editingReport?.rewardOffered ?? false,
+  );
+  const [rewardLabel, setRewardLabel] = useState(
+    editingReport?.rewardLabel ?? "",
+  );
+  const [privateProofNote, setPrivateProofNote] = useState(
+    editingReport?.privateProofNote ??
+      (editingReport?.type === "lost" ? editingReport.verificationQuestion : ""),
   );
   const [uploadingCount, setUploadingCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [publishStage, setPublishStage] = useState<
+    "idle" | "blurring" | "posting" | "done"
+  >("idle");
+  const [publishProgress, setPublishProgress] = useState(0);
+  const [blurProgress, setBlurProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [hasBlurStep, setHasBlurStep] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [topNotice, setTopNotice] = useState<string | null>(null);
+  const topNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
-  const [protectedFailedIndices, setProtectedFailedIndices] = useState<
-    Set<number>
-  >(new Set());
-  // Private in-memory buffer ONLY for retrying a failed backend AI blur (never rendered or submitted).
-  const privateRetryOriginalsRef = useRef<Map<number, string>>(new Map());
 
   useEffect(() => {
-    const retryMap = privateRetryOriginalsRef.current;
     return () => {
-      retryMap.clear();
+      if (topNoticeTimerRef.current) {
+        clearTimeout(topNoticeTimerRef.current);
+      }
     };
   }, []);
 
+  // Smoothly creep progress toward 95%, hold there if the server needs more time,
+  // and snap instantly to 100% when publishing finishes.
+  useEffect(() => {
+    if (publishStage === "idle") {
+      setPublishProgress(0);
+      return;
+    }
+    if (publishStage === "done") {
+      setPublishProgress(100);
+      return;
+    }
+
+    const interval = setInterval(() => {
+      setPublishProgress((prev) => {
+        if (prev >= 95) return 95;
+        const targetCap = publishStage === "blurring" ? 64 : 95;
+        if (prev >= targetCap) return prev;
+        const remaining = targetCap - prev;
+        const rate = publishStage === "blurring" ? 0.045 : 0.058;
+        const step = Math.max(0.22, remaining * rate);
+        return Math.min(targetCap, Math.round((prev + step) * 10) / 10);
+      });
+    }, 180);
+
+    return () => clearInterval(interval);
+  }, [publishStage]);
+
+  function dismissTopNotice() {
+    if (topNoticeTimerRef.current) {
+      clearTimeout(topNoticeTimerRef.current);
+      topNoticeTimerRef.current = null;
+    }
+    setTopNotice(null);
+  }
+
+  function showValidationError(message: string) {
+    setError(message);
+    setTopNotice(message);
+    if (topNoticeTimerRef.current) {
+      clearTimeout(topNoticeTimerRef.current);
+    }
+    topNoticeTimerRef.current = setTimeout(() => {
+      setTopNotice(null);
+      topNoticeTimerRef.current = null;
+    }, 3600);
+  }
+
   const isLost = type === "lost";
-  const shouldAutoPrivacyBlur = PRIVACY_BLUR_CATEGORIES.has(category);
+  const shouldAutoPrivacyBlur =
+    category !== null && PRIVACY_BLUR_CATEGORIES.has(category);
   const isPrivacyScanning = scanningIndices.size > 0;
   const isUploadingPhotos = uploadingCount > 0;
+  const pendingBlurCount = shouldAutoPrivacyBlur
+    ? photos.filter(
+        (_, idx) =>
+          rawPhotoUrls.has(idx) && !privacyScans.has(idx),
+      ).length
+    : 0;
   const accentBtnClass = isLost
     ? "bg-[#D44800] hover:bg-[#B83E00] dark:bg-orange-600 dark:hover:bg-orange-500"
     : "bg-[#0F766E] hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500";
@@ -218,13 +412,6 @@ function ReportModalInner({
     originalDataUrl: string,
   ): Promise<DocumentPrivacyScan | null> {
     setPrivacyWarning(null);
-    privateRetryOriginalsRef.current.set(idx, originalDataUrl);
-    setProtectedFailedIndices((prev) => {
-      if (!prev.has(idx)) return prev;
-      const next = new Set(prev);
-      next.delete(idx);
-      return next;
-    });
     setScanningIndices((prev) => {
       const next = new Set(prev);
       next.add(idx);
@@ -236,8 +423,6 @@ function ReportModalInner({
       const result = await redactDocumentImageViaBackend(originalDataUrl);
       const { scan, dataUrl: blurredDataUrl, blob: blurredBlob } = result;
 
-      // Never expose the unblurred original in frontend state or the blur editor for ID categories
-      privateRetryOriginalsRef.current.delete(idx);
       setPrivacyScans((prev) => {
         const next = new Map(prev);
         next.set(idx, scan);
@@ -261,44 +446,17 @@ function ReportModalInner({
       });
       setRawPhotoUrls((prev) => {
         const next = new Map(prev);
-        // Store the blurred output so even "Adjust Blur" never exposes the original ID photo
+        // Replace with blurred output so "Adjust Blur" never exposes the original after AI protection
         next.set(idx, blurredDataUrl);
         return next;
       });
 
       return scan;
     } catch (err) {
-      // Keep the slot blank/hidden so the unblurred ID photo is NEVER revealed in the frontend
-      setProtectedFailedIndices((prev) => {
-        const next = new Set(prev);
-        next.add(idx);
-        return next;
-      });
-      setPhotos((prev) =>
-        prev.map((item, i) =>
-          i === idx
-            ? {
-                ...item,
-                label: "Privacy protection required",
-                previewDataUrl: undefined,
-              }
-            : item,
-        ),
-      );
-      setPhotoBlobs((prev) => {
-        const next = new Map(prev);
-        next.delete(idx);
-        return next;
-      });
-      setRawPhotoUrls((prev) => {
-        const next = new Map(prev);
-        next.delete(idx);
-        return next;
-      });
       setPrivacyWarning(
         err instanceof Error
-          ? `${err.message} For your privacy, the unblurred ID photo stays hidden. Tap Retry or remove it.`
-          : "AI privacy blur failed. For your privacy, the unblurred ID photo stays hidden. Tap Retry or remove it.",
+          ? err.message
+          : "AI privacy blur failed. Please try again or use the Blur tool manually.",
       );
       return null;
     } finally {
@@ -310,42 +468,12 @@ function ReportModalInner({
     }
   }
 
-  function triggerScanForExistingPhotos(
-    _nextType: ReportType,
-    nextCategory: ItemCategory,
-  ) {
-    if (!PRIVACY_BLUR_CATEGORIES.has(nextCategory)) {
-      return;
-    }
-    for (const [idx, rawUrl] of rawPhotoUrls.entries()) {
-      if (!privacyScans.has(idx) && !scanningIndices.has(idx)) {
-        // Immediately hide unblurred preview before backend AI redaction completes
-        setPhotos((prev) =>
-          prev.map((item, i) =>
-            i === idx
-              ? {
-                  ...item,
-                  label: "Securing ID photo...",
-                  previewDataUrl: undefined,
-                }
-              : item,
-          ),
-        );
-        setPhotoBlobs((prev) => {
-          const next = new Map(prev);
-          next.delete(idx);
-          return next;
-        });
-        void runSmartPrivacyScan(idx, rawUrl);
-      }
-    }
-  }
-
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
     if (files.length === 0) return;
     setError(null);
+    setPrivacyWarning(null);
 
     const remaining = 4 - photos.length;
     const selected = files.slice(0, remaining);
@@ -362,37 +490,25 @@ function ReportModalInner({
         const idx = currentIndex;
         currentIndex += 1;
         const { blob, dataUrl } = await compressImageFile(file);
-        if (shouldAutoPrivacyBlur) {
-          // For ID/document categories: NEVER display or attach the unblurred original in frontend.
-          // Reserve a protected placeholder slot until backend AI returns the blurred photo.
-          setPhotos((prev) => [
-            ...prev,
-            {
-              label: "Securing ID photo...",
-            },
-          ]);
-          setUploadingCount((prev) => Math.max(0, prev - 1));
-          void runSmartPrivacyScan(idx, dataUrl);
-        } else {
-          setPhotos((prev) => [
-            ...prev,
-            {
-              label: `${type === "lost" ? "Lost" : "Found"} item photo`,
-              previewDataUrl: dataUrl,
-            },
-          ]);
-          setPhotoBlobs((prev) => {
-            const next = new Map(prev);
-            next.set(idx, blob);
-            return next;
-          });
-          setRawPhotoUrls((prev) => {
-            const next = new Map(prev);
-            next.set(idx, dataUrl);
-            return next;
-          });
-          setUploadingCount((prev) => Math.max(0, prev - 1));
-        }
+        // Keep uploads instant; for ID/document categories, AI privacy blur runs automatically on publish
+        setPhotos((prev) => [
+          ...prev,
+          {
+            label: `${type === "lost" ? "Lost" : "Found"} item photo`,
+            previewDataUrl: dataUrl,
+          },
+        ]);
+        setPhotoBlobs((prev) => {
+          const next = new Map(prev);
+          next.set(idx, blob);
+          return next;
+        });
+        setRawPhotoUrls((prev) => {
+          const next = new Map(prev);
+          next.set(idx, dataUrl);
+          return next;
+        });
+        setUploadingCount((prev) => Math.max(0, prev - 1));
       }
     } catch (err) {
       setError(
@@ -431,52 +547,38 @@ function ReportModalInner({
       }
       return next;
     });
-    setProtectedFailedIndices((prev) => {
-      const next = new Set<number>();
-      for (const k of prev.values()) {
-        if (k < index) next.add(k);
-        else if (k > index) next.add(k - 1);
-      }
-      return next;
-    });
-    const shiftedRetry = new Map<number, string>();
-    for (const [k, v] of privateRetryOriginalsRef.current.entries()) {
-      if (k < index) shiftedRetry.set(k, v);
-      else if (k > index) shiftedRetry.set(k - 1, v);
-    }
-    privateRetryOriginalsRef.current = shiftedRetry;
   }
 
   function validateStep(current: number): boolean {
     setError(null);
     if (current === 0) {
       if (isUploadingPhotos) {
-        setError("Please wait a moment while your photos finish uploading.");
+        showValidationError(
+          "Please wait a moment while your photos finish uploading.",
+        );
         return false;
       }
       if (isPrivacyScanning) {
-        setError(
+        showValidationError(
           "Please wait a moment while AI finishes blurring sensitive document details.",
         );
         return false;
       }
-      if (protectedFailedIndices.size > 0) {
-        setError(
-          "Retry or remove the ID photo that could not be blurred before continuing.",
+      if (title.trim().length < 3) {
+        showValidationError(
+          "Give the item a short descriptive title (at least 3 characters).",
         );
         return false;
       }
-      if (title.trim().length < 3) {
-        setError(
-          "Give the item a short descriptive title (at least 3 characters).",
-        );
+      if (!category) {
+        showValidationError("Select a category for this item.");
         return false;
       }
       return true;
     }
     if (current === 1) {
       if (!pickedPoint) {
-        setError(
+        showValidationError(
           "Click on the map, use your current location, or search a place to mark the area.",
         );
         return false;
@@ -484,9 +586,9 @@ function ReportModalInner({
       return true;
     }
     if (current === 2) {
-      if (verificationQuestion.trim().length < 6) {
-        setError(
-          "Add a verification question (at least 6 characters) to prevent false claims.",
+      if (type === "found" && verificationQuestion.trim().length < 6) {
+        showValidationError(
+          "Add an ownership question (at least 6 characters) to prevent false claims.",
         );
         return false;
       }
@@ -498,6 +600,7 @@ function ReportModalInner({
     if (targetStep === step) return;
     if (targetStep < step) {
       setError(null);
+      dismissTopNotice();
       setStep(targetStep);
       return;
     }
@@ -508,33 +611,109 @@ function ReportModalInner({
   }
 
   async function handleSubmit() {
+    if (!category) {
+      setStep(0);
+      showValidationError("Select a category for this item.");
+      return;
+    }
     if (!validateStep(2)) return;
     if (isUploadingPhotos) {
-      setError("Please wait while your photos finish uploading.");
+      showValidationError("Please wait while your photos finish uploading.");
       return;
     }
     if (isPrivacyScanning) {
-      setError(
+      showValidationError(
         "Please wait while AI finishes protecting sensitive document fields.",
-      );
-      return;
-    }
-    if (protectedFailedIndices.size > 0) {
-      setError(
-        "Retry or remove the ID photo that could not be blurred before publishing.",
       );
       return;
     }
     if (user.isGuest && isSupabaseConfigured) {
       setAuthModalOpen(true);
-      setError("Sign in or create an account to publish reports.");
+      showValidationError("Sign in or create an account to publish reports.");
       return;
     }
 
     setSubmitting(true);
     setError(null);
+    setPrivacyWarning(null);
 
     try {
+      let finalPhotos = photos;
+      let finalPhotoBlobs = new Map(photoBlobs);
+
+      // Run AI document privacy blur right at publish time so uploading stays instant
+      const indicesToBlur = shouldAutoPrivacyBlur
+        ? photos
+            .map((_, idx) => idx)
+            .filter(
+              (idx) => rawPhotoUrls.has(idx) && !privacyScans.has(idx),
+            )
+        : [];
+
+      if (indicesToBlur.length > 0) {
+        setHasBlurStep(true);
+        setPublishStage("blurring");
+        setPublishProgress(6);
+        setBlurProgress({ current: 0, total: indicesToBlur.length });
+
+        const nextPhotos = [...photos];
+        const nextRawUrls = new Map(rawPhotoUrls);
+        const nextScans = new Map(privacyScans);
+
+        for (let stepIdx = 0; stepIdx < indicesToBlur.length; stepIdx++) {
+          const photoIdx = indicesToBlur[stepIdx];
+          const originalDataUrl = nextRawUrls.get(photoIdx);
+          if (!originalDataUrl) continue;
+
+          setBlurProgress({
+            current: stepIdx + 1,
+            total: indicesToBlur.length,
+          });
+
+          try {
+            const {
+              scan,
+              dataUrl: blurredDataUrl,
+              blob: blurredBlob,
+            } = await redactDocumentImageViaBackend(originalDataUrl);
+
+            nextScans.set(photoIdx, scan);
+            nextPhotos[photoIdx] = {
+              ...nextPhotos[photoIdx],
+              label: `Privacy-protected ${scan.documentType}`,
+              previewDataUrl: blurredDataUrl,
+            };
+            finalPhotoBlobs.set(photoIdx, blurredBlob);
+            // Replace raw URL with blurred output so "Adjust Blur" never exposes the original afterward
+            nextRawUrls.set(photoIdx, blurredDataUrl);
+
+            // Persist completed photo blur immediately so retrying publish skips already-protected photos
+            setPrivacyScans(new Map(nextScans));
+            setPhotos([...nextPhotos]);
+            setPhotoBlobs(new Map(finalPhotoBlobs));
+            setRawPhotoUrls(new Map(nextRawUrls));
+            const floorPct = Math.round(
+              ((stepIdx + 1) / indicesToBlur.length) * 60,
+            );
+            setPublishProgress((prev) => Math.max(prev, floorPct));
+          } catch (blurErr) {
+            const msg =
+              blurErr instanceof Error
+                ? blurErr.message
+                : "AI privacy blur could not process this ID photo.";
+            throw new Error(
+              `${msg} For your privacy, the unblurred photo was not published. Please try again or use the Blur tool on Step 1.`,
+            );
+          }
+        }
+
+        finalPhotos = nextPhotos;
+      }
+
+      setPublishStage("posting");
+      setPublishProgress((prev) => Math.max(prev, indicesToBlur.length > 0 ? 64 : 8));
+      setBlurProgress(null);
+
       const colorMeta = findItemColor(colorName);
       const nowIso = new Date().toISOString();
       const occurredIso =
@@ -558,7 +737,7 @@ function ReportModalInner({
         colorValue: colorMeta.argb,
         brand: brand.trim() || "Unbranded",
         description: description.trim(),
-        photos,
+        photos: finalPhotos,
         visualTags: [
           category,
           colorMeta.name.toLowerCase(),
@@ -577,7 +756,25 @@ function ReportModalInner({
         reporterName: user.isGuest ? "You" : user.name,
         reporterId: user.id,
         isMine: true,
-        verificationQuestion: verificationQuestion.trim(),
+        verificationQuestion:
+          type === "found" ? verificationQuestion.trim() : "",
+        custodyStatus: type === "found" ? custodyStatus : undefined,
+        custodyLocation:
+          type === "found" &&
+          custodyStatus === "handed_to_desk" &&
+          custodyLocation.trim()
+            ? custodyLocation.trim()
+            : undefined,
+        contactPreference: type === "lost" ? contactPreference : undefined,
+        rewardOffered: type === "lost" ? rewardOffered : undefined,
+        rewardLabel:
+          type === "lost" && rewardOffered
+            ? rewardLabel.trim() || "Small thanks offered"
+            : undefined,
+        privateProofNote:
+          type === "lost" && privateProofNote.trim()
+            ? privateProofNote.trim()
+            : undefined,
         verifiedByCurrentUser: editingReport?.verifiedByCurrentUser ?? false,
         claimStatus: editingReport?.claimStatus ?? "none",
         handoverCode: editingReport?.handoverCode ?? null,
@@ -585,26 +782,65 @@ function ReportModalInner({
         messages: editingReport?.messages ?? [],
       };
 
-      await createOrUpdateReport(report, photoBlobs);
+      await createOrUpdateReport(report, finalPhotoBlobs);
+      setPublishStage("done");
+      setPublishProgress(100);
+      await new Promise<void>((resolve) => setTimeout(resolve, 360));
       showToast(
         editingReport ? "Report updated" : "Report published to ReFind",
         "success",
       );
       closeReportModal();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save report.");
+      showValidationError(
+        err instanceof Error ? err.message : "Could not save report.",
+      );
     } finally {
       setSubmitting(false);
+      setPublishStage("idle");
+      setPublishProgress(0);
+      setBlurProgress(null);
+      setHasBlurStep(false);
     }
   }
 
   const coverThumb = getPhotoSrc(photos[0]);
-  const SelectedCategoryIcon = getCategoryIcon(category);
+  const SelectedCategoryIcon = getCategoryIcon(category ?? "all");
+  const questionTemplates = getQuestionTemplates(category);
+  const wizardSteps = [
+    { id: 0, title: "Item details", icon: Package },
+    { id: 1, title: "Location", icon: MapPin },
+    {
+      id: 2,
+      title: isLost ? "Recovery" : "Ownership",
+      icon: isLost ? Handshake : ShieldCheck,
+    },
+  ] as const;
 
   return (
-    <ModalFrame
-      open
-      onClose={() => {
+    <>
+      {topNotice && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-4 left-1/2 z-[80] flex w-[calc(100%-24px)] max-w-md -translate-x-1/2 items-start gap-2.5 rounded-2xl border border-[#C2410C]/35 bg-[#FFF1EB]/95 px-4 py-3 text-[13px] font-semibold text-[#9A3412] shadow-xl backdrop-blur-md transition dark:border-orange-800/75 dark:bg-[#2E160B]/95 dark:text-orange-100"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#D44800] dark:text-orange-400" />
+          <span className="min-w-0 flex-1 leading-snug">{topNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={dismissTopNotice}
+            className="shrink-0 rounded-md p-0.5 text-[#9A3412]/70 transition hover:bg-[#D44800]/10 hover:text-[#9A3412] dark:text-orange-200/70 dark:hover:bg-orange-400/10 dark:hover:text-orange-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      <ModalFrame
+        open
+        onClose={() => {
+        if (submitting) return;
         if (categoryPickerOpen) {
           setCategoryPickerOpen(false);
           return;
@@ -623,7 +859,7 @@ function ReportModalInner({
       maxWidthClassName="max-w-lg sm:max-w-xl"
       roundedClassName="rounded-[28px]"
     >
-      <div className="flex max-h-[90vh] flex-col bg-white dark:bg-[#151A1A]">
+      <div className="relative flex max-h-[90vh] flex-col bg-white dark:bg-[#151A1A]">
         {/* Clean Header */}
         <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-3.5 sm:px-7 sm:pt-6">
           <div className="min-w-0">
@@ -672,10 +908,7 @@ function ReportModalInner({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setType("found");
-                triggerScanForExistingPhotos("found", category);
-              }}
+              onClick={() => setType("found")}
               className={`flex h-11 items-center justify-center gap-2 rounded-xl px-3 text-[14px] font-bold transition ${
                 !isLost
                   ? "bg-[#0F766E] text-white shadow-[0_6px_16px_-6px_rgba(15,118,110,0.55)] dark:bg-teal-600"
@@ -694,7 +927,7 @@ function ReportModalInner({
           className="px-5 pt-4 pb-2 sm:px-7"
         >
           <ol className="flex items-start justify-between">
-            {WIZARD_STEPS.map((item, idx) => {
+            {wizardSteps.map((item, idx) => {
               const Icon = item.icon;
               const isCurrent = step === idx;
               const isComplete = step > idx;
@@ -735,7 +968,7 @@ function ReportModalInner({
                       </span>
                     </button>
                   </li>
-                  {idx < WIZARD_STEPS.length - 1 && (
+                  {idx < wizardSteps.length - 1 && (
                     <li
                       aria-hidden="true"
                       className="flex flex-1 items-center px-2 pt-[17px]"
@@ -756,7 +989,10 @@ function ReportModalInner({
         </nav>
 
         {/* Scrollable Step Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-7">
+        <div
+          ref={scrollBodyRef}
+          className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-7"
+        >
           {user.isGuest && isSupabaseConfigured && (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/20 bg-[#E6F4F1]/70 px-4 py-3 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-200">
               <span>
@@ -839,7 +1075,6 @@ function ReportModalInner({
                     {photos.map((p, idx) => {
                       const src = getPhotoSrc(p);
                       const isScanning = scanningIndices.has(idx);
-                      const isFailedProtected = protectedFailedIndices.has(idx);
                       const scan = privacyScans.get(idx);
                       const activeBlurCount =
                         scan?.regions.filter((r) => r.enabled).length ?? 0;
@@ -854,11 +1089,10 @@ function ReportModalInner({
                           className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-[#272F2F] dark:bg-[#1D2424]"
                         >
                           {src && !isScanning && (
-                            <img
+                            <FitImage
                               src={src}
                               alt={`Upload preview ${idx + 1}`}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
+                              backdrop="blur"
                             />
                           )}
 
@@ -871,26 +1105,11 @@ function ReportModalInner({
                             </div>
                           )}
 
-                          {!isScanning && isFailedProtected && !src && (
-                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#2E160B] px-2 text-center text-orange-100">
-                              <Lock className="h-4 w-4 text-orange-300" />
-                              <span className="text-[10px] font-semibold leading-tight">
-                                Hidden until blurred
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const retryRaw =
-                                    privateRetryOriginalsRef.current.get(idx);
-                                  if (retryRaw) {
-                                    void runSmartPrivacyScan(idx, retryRaw);
-                                  }
-                                }}
-                                className="mt-0.5 rounded-md bg-orange-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-orange-500"
-                              >
-                                Retry
-                              </button>
-                            </div>
+                          {!isScanning && shouldAutoPrivacyBlur && !scan && src && (
+                            <span className="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-zinc-950/75 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-2xs">
+                              <ShieldCheck className="h-2.5 w-2.5 text-teal-300" />
+                              <span>Blur on post</span>
+                            </span>
                           )}
 
                           {!isScanning && isAiProtected && (
@@ -971,13 +1190,14 @@ function ReportModalInner({
                       <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F766E] dark:text-teal-300" />
                       <div className="min-w-0 flex-1 space-y-1">
                         <p className="font-semibold text-[#0F766E] dark:text-teal-200">
-                          Smart ID &amp; Document Privacy Blur Active
+                          Smart ID &amp; Document Privacy Blur on Publish
                         </p>
                         <p className="text-[11px] leading-relaxed text-[#18181B]/80 dark:text-zinc-300">
-                          Original ID photos stay private in the backend and are
-                          never shown here. AI blurs sensitive codes, numbers,
-                          and personal info while keeping the face photo &amp;
-                          name clear, then downloads only the protected image.
+                          Upload now and finish the steps quickly. When you
+                          publish, AI automatically blurs sensitive codes, ID
+                          numbers, and personal info while keeping the face
+                          photo &amp; name clear. You can also tap &ldquo;Blur&rdquo;
+                          anytime to adjust manually first.
                         </p>
                         {Array.from(privacyScans.entries()).map(
                           ([idx, scan]) => {
@@ -1055,7 +1275,7 @@ function ReportModalInner({
                       htmlFor="report-category"
                       className="mb-1.5 block text-[14.5px] font-bold text-[#0F172A] dark:text-zinc-100"
                     >
-                      Category
+                      Category <span className="text-[#EF4444]">*</span>
                     </label>
                     <button
                       id="report-category"
@@ -1063,14 +1283,22 @@ function ReportModalInner({
                       aria-haspopup="dialog"
                       aria-expanded={categoryPickerOpen}
                       onClick={() => setCategoryPickerOpen(true)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-2xl border border-[#DCE0E5] bg-white px-4 py-3 text-left text-[15px] font-medium text-[#0F172A] outline-none transition hover:border-zinc-300 dark:border-[#2C3535] dark:bg-[#0E1111] dark:text-white dark:hover:border-zinc-600 ${accentFocusClass}`}
+                      className={`flex w-full items-center justify-between gap-2 rounded-2xl border border-[#DCE0E5] bg-white px-4 py-3 text-left text-[15px] font-medium outline-none transition hover:border-zinc-300 dark:border-[#2C3535] dark:bg-[#0E1111] dark:hover:border-zinc-600 ${accentFocusClass} ${
+                        category
+                          ? "text-[#0F172A] dark:text-white"
+                          : "text-[#71717A] dark:text-zinc-500"
+                      }`}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
                         <SelectedCategoryIcon
-                          className={`h-4.5 w-4.5 shrink-0 ${accentStepTextClass}`}
+                          className={`h-4.5 w-4.5 shrink-0 ${
+                            category
+                              ? accentStepTextClass
+                              : "text-zinc-400 dark:text-zinc-500"
+                          }`}
                         />
                         <span className="truncate">
-                          {categoryLabel(category)}
+                          {category ? categoryLabel(category) : "Select category"}
                         </span>
                       </span>
                       <ChevronDown className="h-4.5 w-4.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
@@ -1173,12 +1401,12 @@ function ReportModalInner({
           {step === 1 && (
             <div className="space-y-5">
               <div className="space-y-2.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    Pin approximate area <span className="text-[#C2410C]">*</span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {userLocation && !pickedPoint && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Pin approximate area <span className="text-[#C2410C]">*</span>
+                    </span>
+                    {userLocation && !pickedPoint ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -1186,22 +1414,37 @@ function ReportModalInner({
                             lat: userLocation.lat,
                             lng: userLocation.lng,
                           });
-                          if (!locationNote.trim() && userLocation.label) {
-                            setLocationNote(userLocation.label);
+                          const clean =
+                            userLocation.label &&
+                            !isCoordinateLabel(userLocation.label)
+                              ? userLocation.label.trim()
+                              : "";
+                          if (clean && !locationNote.trim()) {
+                            setLocationNote(clean);
+                            lastAutoLocationRef.current = clean;
                           }
                         }}
-                        className="inline-flex items-center gap-1 rounded-md bg-[#E6F4F1] px-2 py-0.5 text-[11px] font-semibold text-[#0F766E] transition hover:bg-[#D2ECE6] dark:bg-[#0B2E2B] dark:text-teal-300"
+                        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E6F4F1] px-2.5 py-1 text-[11px] font-semibold text-[#0F766E] transition hover:bg-[#D2ECE6] dark:bg-[#0B2E2B] dark:text-teal-300"
                       >
-                        <LocateFixed className="h-3 w-3" />
+                        <LocateFixed className="h-3 w-3 shrink-0" />
                         <span>Use my location</span>
                       </button>
+                    ) : (
+                      <span className="min-w-0 truncate text-right text-xs text-zinc-500 dark:text-zinc-400">
+                        {pickedPoint
+                          ? locationNote.trim() &&
+                            !isCoordinateLabel(locationNote.trim())
+                            ? locationNote.trim()
+                            : "Location pinned"
+                          : "Click map or tap GPS icon"}
+                      </span>
                     )}
-                    <span className="tabular-nums text-xs text-zinc-500 dark:text-zinc-400">
-                      {pickedPoint
-                        ? `${pickedPoint.lat.toFixed(4)}, ${pickedPoint.lng.toFixed(4)}`
-                        : "Click map or tap GPS icon"}
-                    </span>
                   </div>
+                  {userLocation && !pickedPoint && (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Click the map to pin a spot, or use your current location.
+                    </p>
+                  )}
                 </div>
 
                 {!userLocation &&
@@ -1224,10 +1467,18 @@ function ReportModalInner({
                           setEnablingLocation(false);
                           if (loc) {
                             setPickedPoint({ lat: loc.lat, lng: loc.lng });
-                            if (!locationNote.trim() && loc.label) {
-                              setLocationNote(loc.label);
+                            const clean =
+                              loc.label && !isCoordinateLabel(loc.label)
+                                ? loc.label.trim()
+                                : "";
+                            if (clean && !locationNote.trim()) {
+                              setLocationNote(clean);
+                              lastAutoLocationRef.current = clean;
                             }
-                            showToast(`Pinned: ${loc.label}`, "success");
+                            showToast(
+                              clean ? `Pinned: ${clean}` : "Location pinned",
+                              "success",
+                            );
                           } else {
                             showToast(
                               "Location permission blocked — search or tap the map to pin",
@@ -1254,11 +1505,32 @@ function ReportModalInner({
                   heightClassName="h-60 sm:h-64"
                   onMapClick={(pt) => {
                     setPickedPoint({ lat: pt.lat, lng: pt.lng });
-                    if (!locationNote.trim()) {
-                      setLocationNote(pt.label);
+                    const cleanLabel = pt.label.trim();
+                    const isRealName =
+                      cleanLabel.length > 0 && !isCoordinateLabel(cleanLabel);
+
+                    if (isRealName) {
+                      setLocationNote((prev) => {
+                        const trimmed = prev.trim();
+                        const canReplace =
+                          !trimmed ||
+                          isCoordinateLabel(trimmed) ||
+                          trimmed === "My current location" ||
+                          trimmed === "Marked location" ||
+                          trimmed === "Selected location" ||
+                          trimmed === lastAutoLocationRef.current;
+                        if (canReplace) {
+                          lastAutoLocationRef.current = cleanLabel;
+                          return cleanLabel;
+                        }
+                        return prev;
+                      });
                     }
-                    if (!userLocation) {
-                      rememberUserLocation(pt, "picked");
+                    if (!userLocation && isRealName) {
+                      rememberUserLocation(
+                        { lat: pt.lat, lng: pt.lng, label: cleanLabel },
+                        "picked",
+                      );
                     }
                   }}
                 />
@@ -1276,7 +1548,10 @@ function ReportModalInner({
                     id="report-location-note"
                     type="text"
                     value={locationNote}
-                    onChange={(e) => setLocationNote(e.target.value)}
+                    onChange={(e) => {
+                      lastAutoLocationRef.current = "";
+                      setLocationNote(e.target.value);
+                    }}
                     placeholder="e.g., Central Metro North Gate, Elm Street Café patio"
                     className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
                   />
@@ -1318,73 +1593,314 @@ function ReportModalInner({
             </div>
           )}
 
-          {/* STEP 3: OWNERSHIP VERIFICATION & REVIEW */}
+          {/* STEP 3: ROLE-TAILORED OWNERSHIP CHECK (FOUND) OR RECOVERY & CONTACT (LOST) */}
           {step === 2 && (
             <div className="space-y-5">
-              <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/80 p-4 dark:border-[#272F2F] dark:bg-[#101414]">
-                <div className="flex items-start gap-3">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400">
-                    <ShieldCheck className="h-4.5 w-4.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
-                      Private ownership check
-                    </h3>
-                    <p className="mt-0.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                      {type === "found"
-                        ? "Ask one detail only the true owner would know. Claimants must answer this before you approve a handover."
-                        : "Add a verification question so anyone who contacts you can prove they actually have your item."}
+              {type === "found" ? (
+                <>
+                  {/* Custody Status */}
+                  <div>
+                    <p className="mb-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Where is the item right now?
                     </p>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="report-verification"
-                  className="mb-1.5 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
-                >
-                  Verification question <span className="text-[#C2410C]">*</span>
-                </label>
-                <textarea
-                  id="report-verification"
-                  rows={3}
-                  value={verificationQuestion}
-                  onChange={(e) => setVerificationQuestion(e.target.value)}
-                  placeholder="e.g., What engraving, sticker, or serial digits are inside the case?"
-                  className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
-                />
-              </div>
-
-              <div>
-                <p className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                  Use a quick template
-                </p>
-                <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/80 bg-white dark:divide-[#222A2A] dark:border-[#272F2F] dark:bg-[#101414]">
-                  {QUESTION_TEMPLATES.map((tpl) => {
-                    const selected = verificationQuestion.trim() === tpl;
-                    return (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <button
-                        key={tpl}
                         type="button"
-                        onClick={() => setVerificationQuestion(tpl)}
-                        className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition ${
-                          selected
-                            ? "bg-[#E6F4F1]/60 font-semibold text-[#0F766E] dark:bg-[#0B2E2B]/60 dark:text-teal-300"
-                            : "text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-[#181E1E]"
+                        aria-pressed={custodyStatus === "with_finder"}
+                        onClick={() => setCustodyStatus("with_finder")}
+                        className={`flex min-h-[60px] items-start gap-3 rounded-xl border p-3 text-left transition ${
+                          custodyStatus === "with_finder"
+                            ? "border-[#0F766E]/55 bg-[#E6F4F1]/70 text-[#0F766E] dark:border-teal-600 dark:bg-[#0B2E2B] dark:text-teal-200"
+                            : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 dark:border-[#272F2F] dark:bg-[#101414] dark:text-zinc-300"
                         }`}
                       >
-                        <span className="leading-snug">{tpl}</span>
-                        {selected ? (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
-                        ) : (
-                          <Plus className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                        )}
+                        <UserCheck className="mt-0.5 h-4 w-4 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-bold leading-tight text-zinc-900 dark:text-white">
+                            With me
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                            I&apos;ll hand it over after verifying
+                          </p>
+                        </div>
                       </button>
-                    );
-                  })}
-                </div>
-              </div>
+                      <button
+                        type="button"
+                        aria-pressed={custodyStatus === "handed_to_desk"}
+                        onClick={() => setCustodyStatus("handed_to_desk")}
+                        className={`flex min-h-[60px] items-start gap-3 rounded-xl border p-3 text-left transition ${
+                          custodyStatus === "handed_to_desk"
+                            ? "border-[#0F766E]/55 bg-[#E6F4F1]/70 text-[#0F766E] dark:border-teal-600 dark:bg-[#0B2E2B] dark:text-teal-200"
+                            : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 dark:border-[#272F2F] dark:bg-[#101414] dark:text-zinc-300"
+                        }`}
+                      >
+                        <Building2 className="mt-0.5 h-4 w-4 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-bold leading-tight text-zinc-900 dark:text-white">
+                            Turned in to desk
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                            Left at reception, security, or office
+                          </p>
+                        </div>
+                      </button>
+                    </div>
+
+                    {custodyStatus === "handed_to_desk" && (
+                      <div className="mt-2.5">
+                        <label
+                          htmlFor="report-custody-location"
+                          className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+                        >
+                          Which desk or office?{" "}
+                          <span className="font-normal text-zinc-400">
+                            (optional)
+                          </span>
+                        </label>
+                        <input
+                          id="report-custody-location"
+                          type="text"
+                          maxLength={120}
+                          value={custodyLocation}
+                          onChange={(e) => setCustodyLocation(e.target.value)}
+                          placeholder="e.g., Library Front Desk, Building A Security"
+                          className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Required Ownership Question */}
+                  <div>
+                    <label
+                      htmlFor="report-verification"
+                      className="mb-1.5 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                    >
+                      Ownership check question{" "}
+                      <span className="text-[#C2410C]">*</span>
+                    </label>
+                    <p className="mb-2 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Ask one detail only the true owner would know. Claimants
+                      must answer this before you approve handover.
+                    </p>
+                    <textarea
+                      id="report-verification"
+                      rows={3}
+                      value={verificationQuestion}
+                      onChange={(e) => setVerificationQuestion(e.target.value)}
+                      placeholder={
+                        questionTemplates[0] ??
+                        "e.g., What engraving, sticker, or serial digits are inside?"
+                      }
+                      className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <p className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                      {category
+                        ? `Suggested for ${categoryLabel(category)}`
+                        : "Quick templates"}
+                    </p>
+                    <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/80 bg-white dark:divide-[#222A2A] dark:border-[#272F2F] dark:bg-[#101414]">
+                      {questionTemplates.map((tpl) => {
+                        const selected = verificationQuestion.trim() === tpl;
+                        return (
+                          <button
+                            key={tpl}
+                            type="button"
+                            onClick={() => setVerificationQuestion(tpl)}
+                            className={`flex min-h-[44px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition ${
+                              selected
+                                ? "bg-[#E6F4F1]/65 font-semibold text-[#0F766E] dark:bg-[#0B2E2B]/65 dark:text-teal-300"
+                                : "text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-[#181E1E]"
+                            }`}
+                          >
+                            <span className="leading-snug">{tpl}</span>
+                            {selected ? (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
+                            ) : (
+                              <Plus className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Lost: Safe Handover Preference */}
+                  <div>
+                    <p className="mb-1 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      How should a finder return it?
+                    </p>
+                    <p className="mb-2.5 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      No quiz needed — make it easy for anyone who finds your
+                      item to reach out safely.
+                    </p>
+                    <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/80 bg-white dark:divide-[#222A2A] dark:border-[#272F2F] dark:bg-[#101414]">
+                      {CONTACT_OPTIONS.map((opt) => {
+                        const selected = contactPreference === opt.value;
+                        const Icon =
+                          opt.value === "in_app_chat"
+                            ? MessageSquare
+                            : opt.value === "public_meetup"
+                              ? Handshake
+                              : Building2;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => setContactPreference(opt.value)}
+                            className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition ${
+                              selected
+                                ? "bg-[#FFF1EB]/75 dark:bg-[#2E160B]/70"
+                                : "hover:bg-zinc-50 dark:hover:bg-[#181E1E]"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <Icon
+                                className={`h-4 w-4 shrink-0 ${
+                                  selected
+                                    ? "text-[#D44800] dark:text-orange-400"
+                                    : "text-zinc-400 dark:text-zinc-500"
+                                }`}
+                              />
+                              <div className="min-w-0">
+                                <p
+                                  className={`text-[13px] font-semibold leading-tight ${
+                                    selected
+                                      ? "text-[#D44800] dark:text-orange-300"
+                                      : "text-zinc-900 dark:text-zinc-100"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </p>
+                                <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  {opt.desc}
+                                </p>
+                              </div>
+                            </div>
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
+                                selected
+                                  ? "border-[#D44800] bg-[#D44800] text-white dark:border-orange-500 dark:bg-orange-500"
+                                  : "border-zinc-300 dark:border-zinc-600"
+                              }`}
+                            >
+                              {selected && (
+                                <Check className="h-3 w-3 stroke-[3]" />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Optional Reward Toggle */}
+                  <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-3.5 dark:border-[#272F2F] dark:bg-[#101414]">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFF1EB] text-[#D44800] dark:bg-[#2E160B] dark:text-orange-400">
+                          <Gift className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold leading-tight text-zinc-900 dark:text-white">
+                            Offer a thank-you reward
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Optional — shown on your listing
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={rewardOffered}
+                        aria-label="Offer a thank-you reward"
+                        onClick={() => setRewardOffered((prev) => !prev)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                          rewardOffered
+                            ? "bg-[#D44800] dark:bg-orange-600"
+                            : "bg-zinc-300 dark:bg-zinc-600"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            rewardOffered ? "translate-x-5.5" : "translate-x-1"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {rewardOffered && (
+                      <div className="mt-3 space-y-2 border-t border-zinc-200/70 pt-3 dark:border-[#222A2A]">
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={rewardLabel}
+                          onChange={(e) => setRewardLabel(e.target.value)}
+                          placeholder="e.g., $20, ¥50, or Coffee & snacks"
+                          className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#D44800] focus:ring-2 focus:ring-[#D44800]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-orange-500"
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {["Coffee / small thanks", "$20 reward", "¥50 reward"].map(
+                            (preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setRewardLabel(preset)}
+                                className={`min-h-[32px] whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                  rewardLabel.trim() === preset
+                                    ? "border-[#D44800]/50 bg-[#FFF1EB] text-[#D44800] dark:border-orange-700 dark:bg-[#2E160B] dark:text-orange-300"
+                                    : "border-zinc-200 bg-white text-zinc-600 hover:text-zinc-900 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-400 dark:hover:text-white"
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Optional Private Identifier Note */}
+                  <div>
+                    <label
+                      htmlFor="report-private-clue"
+                      className="mb-1 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                    >
+                      Private detail to confirm it&apos;s yours{" "}
+                      <span className="font-normal text-zinc-400">
+                        (optional)
+                      </span>
+                    </label>
+                    <p className="mb-2 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Kept private — helps you verify a finder really has your
+                      item without blocking them from messaging you.
+                    </p>
+                    <textarea
+                      id="report-private-clue"
+                      rows={2}
+                      maxLength={500}
+                      value={privateProofNote}
+                      onChange={(e) => setPrivateProofNote(e.target.value)}
+                      placeholder={
+                        category === "electronics"
+                          ? "e.g., Last 4 serial digits or tiny scratch near port"
+                          : category === "documents" || category === "keysAndIds"
+                            ? "e.g., Last 3 digits or keychain charm detail"
+                            : "e.g., Hidden sticker, card inside, or serial suffix"
+                      }
+                      className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#D44800] focus:ring-2 focus:ring-[#D44800]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-orange-500"
+                    />
+                  </div>
+                </>
+              )}
 
               {/* Compact Pre-Publish Summary */}
               <div className="border-t border-zinc-100 pt-4 dark:border-[#222A2A]">
@@ -1394,11 +1910,10 @@ function ReportModalInner({
                 <div className="flex items-center gap-3.5 rounded-xl bg-zinc-50 p-3 dark:bg-[#101414]">
                   <div className="h-14 w-16 shrink-0 overflow-hidden rounded-lg bg-zinc-200/70 dark:bg-[#1D2424]">
                     {coverThumb ? (
-                      <img
+                      <FitImage
                         src={coverThumb}
                         alt="Report cover"
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
+                        backdrop="neutral"
                       />
                     ) : (
                       <Package className="m-auto h-full w-5 text-zinc-400" />
@@ -1411,7 +1926,7 @@ function ReportModalInner({
                       </span>
                       <span className="text-zinc-300 dark:text-zinc-600">·</span>
                       <span className="text-zinc-500 dark:text-zinc-400">
-                        {categoryLabel(category)}
+                        {category ? categoryLabel(category) : "No category"}
                       </span>
                       <span className="text-zinc-300 dark:text-zinc-600">·</span>
                       <span className="text-zinc-500 dark:text-zinc-400">
@@ -1425,6 +1940,43 @@ function ReportModalInner({
                       {locationNote.trim() || "Marked location"} ·{" "}
                       {photos.length} photo{photos.length === 1 ? "" : "s"}
                     </p>
+                    <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {isLost ? (
+                        <>
+                          {contactPreference === "in_app_chat"
+                            ? "In-app chat"
+                            : contactPreference === "public_meetup"
+                              ? "Public meetup"
+                              : "Desk drop-off"}
+                          {rewardOffered && (
+                            <>
+                              {" · "}
+                              <span className="font-semibold text-[#D44800] dark:text-orange-400">
+                                {rewardLabel.trim() || "Small thanks offered"}
+                              </span>
+                            </>
+                          )}
+                        </>
+                      ) : custodyStatus === "handed_to_desk" ? (
+                        `Turned in to desk${
+                          custodyLocation.trim()
+                            ? ` · ${custodyLocation.trim()}`
+                            : ""
+                        }`
+                      ) : (
+                        "Kept safely with finder"
+                      )}
+                    </p>
+                    {pendingBlurCount > 0 && (
+                      <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E] dark:text-teal-400">
+                        <ShieldCheck className="h-3 w-3 shrink-0" />
+                        <span>
+                          {pendingBlurCount} ID{" "}
+                          {pendingBlurCount === 1 ? "photo" : "photos"} will be
+                          AI-blurred when posting
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1476,7 +2028,9 @@ function ReportModalInner({
                     ? "Protecting Document..."
                     : step === 0
                       ? "Continue to location"
-                      : "Continue to verification"}
+                      : isLost
+                        ? "Continue to recovery"
+                        : "Continue to ownership"}
               </span>
               {!isUploadingPhotos && !isPrivacyScanning && (
                 <ArrowRight className="h-4.5 w-4.5 shrink-0" />
@@ -1490,20 +2044,171 @@ function ReportModalInner({
               className={`inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-5 text-[15px] font-bold text-white transition active:scale-[0.99] disabled:opacity-60 ${accentBtnClass}`}
             >
               {submitting || isUploadingPhotos || isPrivacyScanning ? (
-                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                publishStage === "done" ? (
+                  <Check className="h-4.5 w-4.5 shrink-0 stroke-[2.5]" />
+                ) : (
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                )
               ) : (
                 <Check className="h-4.5 w-4.5 shrink-0" />
               )}
               <span>
                 {isUploadingPhotos
                   ? "Uploading Photos..."
-                  : editingReport
-                    ? "Save changes"
-                    : "Publish report"}
+                  : submitting
+                    ? publishStage === "done"
+                      ? editingReport
+                        ? "Saved!"
+                        : "Published!"
+                      : publishStage === "blurring"
+                        ? "Blurring ID photo..."
+                        : editingReport
+                          ? "Saving changes..."
+                          : "Publishing..."
+                    : editingReport
+                      ? "Save changes"
+                      : "Publish report"}
               </span>
             </button>
           )}
         </div>
+
+        {/* Posting / Privacy-Blur Loading Overlay */}
+        {submitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute inset-0 z-30 flex flex-col items-center justify-center rounded-[28px] bg-white/95 px-6 text-center backdrop-blur-sm dark:bg-[#151A1A]/95"
+          >
+            <div className="relative flex h-16 w-16 items-center justify-center">
+              {publishStage !== "done" && (
+                <span
+                  className={`absolute inset-0 animate-ping rounded-full opacity-20 ${
+                    publishStage === "blurring"
+                      ? "bg-[#0F766E] dark:bg-teal-400"
+                      : isLost
+                        ? "bg-[#D44800] dark:bg-orange-400"
+                        : "bg-[#0F766E] dark:bg-teal-400"
+                  }`}
+                />
+              )}
+              <span
+                className={`relative flex h-16 w-16 items-center justify-center rounded-2xl shadow-sm transition-colors ${
+                  publishStage === "done"
+                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : publishStage === "blurring"
+                      ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                      : accentSoftIconBgClass
+                }`}
+              >
+                {publishStage === "done" ? (
+                  <Check className="h-7 w-7 stroke-[2.5]" />
+                ) : publishStage === "blurring" ? (
+                  <ShieldCheck className="h-7 w-7" />
+                ) : (
+                  <Loader2 className="h-7 w-7 animate-spin" />
+                )}
+              </span>
+            </div>
+
+            <h3 className="mt-5 text-lg font-extrabold tracking-[-0.02em] text-[#0F172A] dark:text-white">
+              {publishStage === "done"
+                ? editingReport
+                  ? "Changes saved!"
+                  : "Report published!"
+                : publishStage === "blurring"
+                  ? blurProgress && blurProgress.total > 1
+                    ? `Protecting ID photo ${blurProgress.current} of ${blurProgress.total}...`
+                    : "Protecting your ID photo..."
+                  : editingReport
+                    ? "Saving your changes..."
+                    : "Publishing your report..."}
+            </h3>
+
+            <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[#52525B] dark:text-zinc-400">
+              {publishStage === "done"
+                ? "Your listing is now live on ReFind."
+                : publishStage === "blurring"
+                  ? "AI is blurring sensitive numbers, QR codes, and private details while keeping the face photo and name clear. This can take a few seconds."
+                  : publishProgress >= 95
+                    ? "Still finishing AI indexing — hang tight, almost ready."
+                    : "Almost done — your report will appear in the community feed shortly."}
+            </p>
+
+            {hasBlurStep && (
+              <div className="mt-6 flex w-full max-w-xs items-center gap-3 text-xs font-semibold">
+                <span className="flex items-center gap-1.5 whitespace-nowrap text-[#0F766E] dark:text-teal-300">
+                  {publishStage === "blurring" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                  )}
+                  <span>Blur ID</span>
+                </span>
+                <span
+                  className={`h-[2px] flex-1 rounded-full transition-colors ${
+                    publishStage === "posting" || publishStage === "done"
+                      ? "bg-[#0F766E] dark:bg-teal-400"
+                      : "bg-zinc-200 dark:bg-[#272F2F]"
+                  }`}
+                />
+                <span
+                  className={`flex items-center gap-1.5 whitespace-nowrap ${
+                    publishStage === "done"
+                      ? "text-[#0F766E] dark:text-teal-300"
+                      : publishStage === "posting"
+                        ? accentStepTextClass
+                        : "text-zinc-400 dark:text-zinc-500"
+                  }`}
+                >
+                  {publishStage === "done" ? (
+                    <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                  ) : publishStage === "posting" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <span className="h-2 w-2 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+                  )}
+                  <span>{editingReport ? "Save" : "Publish"}</span>
+                </span>
+              </div>
+            )}
+
+            <div className="mt-5 w-full max-w-xs">
+              <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  {publishStage === "done"
+                    ? "Complete"
+                    : publishStage === "blurring"
+                      ? "Protecting privacy"
+                      : publishProgress >= 95
+                        ? "Finalizing..."
+                        : "Uploading & indexing"}
+                </span>
+                <span
+                  className={`tabular-nums ${
+                    publishStage === "done"
+                      ? "text-[#0F766E] dark:text-teal-300"
+                      : "text-[#0F172A] dark:text-white"
+                  }`}
+                >
+                  {Math.round(publishProgress)}%
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-[#222A2A]">
+                <div
+                  className={`h-full rounded-full transition-[width] ease-out ${
+                    publishStage === "done"
+                      ? "bg-[#0F766E] duration-150 dark:bg-teal-400"
+                      : publishStage === "blurring"
+                        ? "bg-[#0F766E] duration-200 dark:bg-teal-400"
+                        : `${accentLineClass} duration-200`
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, publishProgress))}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {editingBlurIdx !== null && rawPhotoUrls.has(editingBlurIdx) && (
@@ -1560,9 +2265,9 @@ function ReportModalInner({
         onClose={() => setCategoryPickerOpen(false)}
         onSelect={(nextCat) => {
           setCategory(nextCat);
-          triggerScanForExistingPhotos(type, nextCat);
         }}
       />
-    </ModalFrame>
+      </ModalFrame>
+    </>
   );
 }

@@ -709,6 +709,11 @@ export async function redactDocumentImageViaBackend(
             ? "local_code_fallback"
             : "precision_box_fallback";
 
+      const rawBlurredCount = Number(payload.blurredRegionCount ?? 0);
+      const effectiveBlurredCount =
+        (Number.isFinite(rawBlurredCount) ? rawBlurredCount : 0) +
+        extraRegions.length;
+
       return {
         blob: finalBlob,
         dataUrl: finalDataUrl,
@@ -724,9 +729,11 @@ export async function redactDocumentImageViaBackend(
             ? payload.keptVisible.map(String).filter(Boolean)
             : ["Profile Photo", "Cardholder Name", "Issuer Header"],
           summary:
-            typeof payload.summary === "string"
+            typeof payload.summary === "string" && payload.summary.trim()
               ? payload.summary
-              : "AI blurred sensitive codes and numbers while keeping face photo and name clear.",
+              : effectiveBlurredCount > 0
+                ? "AI blurred sensitive codes and numbers while keeping face photo and name clear."
+                : "No sensitive fields were auto-detected. Tap \"Blur\" to hide private details manually.",
           regions: extraRegions,
           model: typeof payload.model === "string" ? payload.model : undefined,
         },

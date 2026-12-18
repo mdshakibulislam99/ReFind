@@ -7,6 +7,7 @@ import {
   geoDistanceMeters,
   getInitialInChinaHint,
   getRememberedMapLocation,
+  isCoordinateLabel,
   isInChinaLocation,
   requestBrowserGeolocation,
   reverseGeocodeNominatim,
@@ -256,27 +257,42 @@ export function InteractiveMap({
           if (!e.lnglat || !onMapClickRef.current) return;
           const seq = ++clickSeqRef.current;
           const clicked = { lat: e.lnglat.lat, lng: e.lnglat.lng };
-          const fallbackLabel = `${clicked.lat.toFixed(4)}, ${clicked.lng.toFixed(4)}`;
           onMapClickRef.current?.({
             lat: clicked.lat,
             lng: clicked.lng,
-            label: fallbackLabel,
+            label: "",
           });
           if (w.AMap?.Geocoder) {
             const resolvedLabel = await new Promise<string>((resolve) => {
               const geocoder = new w.AMap!.Geocoder();
               geocoder.getAddress([clicked.lng, clicked.lat], (status, res) => {
-                if (
-                  status === "complete" &&
-                  res?.regeocode?.formattedAddress
-                ) {
-                  resolve(res.regeocode.formattedAddress);
+                const addr = res?.regeocode?.formattedAddress?.trim() ?? "";
+                if (status === "complete" && addr && !isCoordinateLabel(addr)) {
+                  resolve(addr);
                 } else {
-                  resolve(fallbackLabel);
+                  resolve("");
                 }
               });
             });
-            if (seq === clickSeqRef.current && resolvedLabel !== fallbackLabel) {
+            if (
+              seq === clickSeqRef.current &&
+              resolvedLabel &&
+              !isCoordinateLabel(resolvedLabel)
+            ) {
+              onMapClickRef.current?.({
+                lat: clicked.lat,
+                lng: clicked.lng,
+                label: resolvedLabel,
+              });
+            }
+          } else {
+            const wgs = gcj02ToWgs84(clicked.lat, clicked.lng);
+            const resolvedLabel = await reverseGeocodeNominatim(wgs.lat, wgs.lng);
+            if (
+              seq === clickSeqRef.current &&
+              resolvedLabel &&
+              !isCoordinateLabel(resolvedLabel)
+            ) {
               onMapClickRef.current?.({
                 lat: clicked.lat,
                 lng: clicked.lng,
@@ -332,17 +348,20 @@ export function InteractiveMap({
         const wgsForLookup = useAmapTiles
           ? gcj02ToWgs84(e.latlng.lat, e.latlng.lng)
           : { lat: e.latlng.lat, lng: e.latlng.lng };
-        const fallbackLabel = `${gcjPt.lat.toFixed(4)}, ${gcjPt.lng.toFixed(4)}`;
         onMapClickRef.current?.({
           lat: gcjPt.lat,
           lng: gcjPt.lng,
-          label: fallbackLabel,
+          label: "",
         });
         const resolvedLabel = await reverseGeocodeNominatim(
           wgsForLookup.lat,
           wgsForLookup.lng,
         );
-        if (seq === clickSeqRef.current && resolvedLabel !== fallbackLabel) {
+        if (
+          seq === clickSeqRef.current &&
+          resolvedLabel &&
+          !isCoordinateLabel(resolvedLabel)
+        ) {
           onMapClickRef.current?.({
             lat: gcjPt.lat,
             lng: gcjPt.lng,
@@ -751,13 +770,16 @@ export function InteractiveMap({
       ) {
         leafletMapRef.current.setView([wgs.lat, wgs.lng], 15);
       }
-      const fallbackLabel = "My current location";
-      onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: fallbackLabel });
+      onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: "" });
       const resolvedLabel = await reverseGeocodeNominatim(wgs.lat, wgs.lng);
-      if (resolvedLabel) {
+      if (resolvedLabel && !isCoordinateLabel(resolvedLabel)) {
         saveCachedUserLocation(wgs.lat, wgs.lng, resolvedLabel, "gps");
       }
-      if (seq === clickSeqRef.current && resolvedLabel) {
+      if (
+        seq === clickSeqRef.current &&
+        resolvedLabel &&
+        !isCoordinateLabel(resolvedLabel)
+      ) {
         onMapClick?.({ lat: gcj.lat, lng: gcj.lng, label: resolvedLabel });
       }
     } catch (err) {

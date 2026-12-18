@@ -29,6 +29,7 @@ import {
   Watch,
   X,
 } from "lucide-react";
+import { FitImage } from "@/components/FitImage";
 import {
   InteractiveMap,
   type MapPin as CanvasPin,
@@ -895,11 +896,10 @@ export function DiscoverPage() {
                         <div className="flex min-w-0 items-center gap-3">
                           <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#EFEDE8] dark:bg-[#1D2424]">
                             {getPhotoSrc(activeSplitReport.photos[0]) ? (
-                              <img
+                              <FitImage
                                 src={getPhotoSrc(activeSplitReport.photos[0])!}
                                 alt={activeSplitReport.title}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-cover"
+                                backdrop="neutral"
                               />
                             ) : (
                               <Package className="m-auto h-full w-5 text-[#71717A]" />
@@ -1040,7 +1040,9 @@ export function DiscoverPage() {
             <div className="flex min-w-0 items-center gap-1.5 text-[#52525B] dark:text-zinc-300">
               <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
               <span className="truncate font-medium">
-                {draftPoint?.label ?? "Tap anywhere on the map"}
+                {draftPoint
+                  ? draftPoint.label || "Finding location name..."
+                  : "Tap anywhere on the map"}
               </span>
             </div>
             <span className="tabular-nums shrink-0 font-semibold text-[#0F766E] dark:text-teal-400">

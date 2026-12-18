@@ -19,6 +19,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { CaseChatPanel } from "@/components/CaseChatPanel";
+import { FitImage } from "@/components/FitImage";
 import { HandoverCompletionModal } from "@/components/HandoverCompletionModal";
 import { HandoverPassModal } from "@/components/HandoverPassModal";
 import { ModalFrame } from "@/components/ModalFrame";
@@ -858,11 +859,10 @@ export function MessagesPage() {
                         >
                           <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[#EFEDE8] dark:bg-[#1D2424]">
                             {activeThumb ? (
-                              <img
+                              <FitImage
                                 src={activeThumb}
                                 alt={activeReport.title}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-cover"
+                                backdrop="neutral"
                               />
                             ) : (
                               <div className="flex h-full w-full items-center justify-center text-[#71717A]">
