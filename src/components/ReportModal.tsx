@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   Camera,
   Check,
+  ChevronDown,
   Clock,
   EyeOff,
   Loader2,
@@ -19,6 +20,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  CategoryPickerModal,
+  getCategoryIcon,
+} from "@/components/CategoryPickerModal";
 import { DocumentBlurModal } from "@/components/DocumentBlurModal";
 import { InteractiveMap } from "@/components/InteractiveMap";
 import { ModalFrame } from "@/components/ModalFrame";
@@ -28,13 +33,11 @@ import { DEFAULT_CENTER } from "@/lib/geo";
 import { compressImageFile, getPhotoSrc } from "@/lib/matching";
 import {
   PRIVACY_BLUR_CATEGORIES,
-  applyRedactionBlur,
-  scanDocumentPrivacy,
+  redactDocumentImageViaBackend,
   type DocumentPrivacyScan,
 } from "@/lib/privacyBlur";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import {
-  ITEM_CATEGORIES,
   ITEM_COLORS,
   categoryLabel,
   findItemColor,
@@ -61,20 +64,17 @@ const TIME_PRESETS = [
 const WIZARD_STEPS = [
   {
     id: 0,
-    title: "Item & Photos",
-    subtitle: "Details & images",
+    title: "Item details",
     icon: Package,
   },
   {
     id: 1,
-    title: "Location & Time",
-    subtitle: "Where & when",
+    title: "Location",
     icon: MapPin,
   },
   {
     id: 2,
     title: "Verification",
-    subtitle: "Ownership check",
     icon: ShieldCheck,
   },
 ] as const;
@@ -170,33 +170,61 @@ function ReportModalInner({
   const [uploadingCount, setUploadingCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const [protectedFailedIndices, setProtectedFailedIndices] = useState<
+    Set<number>
+  >(new Set());
+  // Private in-memory buffer ONLY for retrying a failed backend AI blur (never rendered or submitted).
+  const privateRetryOriginalsRef = useRef<Map<number, string>>(new Map());
+
+  useEffect(() => {
+    const retryMap = privateRetryOriginalsRef.current;
+    return () => {
+      retryMap.clear();
+    };
+  }, []);
 
   const isLost = type === "lost";
-  const shouldAutoPrivacyBlur =
-    !isLost && PRIVACY_BLUR_CATEGORIES.has(category);
+  const shouldAutoPrivacyBlur = PRIVACY_BLUR_CATEGORIES.has(category);
   const isPrivacyScanning = scanningIndices.size > 0;
   const isUploadingPhotos = uploadingCount > 0;
   const accentBtnClass = isLost
-    ? "bg-[#C2410C] hover:bg-[#9A3412] dark:bg-orange-600 dark:hover:bg-orange-500"
+    ? "bg-[#D44800] hover:bg-[#B83E00] dark:bg-orange-600 dark:hover:bg-orange-500"
     : "bg-[#0F766E] hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500";
   const accentStepBgClass = isLost
-    ? "bg-[#C2410C] text-white dark:bg-orange-600"
+    ? "bg-[#D44800] text-white dark:bg-orange-600"
     : "bg-[#0F766E] text-white dark:bg-teal-600";
   const accentStepDoneClass = isLost
-    ? "bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300"
+    ? "bg-[#FFF1EB] text-[#D44800] dark:bg-[#2E160B] dark:text-orange-300"
     : "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300";
   const accentStepTextClass = isLost
-    ? "text-[#C2410C] dark:text-orange-400"
+    ? "text-[#D44800] dark:text-orange-400"
     : "text-[#0F766E] dark:text-teal-400";
   const accentLineClass = isLost
-    ? "bg-[#C2410C] dark:bg-orange-500"
+    ? "bg-[#D44800] dark:bg-orange-500"
     : "bg-[#0F766E] dark:bg-teal-500";
+  const accentSoftIconBgClass = isLost
+    ? "bg-[#FFF2EC] text-[#D44800] dark:bg-[#2E160B] dark:text-orange-400"
+    : "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400";
+  const accentFocusClass = isLost
+    ? "focus:border-[#D44800] focus:ring-2 focus:ring-[#D44800]/15 dark:focus:border-orange-500"
+    : "focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:focus:border-teal-500";
+  const accentDashedHoverClass = isLost
+    ? "hover:border-[#D44800]/65 dark:hover:border-orange-500"
+    : "hover:border-[#0F766E]/65 dark:hover:border-teal-500";
 
   async function runSmartPrivacyScan(
     idx: number,
-    rawDataUrl: string,
+    originalDataUrl: string,
   ): Promise<DocumentPrivacyScan | null> {
     setPrivacyWarning(null);
+    privateRetryOriginalsRef.current.set(idx, originalDataUrl);
+    setProtectedFailedIndices((prev) => {
+      if (!prev.has(idx)) return prev;
+      const next = new Set(prev);
+      next.delete(idx);
+      return next;
+    });
     setScanningIndices((prev) => {
       const next = new Set(prev);
       next.add(idx);
@@ -204,38 +232,73 @@ function ReportModalInner({
     });
 
     try {
-      const scan = await scanDocumentPrivacy(rawDataUrl);
+      // Backend saves original privately -> AI blurs sensitive info -> frontend auto-downloads blurred photo
+      const result = await redactDocumentImageViaBackend(originalDataUrl);
+      const { scan, dataUrl: blurredDataUrl, blob: blurredBlob } = result;
+
+      // Never expose the unblurred original in frontend state or the blur editor for ID categories
+      privateRetryOriginalsRef.current.delete(idx);
       setPrivacyScans((prev) => {
         const next = new Map(prev);
         next.set(idx, scan);
         return next;
       });
+      setPhotos((prev) =>
+        prev.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                label: `Privacy-protected ${scan.documentType}`,
+                previewDataUrl: blurredDataUrl,
+              }
+            : item,
+        ),
+      );
+      setPhotoBlobs((prev) => {
+        const next = new Map(prev);
+        next.set(idx, blurredBlob);
+        return next;
+      });
+      setRawPhotoUrls((prev) => {
+        const next = new Map(prev);
+        // Store the blurred output so even "Adjust Blur" never exposes the original ID photo
+        next.set(idx, blurredDataUrl);
+        return next;
+      });
 
-      if (scan.regions.length > 0) {
-        const blurred = await applyRedactionBlur(rawDataUrl, scan.regions);
-        setPhotos((prev) =>
-          prev.map((item, i) =>
-            i === idx
-              ? {
-                  ...item,
-                  label: `Privacy-protected ${scan.documentType}`,
-                  previewDataUrl: blurred.dataUrl,
-                }
-              : item,
-          ),
-        );
-        setPhotoBlobs((prev) => {
-          const next = new Map(prev);
-          next.set(idx, blurred.blob);
-          return next;
-        });
-      }
       return scan;
     } catch (err) {
+      // Keep the slot blank/hidden so the unblurred ID photo is NEVER revealed in the frontend
+      setProtectedFailedIndices((prev) => {
+        const next = new Set(prev);
+        next.add(idx);
+        return next;
+      });
+      setPhotos((prev) =>
+        prev.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                label: "Privacy protection required",
+                previewDataUrl: undefined,
+              }
+            : item,
+        ),
+      );
+      setPhotoBlobs((prev) => {
+        const next = new Map(prev);
+        next.delete(idx);
+        return next;
+      });
+      setRawPhotoUrls((prev) => {
+        const next = new Map(prev);
+        next.delete(idx);
+        return next;
+      });
       setPrivacyWarning(
         err instanceof Error
-          ? `${err.message} Tap "Adjust Blur" on any photo to blur sensitive areas manually.`
-          : "AI privacy scan was unavailable. Tap \"Adjust Blur\" to redact sensitive details manually.",
+          ? `${err.message} For your privacy, the unblurred ID photo stays hidden. Tap Retry or remove it.`
+          : "AI privacy blur failed. For your privacy, the unblurred ID photo stays hidden. Tap Retry or remove it.",
       );
       return null;
     } finally {
@@ -248,14 +311,31 @@ function ReportModalInner({
   }
 
   function triggerScanForExistingPhotos(
-    nextType: ReportType,
+    _nextType: ReportType,
     nextCategory: ItemCategory,
   ) {
-    if (nextType !== "found" || !PRIVACY_BLUR_CATEGORIES.has(nextCategory)) {
+    if (!PRIVACY_BLUR_CATEGORIES.has(nextCategory)) {
       return;
     }
     for (const [idx, rawUrl] of rawPhotoUrls.entries()) {
       if (!privacyScans.has(idx) && !scanningIndices.has(idx)) {
+        // Immediately hide unblurred preview before backend AI redaction completes
+        setPhotos((prev) =>
+          prev.map((item, i) =>
+            i === idx
+              ? {
+                  ...item,
+                  label: "Securing ID photo...",
+                  previewDataUrl: undefined,
+                }
+              : item,
+          ),
+        );
+        setPhotoBlobs((prev) => {
+          const next = new Map(prev);
+          next.delete(idx);
+          return next;
+        });
         void runSmartPrivacyScan(idx, rawUrl);
       }
     }
@@ -282,27 +362,36 @@ function ReportModalInner({
         const idx = currentIndex;
         currentIndex += 1;
         const { blob, dataUrl } = await compressImageFile(file);
-        setPhotos((prev) => [
-          ...prev,
-          {
-            label: `${type === "lost" ? "Lost" : "Found"} item photo`,
-            previewDataUrl: dataUrl,
-          },
-        ]);
-        setPhotoBlobs((prev) => {
-          const next = new Map(prev);
-          next.set(idx, blob);
-          return next;
-        });
-        setRawPhotoUrls((prev) => {
-          const next = new Map(prev);
-          next.set(idx, dataUrl);
-          return next;
-        });
-        setUploadingCount((prev) => Math.max(0, prev - 1));
-
         if (shouldAutoPrivacyBlur) {
+          // For ID/document categories: NEVER display or attach the unblurred original in frontend.
+          // Reserve a protected placeholder slot until backend AI returns the blurred photo.
+          setPhotos((prev) => [
+            ...prev,
+            {
+              label: "Securing ID photo...",
+            },
+          ]);
+          setUploadingCount((prev) => Math.max(0, prev - 1));
           void runSmartPrivacyScan(idx, dataUrl);
+        } else {
+          setPhotos((prev) => [
+            ...prev,
+            {
+              label: `${type === "lost" ? "Lost" : "Found"} item photo`,
+              previewDataUrl: dataUrl,
+            },
+          ]);
+          setPhotoBlobs((prev) => {
+            const next = new Map(prev);
+            next.set(idx, blob);
+            return next;
+          });
+          setRawPhotoUrls((prev) => {
+            const next = new Map(prev);
+            next.set(idx, dataUrl);
+            return next;
+          });
+          setUploadingCount((prev) => Math.max(0, prev - 1));
         }
       }
     } catch (err) {
@@ -342,6 +431,20 @@ function ReportModalInner({
       }
       return next;
     });
+    setProtectedFailedIndices((prev) => {
+      const next = new Set<number>();
+      for (const k of prev.values()) {
+        if (k < index) next.add(k);
+        else if (k > index) next.add(k - 1);
+      }
+      return next;
+    });
+    const shiftedRetry = new Map<number, string>();
+    for (const [k, v] of privateRetryOriginalsRef.current.entries()) {
+      if (k < index) shiftedRetry.set(k, v);
+      else if (k > index) shiftedRetry.set(k - 1, v);
+    }
+    privateRetryOriginalsRef.current = shiftedRetry;
   }
 
   function validateStep(current: number): boolean {
@@ -354,6 +457,12 @@ function ReportModalInner({
       if (isPrivacyScanning) {
         setError(
           "Please wait a moment while AI finishes blurring sensitive document details.",
+        );
+        return false;
+      }
+      if (protectedFailedIndices.size > 0) {
+        setError(
+          "Retry or remove the ID photo that could not be blurred before continuing.",
         );
         return false;
       }
@@ -407,6 +516,12 @@ function ReportModalInner({
     if (isPrivacyScanning) {
       setError(
         "Please wait while AI finishes protecting sensitive document fields.",
+      );
+      return;
+    }
+    if (protectedFailedIndices.size > 0) {
+      setError(
+        "Retry or remove the ID photo that could not be blurred before publishing.",
       );
       return;
     }
@@ -484,41 +599,49 @@ function ReportModalInner({
   }
 
   const coverThumb = getPhotoSrc(photos[0]);
+  const SelectedCategoryIcon = getCategoryIcon(category);
 
   return (
     <ModalFrame
       open
-      onClose={closeReportModal}
+      onClose={() => {
+        if (categoryPickerOpen) {
+          setCategoryPickerOpen(false);
+          return;
+        }
+        if (editingBlurIdx !== null) {
+          setEditingBlurIdx(null);
+          return;
+        }
+        closeReportModal();
+      }}
       ariaLabel={
         editingReport
           ? `Edit ${editingReport.caseCode}`
           : "Report Lost or Found Item"
       }
-      maxWidthClassName="max-w-2xl"
+      maxWidthClassName="max-w-lg sm:max-w-xl"
+      roundedClassName="rounded-[28px]"
     >
       <div className="flex max-h-[90vh] flex-col bg-white dark:bg-[#151A1A]">
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-4 sm:px-7">
+        {/* Clean Header */}
+        <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-3.5 sm:px-7 sm:pt-6">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-              <span className={accentStepTextClass}>
-                {isLost ? "Lost item report" : "Found item report"}
-              </span>
+            <div className="flex items-center gap-2 text-[13px] font-bold">
+              <span className={accentStepTextClass}>ReFind</span>
               {editingReport && (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">
+                  <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">
+                    ·
+                  </span>
+                  <span className="font-mono text-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
                     {editingReport.caseCode}
                   </span>
                 </>
               )}
             </div>
-            <h2 className="mt-0.5 text-lg font-bold tracking-tight text-zinc-900 sm:text-xl dark:text-white">
-              {editingReport
-                ? "Update report details"
-                : isLost
-                  ? "Report a lost belonging"
-                  : "Report a found item"}
+            <h2 className="mt-0.5 text-[24px] font-extrabold leading-tight tracking-[-0.03em] text-[#0F172A] sm:text-[26px] dark:text-white">
+              {editingReport ? "Update report" : "Report an item"}
             </h2>
           </div>
 
@@ -526,42 +649,71 @@ function ReportModalInner({
             type="button"
             aria-label="Close report modal"
             onClick={closeReportModal}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Interactive Icon + Text Stepper */}
+        {/* Bold Pill Lost / Found Switcher */}
+        <div className="px-5 sm:px-7">
+          <div className="grid grid-cols-2 rounded-2xl bg-[#F2F3F4] p-1 dark:bg-[#0E1111]">
+            <button
+              type="button"
+              onClick={() => setType("lost")}
+              className={`flex h-11 items-center justify-center gap-2 rounded-xl px-3 text-[14px] font-bold transition ${
+                isLost
+                  ? "bg-[#D44800] text-white shadow-[0_6px_16px_-6px_rgba(212,72,0,0.55)] dark:bg-orange-600"
+                  : "text-[#52525B] hover:text-[#0F172A] dark:text-zinc-400 dark:hover:text-white"
+              }`}
+            >
+              <Search className="h-4 w-4 shrink-0 stroke-[2.25]" />
+              <span className="whitespace-nowrap">Lost item</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setType("found");
+                triggerScanForExistingPhotos("found", category);
+              }}
+              className={`flex h-11 items-center justify-center gap-2 rounded-xl px-3 text-[14px] font-bold transition ${
+                !isLost
+                  ? "bg-[#0F766E] text-white shadow-[0_6px_16px_-6px_rgba(15,118,110,0.55)] dark:bg-teal-600"
+                  : "text-[#52525B] hover:text-[#0F172A] dark:text-zinc-400 dark:hover:text-white"
+              }`}
+            >
+              <PackageCheck className="h-4 w-4 shrink-0 stroke-[2.25]" />
+              <span className="whitespace-nowrap">Found item</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Clean Centered Horizontal Icon Stepper */}
         <nav
           aria-label="Report progress"
-          className="border-y border-zinc-200/80 bg-zinc-50/70 px-5 py-3 sm:px-7 dark:border-[#272F2F] dark:bg-[#101414]"
+          className="px-5 pt-4 pb-2 sm:px-7"
         >
-          <ol className="flex items-center justify-between gap-2">
+          <ol className="flex items-start justify-between">
             {WIZARD_STEPS.map((item, idx) => {
               const Icon = item.icon;
               const isCurrent = step === idx;
               const isComplete = step > idx;
               return (
                 <React.Fragment key={item.id}>
-                  <li className="min-w-0 flex-1">
+                  <li className="flex shrink-0 flex-col items-center">
                     <button
                       type="button"
                       onClick={() => handleJumpToStep(idx)}
                       aria-current={isCurrent ? "step" : undefined}
-                      className={`group flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition ${
-                        isCurrent
-                          ? "bg-white shadow-2xs ring-1 ring-zinc-200/80 dark:bg-[#1A2020] dark:ring-[#2C3535]"
-                          : "hover:bg-white/60 dark:hover:bg-[#181E1E]"
-                      }`}
+                      className="group flex flex-col items-center gap-1.5 focus-visible:outline-none"
                     >
                       <span
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+                        className={`flex h-9 w-9 items-center justify-center rounded-full transition ${
                           isCurrent
                             ? accentStepBgClass
                             : isComplete
                               ? accentStepDoneClass
-                              : "bg-zinc-200/70 text-zinc-500 group-hover:text-zinc-700 dark:bg-[#222A2A] dark:text-zinc-400"
+                              : "bg-[#EFEFF1] text-[#52525B] group-hover:bg-zinc-200 dark:bg-[#222A2A] dark:text-zinc-400"
                         }`}
                       >
                         {isComplete ? (
@@ -570,34 +722,29 @@ function ReportModalInner({
                           <Icon className="h-4 w-4" />
                         )}
                       </span>
-                      <span className="min-w-0">
-                        <span
-                          className={`block truncate text-xs font-semibold leading-tight ${
-                            isCurrent
-                              ? "text-zinc-900 dark:text-white"
-                              : isComplete
-                                ? accentStepTextClass
-                                : "text-zinc-500 dark:text-zinc-400"
-                          }`}
-                        >
-                          {item.title}
-                        </span>
-                        <span className="hidden truncate text-[11px] text-zinc-400 sm:block dark:text-zinc-500">
-                          {item.subtitle}
-                        </span>
+                      <span
+                        className={`whitespace-nowrap text-[12px] leading-tight transition ${
+                          isCurrent
+                            ? `font-bold ${accentStepTextClass}`
+                            : isComplete
+                              ? `font-semibold ${accentStepTextClass}`
+                              : "font-semibold text-[#52525B] dark:text-zinc-400"
+                        }`}
+                      >
+                        {item.title}
                       </span>
                     </button>
                   </li>
                   {idx < WIZARD_STEPS.length - 1 && (
                     <li
                       aria-hidden="true"
-                      className="hidden w-6 shrink-0 sm:block"
+                      className="flex flex-1 items-center px-2 pt-[17px]"
                     >
                       <div
-                        className={`h-px w-full transition-colors ${
+                        className={`h-[1.5px] w-full rounded-full transition-colors ${
                           step > idx
                             ? accentLineClass
-                            : "bg-zinc-200 dark:bg-[#272F2F]"
+                            : "bg-[#E2E4E8] dark:bg-[#272F2F]"
                         }`}
                       />
                     </li>
@@ -609,7 +756,7 @@ function ReportModalInner({
         </nav>
 
         {/* Scrollable Step Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-7">
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-7">
           {user.isGuest && isSupabaseConfigured && (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/20 bg-[#E6F4F1]/70 px-4 py-3 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-200">
               <span>
@@ -627,46 +774,15 @@ function ReportModalInner({
 
           {/* STEP 1: ITEM & PHOTOS */}
           {step === 0 && (
-            <div className="space-y-5">
-              {/* Clean Segmented Intent Switch */}
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-100 p-1 dark:bg-[#0E1111]">
-                <button
-                  type="button"
-                  onClick={() => setType("lost")}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
-                    isLost
-                      ? "bg-white text-[#C2410C] shadow-2xs dark:bg-[#1D2424] dark:text-orange-400"
-                      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-                  }`}
-                >
-                  <Search className="h-4 w-4 shrink-0" />
-                  <span className="whitespace-nowrap">I Lost an Item</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setType("found");
-                    triggerScanForExistingPhotos("found", category);
-                  }}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${
-                    !isLost
-                      ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
-                      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-                  }`}
-                >
-                  <PackageCheck className="h-4 w-4 shrink-0" />
-                  <span className="whitespace-nowrap">I Found an Item</span>
-                </button>
-              </div>
-
+            <div className="space-y-4">
               {/* Photo Dropzone / Gallery */}
               <div>
                 <div className="mb-2 flex items-baseline justify-between gap-2">
-                  <label className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <label className="text-[14.5px] font-bold text-[#0F172A] dark:text-zinc-100">
                     Item photos
                   </label>
-                  <span className="tabular-nums text-xs text-zinc-500 dark:text-zinc-400">
-                    {photos.length} / 4 · Boosts visual match accuracy
+                  <span className="tabular-nums text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+                    {photos.length} / 4
                   </span>
                 </div>
 
@@ -674,9 +790,9 @@ function ReportModalInner({
                   <div
                     role="status"
                     aria-live="polite"
-                    className="flex items-center gap-4 rounded-xl border border-[#0F766E]/35 bg-[#E6F4F1]/65 px-4 py-4 dark:border-teal-800/60 dark:bg-[#0B2E2B]/60"
+                    className="flex items-center gap-4 rounded-2xl border border-[#0F766E]/35 bg-[#E6F4F1]/65 px-4 py-4 dark:border-teal-800/60 dark:bg-[#0B2E2B]/60"
                   >
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400">
+                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400">
                       <Loader2 className="h-5 w-5 animate-spin" />
                     </span>
                     <div className="min-w-0 flex-1 text-left">
@@ -690,15 +806,23 @@ function ReportModalInner({
                     </div>
                   </div>
                 ) : photos.length === 0 ? (
-                  <label className="flex cursor-pointer items-center gap-4 rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50/70 px-4 py-4 transition hover:border-[#0F766E] hover:bg-zinc-50 dark:border-[#323D3D] dark:bg-[#101414] dark:hover:border-teal-500">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#0F766E] shadow-2xs ring-1 ring-zinc-200/80 dark:bg-[#1D2424] dark:text-teal-400 dark:ring-[#272F2F]">
+                  <label
+                    className={`flex cursor-pointer items-center gap-4 rounded-2xl border-[1.5px] border-dashed border-[#D1D5DB] bg-white px-4 py-4 transition dark:border-[#323D3D] dark:bg-[#101414] ${accentDashedHoverClass}`}
+                  >
+                    <span
+                      className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${accentSoftIconBgClass}`}
+                    >
                       <Camera className="h-5 w-5" />
                     </span>
+                    <span
+                      aria-hidden="true"
+                      className="h-11 w-px shrink-0 bg-zinc-200/80 dark:bg-[#272F2F]"
+                    />
                     <div className="min-w-0 flex-1 text-left">
-                      <p className="text-sm font-semibold text-zinc-900 dark:text-white">
+                      <p className="text-[14.5px] font-bold leading-snug text-[#0F172A] dark:text-white">
                         Upload clear photos of the item
                       </p>
-                      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                      <p className="mt-0.5 text-[12px] leading-snug text-[#64748B] dark:text-zinc-400">
                         JPEG, PNG, or WebP · Up to 4 angles · Auto-compressed
                       </p>
                     </div>
@@ -715,17 +839,21 @@ function ReportModalInner({
                     {photos.map((p, idx) => {
                       const src = getPhotoSrc(p);
                       const isScanning = scanningIndices.has(idx);
+                      const isFailedProtected = protectedFailedIndices.has(idx);
                       const scan = privacyScans.get(idx);
                       const activeBlurCount =
                         scan?.regions.filter((r) => r.enabled).length ?? 0;
-                      const canEditBlur = rawPhotoUrls.has(idx);
+                      const isAiProtected = Boolean(
+                        scan?.isIdentityDocument && !isScanning && src,
+                      );
+                      const canEditBlur = rawPhotoUrls.has(idx) && Boolean(src);
 
                       return (
                         <div
                           key={idx}
                           className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-[#272F2F] dark:bg-[#1D2424]"
                         >
-                          {src && (
+                          {src && !isScanning && (
                             <img
                               src={src}
                               alt={`Upload preview ${idx + 1}`}
@@ -735,18 +863,44 @@ function ReportModalInner({
                           )}
 
                           {isScanning && (
-                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-zinc-950/65 px-2 text-center text-white backdrop-blur-[2px]">
+                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0B2E2B] px-2 text-center text-white">
                               <Loader2 className="h-5 w-5 animate-spin text-teal-300" />
                               <span className="text-[10px] font-semibold leading-tight">
-                                AI blurring sensitive ID info...
+                                AI blurring ID privately...
                               </span>
                             </div>
                           )}
 
-                          {!isScanning && activeBlurCount > 0 && (
+                          {!isScanning && isFailedProtected && !src && (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#2E160B] px-2 text-center text-orange-100">
+                              <Lock className="h-4 w-4 text-orange-300" />
+                              <span className="text-[10px] font-semibold leading-tight">
+                                Hidden until blurred
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const retryRaw =
+                                    privateRetryOriginalsRef.current.get(idx);
+                                  if (retryRaw) {
+                                    void runSmartPrivacyScan(idx, retryRaw);
+                                  }
+                                }}
+                                className="mt-0.5 rounded-md bg-orange-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-orange-500"
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          )}
+
+                          {!isScanning && isAiProtected && (
                             <span className="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-[#0F766E]/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-2xs">
                               <Lock className="h-2.5 w-2.5" />
-                              <span>Blurred ({activeBlurCount})</span>
+                              <span>
+                                {activeBlurCount > 0
+                                  ? `Protected (${activeBlurCount})`
+                                  : "AI Protected"}
+                              </span>
                             </span>
                           )}
 
@@ -820,11 +974,10 @@ function ReportModalInner({
                           Smart ID &amp; Document Privacy Blur Active
                         </p>
                         <p className="text-[11px] leading-relaxed text-[#18181B]/80 dark:text-zinc-300">
-                          AI automatically detects and blurs sensitive fields
-                          (ID/passport numbers, dates of birth, barcodes, MRZ
-                          lines, addresses) while keeping the holder&apos;s
-                          photo &amp; name visible so the owner can recognize
-                          it.
+                          Original ID photos stay private in the backend and are
+                          never shown here. AI blurs sensitive codes, numbers,
+                          and personal info while keeping the face photo &amp;
+                          name clear, then downloads only the protected image.
                         </p>
                         {Array.from(privacyScans.entries()).map(
                           ([idx, scan]) => {
@@ -878,13 +1031,13 @@ function ReportModalInner({
               </div>
 
               {/* Core Item Fields */}
-              <div className="space-y-4 border-t border-zinc-100 pt-4 dark:border-[#222A2A]">
+              <div className="space-y-4 pt-1">
                 <div>
                   <label
                     htmlFor="report-title"
-                    className="mb-1.5 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                    className="mb-1.5 block text-[14.5px] font-bold text-[#0F172A] dark:text-zinc-100"
                   >
-                    Item title <span className="text-[#C2410C]">*</span>
+                    Item title <span className="text-[#EF4444]">*</span>
                   </label>
                   <input
                     id="report-title"
@@ -892,7 +1045,7 @@ function ReportModalInner({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="e.g., Matte black Sony wireless headphones"
-                    className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
+                    className={`w-full rounded-2xl border border-[#DCE0E5] bg-white px-4 py-3 text-[15px] text-[#0F172A] outline-none transition placeholder:text-[#71717A] dark:border-[#2C3535] dark:bg-[#0E1111] dark:text-white dark:placeholder:text-zinc-500 ${accentFocusClass}`}
                   />
                 </div>
 
@@ -900,32 +1053,34 @@ function ReportModalInner({
                   <div>
                     <label
                       htmlFor="report-category"
-                      className="mb-1.5 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                      className="mb-1.5 block text-[14.5px] font-bold text-[#0F172A] dark:text-zinc-100"
                     >
                       Category
                     </label>
-                    <select
+                    <button
                       id="report-category"
-                      value={category}
-                      onChange={(e) => {
-                        const nextCat = e.target.value as ItemCategory;
-                        setCategory(nextCat);
-                        triggerScanForExistingPhotos(type, nextCat);
-                      }}
-                      className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
+                      type="button"
+                      aria-haspopup="dialog"
+                      aria-expanded={categoryPickerOpen}
+                      onClick={() => setCategoryPickerOpen(true)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-2xl border border-[#DCE0E5] bg-white px-4 py-3 text-left text-[15px] font-medium text-[#0F172A] outline-none transition hover:border-zinc-300 dark:border-[#2C3535] dark:bg-[#0E1111] dark:text-white dark:hover:border-zinc-600 ${accentFocusClass}`}
                     >
-                      {ITEM_CATEGORIES.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <SelectedCategoryIcon
+                          className={`h-4.5 w-4.5 shrink-0 ${accentStepTextClass}`}
+                        />
+                        <span className="truncate">
+                          {categoryLabel(category)}
+                        </span>
+                      </span>
+                      <ChevronDown className="h-4.5 w-4.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
+                    </button>
                   </div>
 
                   <div>
                     <label
                       htmlFor="report-brand"
-                      className="mb-1.5 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                      className="mb-1.5 block text-[14.5px] font-bold text-[#0F172A] dark:text-zinc-100"
                     >
                       Brand{" "}
                       <span className="font-normal text-zinc-400">
@@ -938,7 +1093,7 @@ function ReportModalInner({
                       value={brand}
                       onChange={(e) => setBrand(e.target.value)}
                       placeholder="e.g., Apple, Hydro Flask, Coach"
-                      className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
+                      className={`w-full rounded-2xl border border-[#DCE0E5] bg-white px-4 py-3 text-[15px] text-[#0F172A] outline-none transition placeholder:text-[#71717A] dark:border-[#2C3535] dark:bg-[#0E1111] dark:text-white dark:placeholder:text-zinc-500 ${accentFocusClass}`}
                     />
                   </div>
                 </div>
@@ -946,7 +1101,7 @@ function ReportModalInner({
                 {/* Tactile Color Swatch Selector */}
                 <div>
                   <div className="mb-2 flex items-center justify-between text-xs">
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                    <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-zinc-100">
                       Primary color
                     </span>
                     <span className="font-medium text-zinc-500 dark:text-zinc-400">
@@ -966,7 +1121,9 @@ function ReportModalInner({
                           aria-pressed={active}
                           className={`group flex h-8 w-8 items-center justify-center rounded-full border transition ${
                             active
-                              ? "border-zinc-900 ring-2 ring-[#0F766E]/35 dark:border-white dark:ring-teal-400/40"
+                              ? isLost
+                                ? "border-zinc-900 ring-2 ring-[#D44800]/35 dark:border-white dark:ring-orange-400/40"
+                                : "border-zinc-900 ring-2 ring-[#0F766E]/35 dark:border-white dark:ring-teal-400/40"
                               : "border-transparent hover:border-zinc-300 dark:hover:border-zinc-600"
                           }`}
                         >
@@ -995,7 +1152,7 @@ function ReportModalInner({
                 <div>
                   <label
                     htmlFor="report-description"
-                    className="mb-1.5 block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                    className="mb-1.5 block text-[14.5px] font-bold text-[#0F172A] dark:text-zinc-100"
                   >
                     Public description
                   </label>
@@ -1005,7 +1162,7 @@ function ReportModalInner({
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Describe size, material, or general condition — keep one unique mark private for Step 3."
-                    className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 dark:border-[#272F2F] dark:bg-[#0E1111] dark:text-white dark:focus:border-teal-500"
+                    className={`w-full rounded-2xl border border-[#DCE0E5] bg-white px-4 py-3 text-[15px] text-[#0F172A] outline-none transition placeholder:text-[#71717A] dark:border-[#2C3535] dark:bg-[#0E1111] dark:text-white dark:placeholder:text-zinc-500 ${accentFocusClass}`}
                   />
                 </div>
               </div>
@@ -1285,23 +1442,19 @@ function ReportModalInner({
         </div>
 
         {/* Sticky Footer Actions */}
-        <div className="flex items-center justify-between gap-3 border-t border-zinc-200/80 bg-white px-5 py-3.5 sm:px-7 dark:border-[#272F2F] dark:bg-[#151A1A]">
-          {step > 0 ? (
+        <div className="flex items-center gap-2.5 bg-white px-5 pt-2 pb-5 sm:px-7 sm:pb-6 dark:bg-[#151A1A]">
+          {step > 0 && (
             <button
               type="button"
               onClick={() => {
                 setError(null);
                 setStep((s) => s - 1);
               }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 px-4 py-2 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 dark:border-[#272F2F] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+              className="inline-flex h-12 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-[#DCE0E5] px-4 text-sm font-bold text-[#0F172A] transition hover:bg-zinc-50 dark:border-[#2C3535] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
             >
               <ArrowLeft className="h-4 w-4 shrink-0" />
               <span>Back</span>
             </button>
-          ) : (
-            <span className="text-xs text-zinc-400 dark:text-zinc-500">
-              Step 1 of 3
-            </span>
           )}
 
           {step < 2 ? (
@@ -1311,7 +1464,7 @@ function ReportModalInner({
               onClick={() => {
                 if (validateStep(step)) setStep((s) => s + 1);
               }}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition disabled:opacity-60 ${accentBtnClass}`}
+              className={`inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-5 text-[15px] font-bold text-white transition active:scale-[0.99] disabled:opacity-60 ${accentBtnClass}`}
             >
               {(isUploadingPhotos || isPrivacyScanning) && (
                 <Loader2 className="h-4 w-4 animate-spin shrink-0" />
@@ -1322,11 +1475,11 @@ function ReportModalInner({
                   : isPrivacyScanning
                     ? "Protecting Document..."
                     : step === 0
-                      ? "Continue to Location"
-                      : "Continue to Verification"}
+                      ? "Continue to location"
+                      : "Continue to verification"}
               </span>
               {!isUploadingPhotos && !isPrivacyScanning && (
-                <ArrowRight className="h-4 w-4 shrink-0" />
+                <ArrowRight className="h-4.5 w-4.5 shrink-0" />
               )}
             </button>
           ) : (
@@ -1334,19 +1487,19 @@ function ReportModalInner({
               type="button"
               disabled={submitting || isPrivacyScanning || isUploadingPhotos}
               onClick={handleSubmit}
-              className={`inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-xl px-5 py-2 text-sm font-semibold text-white transition disabled:opacity-60 ${accentBtnClass}`}
+              className={`inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-5 text-[15px] font-bold text-white transition active:scale-[0.99] disabled:opacity-60 ${accentBtnClass}`}
             >
               {submitting || isUploadingPhotos || isPrivacyScanning ? (
                 <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               ) : (
-                <Check className="h-4 w-4 shrink-0" />
+                <Check className="h-4.5 w-4.5 shrink-0" />
               )}
               <span>
                 {isUploadingPhotos
                   ? "Uploading Photos..."
                   : editingReport
-                    ? "Save Changes"
-                    : "Publish Report"}
+                    ? "Save changes"
+                    : "Publish report"}
               </span>
             </button>
           )}
@@ -1373,6 +1526,7 @@ function ReportModalInner({
                 isIdentityDocument:
                   existing?.isIdentityDocument ?? nextRegions.length > 0,
                 documentType: existing?.documentType ?? "Protected Document",
+                protectedRegions: existing?.protectedRegions ?? [],
                 keptVisible: existing?.keptVisible ?? [],
                 summary:
                   nextRegions.filter((r) => r.enabled).length > 0
@@ -1399,6 +1553,16 @@ function ReportModalInner({
           }}
         />
       )}
+      <CategoryPickerModal
+        open={categoryPickerOpen}
+        value={category}
+        accentTone={type}
+        onClose={() => setCategoryPickerOpen(false)}
+        onSelect={(nextCat) => {
+          setCategory(nextCat);
+          triggerScanForExistingPhotos(type, nextCat);
+        }}
+      />
     </ModalFrame>
   );
 }

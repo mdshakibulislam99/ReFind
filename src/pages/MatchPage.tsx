@@ -14,6 +14,7 @@ import {
   Package,
   RefreshCw,
   ScanSearch,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -22,6 +23,11 @@ import {
   InteractiveMap,
   type MapPin as CanvasMapPin,
 } from "@/components/InteractiveMap";
+import {
+  MatchResultShowcase,
+  NoMatchShowcase,
+  type VerifiedMatchItem,
+} from "@/components/MatchResultShowcase";
 import { useToast } from "@/components/ToastProvider";
 import { formatDayKey, useRefind } from "@/context/RefindContext";
 import {
@@ -43,13 +49,131 @@ import {
   searchPhotoInCloud,
 } from "@/lib/supabase";
 import {
+  ITEM_CATEGORIES,
   PENDING_MATCH_PHOTO_STORAGE_KEY,
   categoryLabel,
   type AiMatchVerdict,
+  type ItemCategory,
   type ItemReport,
 } from "@/types/refind";
 
-const MIN_MATCH_CONFIDENCE = 65;
+const MIN_MATCH_CONFIDENCE = 90;
+
+const VALID_ITEM_CATEGORIES = new Set<string>(ITEM_CATEGORIES.map((c) => c.id));
+
+const PRODUCT_STOPWORDS = new Set([
+  "a", "an", "the", "of", "in", "on", "with", "and", "or", "for", "to", "my",
+  "item", "product", "object", "photo", "image", "unknown", "generic", "small",
+  "large", "big", "mini", "new", "old", "used", "black", "white", "red", "blue",
+  "green", "yellow", "pink", "purple", "orange", "brown", "tan", "grey", "gray",
+  "silver", "gold", "navy", "beige", "burgundy", "charcoal", "dark", "light",
+  "matte", "glossy", "metal", "metallic", "plastic", "leather", "fabric",
+  "canvas", "wooden", "wood", "ceramic", "glass", "soft", "hard", "lost", "found",
+]);
+
+const CATEGORY_KEYWORDS: Array<{ category: ItemCategory; words: string[] }> = [
+  { category: "drinkware", words: ["mug", "cup", "bottle", "tumbler", "flask", "thermo", "thermos", "canteen", "jug", "stanley", "hydroflask", "drinkware", "waterbottle"] },
+  { category: "umbrellas", words: ["umbrella", "parasol", "brolly"] },
+  { category: "wallets", words: ["wallet", "purse", "cardholder", "billfold", "clutch", "coinpurse"] },
+  { category: "bags", words: ["backpack", "bag", "tote", "luggage", "suitcase", "duffel", "duffle", "satchel", "handbag", "briefcase", "pouch", "knapsack", "rucksack"] },
+  { category: "electronics", words: ["headphone", "earbud", "earphone", "airpod", "phone", "iphone", "smartphone", "android", "laptop", "macbook", "ipad", "tablet", "kindle", "charger", "powerbank", "camera", "speaker", "mouse", "keyboard", "usb", "flashdrive", "cable", "adapter", "smartwatch", "electronics", "headset", "controller", "calculator"] },
+  { category: "keysAndIds", words: ["key", "keychain", "keyring", "fob", "keyfob", "lanyard", "badge", "keycard", "accesscard"] },
+  { category: "documents", words: ["passport", "license", "licence", "certificate", "document", "diploma", "transcript", "visa", "paperwork", "dossier", "envelope"] },
+  { category: "eyewear", words: ["eyeglass", "sunglass", "spectacle", "goggle", "eyewear", "glasses", "sunglasses"] },
+  { category: "clothing", words: ["jacket", "coat", "shirt", "tshirt", "hoodie", "sweater", "sweatshirt", "cardigan", "jean", "pant", "trouser", "short", "dress", "skirt", "shoe", "sneaker", "boot", "sandal", "hat", "cap", "beanie", "scarf", "glove", "sock", "belt", "clothing", "apparel", "vest", "blazer"] },
+  { category: "jewelry", words: ["ring", "necklace", "bracelet", "earring", "pendant", "chain", "bangle", "brooch", "jewelry", "jewellery", "watch", "wristwatch", "timepiece"] },
+  { category: "books", words: ["book", "textbook", "novel", "journal", "diary", "notebook", "binder", "folder", "workbook", "manga", "dictionary", "planner", "pen", "pencil", "stationery"] },
+  { category: "sports", words: ["ball", "basketball", "football", "soccer", "tennis", "badminton", "racket", "racquet", "helmet", "skateboard", "bicycle", "bike", "bat", "dumbbell", "yoga", "frisbee", "skate", "rollerblade", "jersey", "sport"] },
+  { category: "pets", words: ["dog", "cat", "puppy", "kitten", "pet", "collar", "leash", "harness", "carrier"] },
+  { category: "medical", words: ["inhaler", "medicine", "medication", "pill", "prescription", "crutch", "brace", "bandage", "medical", "epipen", "insulin", "thermometer", "retainer", "orthotic"] },
+];
+
+function stemProductToken(token: string): string {
+  if (token.length > 4 && token.endsWith("es") && !token.endsWith("sses")) {
+    return token.slice(0, -2);
+  }
+  if (token.length > 3 && token.endsWith("s") && !token.endsWith("ss")) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+
+function extractProductTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .split(/\s+/)
+    .map(stemProductToken)
+    .filter((tok) => tok.length >= 3 && !PRODUCT_STOPWORDS.has(tok));
+}
+
+function inferCategoryFromLabel(label: string | null | undefined): ItemCategory | null {
+  if (!label) return null;
+  const normalized = label.toLowerCase().replace(/[^a-z0-9\s]+/g, " ");
+  const rawWords = normalized.split(/\s+/).filter(Boolean);
+  const wordSet = new Set<string>([...rawWords, ...rawWords.map(stemProductToken)]);
+  for (const entry of CATEGORY_KEYWORDS) {
+    if (entry.words.some((w) => wordSet.has(w))) {
+      return entry.category;
+    }
+  }
+  for (const entry of CATEGORY_KEYWORDS) {
+    if (entry.words.some((w) => w.length >= 5 && normalized.includes(w))) {
+      return entry.category;
+    }
+  }
+  return null;
+}
+
+function isSimilarCategoryMatch(params: {
+  report: ItemReport;
+  queryCategory: ItemCategory | null;
+  detectedQueryItem: string | null;
+  verdict: AiMatchVerdict;
+}): boolean {
+  const { report, queryCategory, detectedQueryItem, verdict } = params;
+
+  const diffText = (verdict.differences ?? []).join(" ").toLowerCase();
+  const reasoningLower = (verdict.reasoning ?? "").toLowerCase();
+  const mismatchRegex =
+    /\b(different (item|product|object|category|type)|completely different|not the same (type|kind|category))\b/;
+  if (mismatchRegex.test(diffText) || mismatchRegex.test(reasoningLower)) {
+    return false;
+  }
+
+  if (queryCategory && queryCategory !== "accessories") {
+    if (report.category === queryCategory) return true;
+    const candidateInferred = inferCategoryFromLabel(
+      `${report.title} ${(report.visualTags ?? []).join(" ")}`,
+    );
+    if (candidateInferred === queryCategory) return true;
+
+    const queryTokens = extractProductTokens(detectedQueryItem ?? "");
+    if (queryTokens.length > 0) {
+      const candidateTokens = new Set(
+        extractProductTokens(
+          `${report.title} ${(report.visualTags ?? []).join(" ")}`,
+        ),
+      );
+      if (queryTokens.some((t) => candidateTokens.has(t))) return true;
+    }
+    return false;
+  }
+
+  // When query item has no built-in category (e.g. mask, toy, plush),
+  // require direct product-noun overlap so unrelated posts never slip in.
+  const queryTokens = extractProductTokens(detectedQueryItem ?? "");
+  if (queryTokens.length > 0) {
+    const candidateTokens = new Set(
+      extractProductTokens(
+        `${report.title} ${report.brand ?? ""} ${(report.visualTags ?? []).join(" ")} ${report.description ?? ""}`,
+      ),
+    );
+    return queryTokens.some((t) => candidateTokens.has(t));
+  }
+
+  return false;
+}
 
 function dataUrlToBlob(dataUrl: string): Blob | null {
   try {
@@ -126,6 +250,7 @@ export function MatchPage() {
   } = useRefind();
 
   const [mobileStep, setMobileStep] = useState<"setup" | "results">("setup");
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [sourceCaseReport, setSourceCaseReport] = useState<ItemReport | null>(
     null,
   );
@@ -174,7 +299,7 @@ export function MatchPage() {
     });
   }, [initialReportId, userLocation]);
   const [radiusMeters, setRadiusMeters] = useState(500);
-  const [includeRoute, setIncludeRoute] = useState(true);
+  const [includeRoute, setIncludeRoute] = useState(false);
   const routeDayKey = formatDayKey(new Date());
 
   const [uploadingQueryPhoto, setUploadingQueryPhoto] = useState(false);
@@ -190,14 +315,8 @@ export function MatchPage() {
     null,
   );
   const [, setAiVerdicts] = useState<Record<string, AiMatchVerdict>>({});
-  const [matchedReports, setMatchedReports] = useState<
-    Array<{
-      report: ItemReport;
-      group: "nearby" | "outside_area";
-      distanceMeters: number;
-      verdict: AiMatchVerdict;
-    }>
-  >([]);
+  const [matchedReports, setMatchedReports] = useState<VerifiedMatchItem[]>([]);
+  const [similarReports, setSimilarReports] = useState<VerifiedMatchItem[]>([]);
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
   const hydratedHomePhotoRef = useRef(false);
   const searchRunIdRef = useRef(0);
@@ -312,6 +431,7 @@ export function MatchPage() {
     setSearchError(null);
     setSearchCompleted(false);
     setMatchedReports([]);
+    setSimilarReports([]);
     setDetectedQueryItem(null);
     setExpandedMatchId(null);
     setUploadingQueryPhoto(true);
@@ -349,6 +469,7 @@ export function MatchPage() {
     setSourceCaseReport(null);
     setSearchCompleted(false);
     setMatchedReports([]);
+    setSimilarReports([]);
     setDetectedQueryItem(null);
     setAiVerdicts({});
     setExpandedMatchId(null);
@@ -373,6 +494,7 @@ export function MatchPage() {
       });
     } else if (changed) {
       setMatchedReports([]);
+      setSimilarReports([]);
       setExpandedMatchId(null);
       setSearchCompleted(false);
       setCheckedCount(0);
@@ -413,10 +535,13 @@ export function MatchPage() {
     setLastSearchedScope(activeScope);
     setDetectedQueryItem(null);
     setMatchedReports([]);
+    setSimilarReports([]);
     setExpandedMatchId(null);
     setMobileStep("results");
 
     try {
+      let latestQueryProfile: Record<string, unknown> | undefined =
+        activeProfile;
       let candidates: Array<{
         report: ItemReport;
         group: "nearby" | "outside_area";
@@ -436,25 +561,48 @@ export function MatchPage() {
           reportType: activeScope,
         });
         if (runId !== searchRunIdRef.current) return;
+        latestQueryProfile = res.queryProfile;
         setQueryProfile(res.queryProfile);
-        candidates = [
-          ...res.nearby.map((c) => ({
-            report: c.report,
-            group: "nearby" as const,
-            distanceMeters: c.distanceMeters,
-          })),
-          ...res.outsideAreaSuggestions.map((c) => ({
-            report: c.report,
-            group: "outside_area" as const,
-            distanceMeters: c.distanceMeters,
-          })),
-        ]
+        candidates = res.nearby
+          .map((c) => {
+            const directDist = geoDistanceMeters(
+              activeCenter.lat,
+              activeCenter.lng,
+              c.report.lat,
+              c.report.lng,
+            );
+            let bestDist = directDist;
+            if (includeRoute && dayStops.length > 0) {
+              for (const stop of dayStops) {
+                const d = geoDistanceMeters(
+                  stop.lat,
+                  stop.lng,
+                  c.report.lat,
+                  c.report.lng,
+                );
+                if (d < bestDist) bestDist = d;
+              }
+            }
+            return {
+              report: c.report,
+              group: "nearby" as const,
+              distanceMeters: directDist,
+              sortDist: bestDist,
+            };
+          })
           .filter(
             (c) =>
               (!activeExcludeId || c.report.id !== activeExcludeId) &&
-              (activeScope === "all" || c.report.type === activeScope),
+              (activeScope === "all" || c.report.type === activeScope) &&
+              c.sortDist <= activeRadius,
           )
-          .slice(0, 16);
+          .sort((a, b) => a.sortDist - b.sortDist)
+          .slice(0, 16)
+          .map(({ report, group, distanceMeters }) => ({
+            report,
+            group,
+            distanceMeters,
+          }));
       } else {
         setSearchProgress("Preparing product photos for AI inspection...");
         const eligible = openReports
@@ -485,14 +633,12 @@ export function MatchPage() {
             }
             return {
               report,
-              group:
-                bestDist <= activeRadius
-                  ? ("nearby" as const)
-                  : ("outside_area" as const),
+              group: "nearby" as const,
               distanceMeters: directDist,
               sortDist: bestDist,
             };
           })
+          .filter((c) => c.sortDist <= activeRadius)
           .sort((a, b) => a.sortDist - b.sortDist)
           .slice(0, 16);
 
@@ -506,6 +652,7 @@ export function MatchPage() {
       if (candidates.length === 0) {
         setCheckedCount(0);
         setMatchedReports([]);
+        setSimilarReports([]);
         setSearchCompleted(true);
         return;
       }
@@ -570,14 +717,15 @@ export function MatchPage() {
       )?.detectedQueryItem;
       setDetectedQueryItem(firstDetected ?? null);
 
-      // STRICT ACCURACY FILTER: Show ONLY AI-verified matching product(s), never unverified guesses
-      let verified = encodedCandidates
+      // STRICT ACCURACY FILTER: Show ONLY AI-verified exact product matches (>=90%), never similar variants
+      const verified = encodedCandidates
         .map((item) => {
           const verdict = verdicts[item.cand.report.id];
           if (
             !verdict ||
             !verdict.isSameItem ||
-            verdict.confidence < MIN_MATCH_CONFIDENCE
+            verdict.confidence < MIN_MATCH_CONFIDENCE ||
+            verdict.verdict !== "Exact Match"
           ) {
             return null;
           }
@@ -596,12 +744,59 @@ export function MatchPage() {
           return a.distanceMeters - b.distanceMeters;
         });
 
-      // If an Exact Match (>=85%) exists, drop lower-confidence borderline matches so only exact/high matches display
-      if (verified.some((m) => m.verdict.confidence >= 85)) {
-        verified = verified.filter((m) => m.verdict.confidence >= 80);
-      }
+      const matchedIds = new Set(verified.map((m) => m.report.id));
+      const profileCategoryRaw =
+        typeof latestQueryProfile?.category === "string"
+          ? latestQueryProfile.category
+          : null;
+      const profileCategory =
+        profileCategoryRaw && VALID_ITEM_CATEGORIES.has(profileCategoryRaw)
+          ? (profileCategoryRaw as ItemCategory)
+          : null;
+      const queryCategory: ItemCategory | null =
+        sourceCaseReport?.category ??
+        verified[0]?.report.category ??
+        inferCategoryFromLabel(firstDetected) ??
+        profileCategory ??
+        null;
+
+      // Strictly collect ONLY genuinely similar products in the SAME category/type
+      // (never unrelated items like umbrellas when the uploaded photo is a mug)
+      const similar = encodedCandidates
+        .map((item) => {
+          if (matchedIds.has(item.cand.report.id)) return null;
+          const verdict = verdicts[item.cand.report.id];
+          if (!verdict) return null;
+          if (verdict.verdict === "Different Item") return null;
+          if (verdict.confidence < 35) return null;
+          if (
+            !isSimilarCategoryMatch({
+              report: item.cand.report,
+              queryCategory,
+              detectedQueryItem: firstDetected ?? null,
+              verdict,
+            })
+          ) {
+            return null;
+          }
+          return {
+            report: item.cand.report,
+            group: item.cand.group,
+            distanceMeters: item.cand.distanceMeters,
+            verdict,
+          };
+        })
+        .filter((x): x is VerifiedMatchItem => x !== null)
+        .sort((a, b) => {
+          if (b.verdict.confidence !== a.verdict.confidence) {
+            return b.verdict.confidence - a.verdict.confidence;
+          }
+          return a.distanceMeters - b.distanceMeters;
+        })
+        .slice(0, 8);
 
       setMatchedReports(verified);
+      setSimilarReports(similar);
       setExpandedMatchId(verified[0]?.report.id ?? null);
       setSearchCompleted(true);
     } catch (err) {
@@ -712,97 +907,24 @@ export function MatchPage() {
       <div className="mx-auto flex h-full max-w-7xl flex-col gap-4 px-4 py-3 sm:px-6 lg:py-4">
         {/* Clean Top Header Directly on White */}
         <header
-          className={`shrink-0 flex-col justify-between gap-2.5 sm:flex-row sm:items-center ${
+          className={`shrink-0 flex-col gap-1 lg:flex-row lg:items-center lg:justify-between lg:gap-2.5 ${
             showMobileResultsHeader ? "hidden lg:flex" : "flex"
           }`}
         >
           <div className="min-w-0">
-            <h1 className="text-balance text-xl font-bold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
-              {sourceCaseReport
-                ? "AI matches for your post"
-                : "Search by photo"}
-            </h1>
-            <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm dark:text-zinc-400">
-              {sourceCaseReport
-                ? `Checking ${searchScope === "all" ? "all open" : searchScope === "found" ? "Found" : "Lost"} posts matching "${sourceCaseReport.title}".`
-                : "Upload a photo and pick an area to find matching reports."}
-            </p>
-          </div>
-
-          {sourceCaseReport && (
-            <Link
-              to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-xl border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-50 sm:self-auto dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Back to post</span>
-            </Link>
-          )}
-        </header>
-
-        {/* Mobile Step 2 Header + Clean Borderless Summary Strip */}
-        {showMobileResultsHeader && (
-          <div className="shrink-0 space-y-2.5 lg:hidden">
-            <div className="flex items-center justify-between gap-2">
-              <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-white">
-                {sourceCaseReport ? "AI Match Results" : "Matched product"}
+            <div className="flex items-center justify-between gap-2.5">
+              <h1 className="min-w-0 truncate text-lg font-bold tracking-tight text-zinc-900 sm:text-2xl dark:text-white">
+                {sourceCaseReport
+                  ? "AI matches for your post"
+                  : "Search by photo"}
               </h1>
-              {sourceCaseReport ? (
-                <Link
-                  to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] dark:text-teal-400"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Back to post</span>
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setMobileStep("setup")}
-                  className="text-xs font-semibold text-[#0F766E] dark:text-teal-400"
-                >
-                  Change photo
-                </button>
-              )}
-            </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-zinc-50 p-2.5 dark:bg-[#151A1A]">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-zinc-200 dark:bg-[#1D2424]">
-                  {queryPreview ? (
-                    <img
-                      src={queryPreview}
-                      alt="Your item"
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <Package className="m-auto h-full w-5 text-zinc-400" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
-                    {detectedQueryItem ?? queryMeta?.name ?? "Uploaded item"}
-                  </p>
-                  <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {searchCenter.label} · {formatDistance(radiusMeters)}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMobileStep("setup")}
-                className="min-h-[36px] shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold text-[#0F766E] hover:bg-[#E6F4F1] dark:text-teal-400 dark:hover:bg-[#0B2E2B]"
+              {/* Mobile / Tablet compact toggle beside title */}
+              <div
+                role="group"
+                aria-label="Filter report type"
+                className="grid shrink-0 grid-cols-3 rounded-lg bg-zinc-100 p-0.5 lg:hidden dark:bg-[#151A1A]"
               >
-                Edit
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                Look in
-              </span>
-              <div className="grid flex-1 max-w-[230px] grid-cols-3 rounded-lg bg-zinc-100 p-0.5 dark:bg-[#151A1A]">
                 {(
                   [
                     { id: "all", label: "All" },
@@ -815,7 +937,7 @@ export function MatchPage() {
                     type="button"
                     disabled={uploadingQueryPhoto}
                     onClick={() => handleSelectScope(s.id)}
-                    className={`min-h-[28px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition disabled:opacity-50 ${
+                    className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 text-xs font-semibold transition disabled:opacity-50 sm:min-h-[30px] sm:px-3 ${
                       searchScope === s.id
                         ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
                         : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
@@ -826,6 +948,131 @@ export function MatchPage() {
                 ))}
               </div>
             </div>
+
+            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-zinc-500 sm:text-sm dark:text-zinc-400">
+                {sourceCaseReport
+                  ? `Checking ${searchScope === "all" ? "all open" : searchScope === "found" ? "Found" : "Lost"} posts matching "${sourceCaseReport.title}".`
+                  : "Upload a photo and pick an area to find matching reports."}
+              </p>
+
+              {sourceCaseReport && (
+                <Link
+                  to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-2.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-50 lg:hidden dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to post</span>
+                </Link>
+              )}
+            </div>
+          </div>
+
+          {sourceCaseReport && (
+            <Link
+              to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
+              className="hidden h-9 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-50 lg:inline-flex dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to post</span>
+            </Link>
+          )}
+        </header>
+
+        {/* Mobile Step 2 Header (only for scanning state; result showcases render their own full-screen headers) */}
+        {showMobileResultsHeader && (searching || !searchCompleted) && (
+          <div className="shrink-0 space-y-2.5 lg:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {sourceCaseReport ? (
+                  <Link
+                    to={`/cases/${encodeURIComponent(sourceCaseReport.id)}`}
+                    aria-label="Back to post"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#0F172A] transition hover:bg-zinc-100 dark:text-white dark:hover:bg-[#1D2424]"
+                  >
+                    <ArrowLeft className="h-5 w-5" />
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileFilterOpen(false);
+                      setMobileStep("setup");
+                    }}
+                    aria-label="Back to search setup"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#0F172A] transition hover:bg-zinc-100 dark:text-white dark:hover:bg-[#1D2424]"
+                  >
+                    <ArrowLeft className="h-5 w-5" />
+                  </button>
+                )}
+                <h1 className="truncate text-lg font-bold tracking-tight text-[#0F172A] dark:text-white">
+                  AI Match Result
+                </h1>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Toggle match filters"
+                aria-expanded={mobileFilterOpen}
+                onClick={() => setMobileFilterOpen((v) => !v)}
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition ${
+                  mobileFilterOpen
+                    ? "border-[#0F766E]/40 bg-[#E6F4F1] text-[#0F766E] dark:border-teal-700 dark:bg-[#0B2E2B] dark:text-teal-300"
+                    : "border-[#E4E1D8] bg-white text-[#18181B] shadow-2xs hover:bg-zinc-50 dark:border-[#272F2F] dark:bg-[#151A1A] dark:text-zinc-200 dark:hover:bg-[#1D2424]"
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+            </div>
+
+            {mobileFilterOpen && (
+              <div className="space-y-2.5 rounded-2xl border border-[#E4E1D8] bg-[#FAF9F6] p-3 dark:border-[#272F2F] dark:bg-[#151A1A]">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    Look in
+                  </span>
+                  <div className="grid flex-1 max-w-[230px] grid-cols-3 rounded-lg bg-zinc-200/70 p-0.5 dark:bg-[#0E1111]">
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "found", label: "Found" },
+                        { id: "lost", label: "Lost" },
+                      ] as const
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        disabled={uploadingQueryPhoto}
+                        onClick={() => handleSelectScope(s.id)}
+                        className={`min-h-[30px] whitespace-nowrap rounded-md px-2 text-xs font-semibold transition disabled:opacity-50 ${
+                          searchScope === s.id
+                            ? "bg-white text-[#0F766E] shadow-2xs dark:bg-[#1D2424] dark:text-teal-400"
+                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-[#E4E1D8]/70 pt-2 dark:border-[#272F2F]">
+                  <p className="min-w-0 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {searchCenter.label} · {formatDistance(radiusMeters)}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileFilterOpen(false);
+                      setMobileStep("setup");
+                    }}
+                    className="shrink-0 whitespace-nowrap text-xs font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
+                  >
+                    Edit photo &amp; area
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -836,7 +1083,7 @@ export function MatchPage() {
               mobileStep === "results" ? "hidden lg:flex" : "flex"
             }`}
           >
-              <div className="min-h-0 flex-1 space-y-4 lg:overflow-y-auto lg:pr-1">
+              <div className="min-h-0 flex-1 space-y-3 pb-20 md:pb-24 lg:space-y-4 lg:overflow-y-auto lg:pb-0 lg:pr-1">
                 {/* 1. Item Photo */}
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -846,8 +1093,8 @@ export function MatchPage() {
                   </div>
 
                   {queryPreview ? (
-                    <div className="mt-2.5 flex items-center gap-3.5 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-2.5 dark:border-[#272F2F] dark:bg-[#151A1A]">
-                      <div className="relative h-18 w-22 shrink-0 overflow-hidden rounded-lg bg-zinc-100 dark:bg-[#1D2424]">
+                    <div className="mt-1.5 flex items-center gap-3 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-2 lg:mt-2.5 lg:gap-3.5 lg:p-2.5 dark:border-[#272F2F] dark:bg-[#151A1A]">
+                      <div className="relative h-14 w-18 shrink-0 overflow-hidden rounded-lg bg-zinc-100 sm:h-16 sm:w-20 lg:h-18 lg:w-22 dark:bg-[#1D2424]">
                         <img
                           src={queryPreview}
                           alt="Uploaded query item"
@@ -863,33 +1110,22 @@ export function MatchPage() {
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
-                              {uploadingQueryPhoto
-                                ? "Uploading photo..."
-                                : queryMeta?.name ?? "item-photo.jpg"}
-                            </p>
-                            <p className="tabular-nums text-xs text-zinc-500 dark:text-zinc-400">
-                              {uploadingQueryPhoto
-                                ? "Optimizing image for AI match"
-                                : `${queryMeta?.format ?? "JPG"} · ${formatFileSize(queryMeta?.sizeBytes ?? 0)}`}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={uploadingQueryPhoto}
-                            onClick={handleClearQueryPhoto}
-                            aria-label="Clear selected image"
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-[#1D2424] dark:hover:text-white"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
+                            {uploadingQueryPhoto
+                              ? "Uploading photo..."
+                              : queryMeta?.name ?? "item-photo.jpg"}
+                          </p>
+                          <p className="tabular-nums text-[11px] text-zinc-500 lg:text-xs dark:text-zinc-400">
+                            {uploadingQueryPhoto
+                              ? "Optimizing image for AI match"
+                              : `${queryMeta?.format ?? "JPG"} · ${formatFileSize(queryMeta?.sizeBytes ?? 0)}`}
+                          </p>
                         </div>
 
-                        <div className="mt-2 flex items-center gap-2">
+                        <div className="mt-1.5 flex items-center gap-2 lg:mt-2">
                           <label
-                            className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1 text-xs font-semibold text-zinc-800 transition dark:bg-[#1D2424] dark:text-zinc-200 ${
+                            className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-800 transition lg:min-h-[32px] lg:px-3 dark:bg-[#1D2424] dark:text-zinc-200 ${
                               uploadingQueryPhoto
                                 ? "cursor-wait opacity-60"
                                 : "cursor-pointer hover:bg-zinc-200/80 dark:hover:bg-[#272F2F]"
@@ -915,7 +1151,7 @@ export function MatchPage() {
                             type="button"
                             disabled={uploadingQueryPhoto}
                             onClick={handleClearQueryPhoto}
-                            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-zinc-500 transition hover:bg-[#FFF1EB] hover:text-[#C2410C] disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-[#2E160B] dark:hover:text-orange-300"
+                            className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-zinc-500 transition hover:bg-[#FFF1EB] hover:text-[#C2410C] disabled:opacity-40 lg:min-h-[32px] lg:px-2.5 dark:text-zinc-400 dark:hover:bg-[#2E160B] dark:hover:text-orange-300"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             <span>Remove</span>
@@ -927,7 +1163,7 @@ export function MatchPage() {
                     <div
                       role="status"
                       aria-live="polite"
-                      className="mt-2.5 flex h-20 items-center gap-3.5 rounded-xl border border-[#0F766E]/35 bg-[#E6F4F1]/65 px-4 dark:border-teal-800/60 dark:bg-[#0B2E2B]/65"
+                      className="mt-1.5 flex h-18 items-center gap-3.5 rounded-xl border border-[#0F766E]/35 bg-[#E6F4F1]/65 px-4 lg:mt-2.5 lg:h-20 dark:border-teal-800/60 dark:bg-[#0B2E2B]/65"
                     >
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-[#0F766E] shadow-2xs dark:bg-[#151A1A] dark:text-teal-400">
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -942,7 +1178,7 @@ export function MatchPage() {
                       </div>
                     </div>
                   ) : (
-                    <label className="mt-2.5 flex h-20 cursor-pointer items-center gap-3.5 rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50 px-4 transition hover:border-[#0F766E] hover:bg-zinc-100/80 dark:border-[#323D3D] dark:bg-[#151A1A] dark:hover:border-teal-500 dark:hover:bg-[#1D2424]">
+                    <label className="mt-1.5 flex h-18 cursor-pointer items-center gap-3.5 rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50 px-4 transition hover:border-[#0F766E] hover:bg-zinc-100/80 lg:mt-2.5 lg:h-20 dark:border-[#323D3D] dark:bg-[#151A1A] dark:hover:border-teal-500 dark:hover:bg-[#1D2424]">
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400">
                         <Camera className="h-4 w-4" />
                       </span>
@@ -965,7 +1201,7 @@ export function MatchPage() {
                 </div>
 
                 {/* 2. Search Area */}
-                <div className="space-y-3 border-t border-zinc-100 pt-3.5 dark:border-[#272F2F]">
+                <div className="space-y-2.5 border-t border-zinc-100 pt-2.5 lg:space-y-3 lg:pt-3.5 dark:border-[#272F2F]">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
                       2. Search area
@@ -1031,7 +1267,7 @@ export function MatchPage() {
                     selectedPoint={searchCenter}
                     radiusMeters={radiusMeters}
                     routePoints={includeRoute ? dayStops : []}
-                    heightClassName="h-44 sm:h-48 lg:h-[clamp(175px,24vh,245px)]"
+                    heightClassName="h-36 sm:h-44 lg:h-[clamp(175px,24vh,245px)]"
                     searchPlaceholder="Search area or stop..."
                     onMapClick={(pt) => {
                       userPickedCenterRef.current = true;
@@ -1085,12 +1321,12 @@ export function MatchPage() {
                     />
                   </div>
 
-                  {/* Clean Look-in Scope Tabs */}
-                  <div className="flex items-center justify-between gap-3 pt-0.5">
+                  {/* Desktop Look-in Scope Tabs (kept under radius slider on PC) */}
+                  <div className="hidden items-center justify-between gap-3 pt-0.5 lg:flex">
                     <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
                       Look in
                     </span>
-                    <div className="grid flex-1 max-w-[230px] grid-cols-3 rounded-lg bg-zinc-100 p-0.5 dark:bg-[#151A1A]">
+                    <div className="grid max-w-[230px] flex-1 grid-cols-3 rounded-lg bg-zinc-100 p-0.5 dark:bg-[#151A1A]">
                       {(
                         [
                           { id: "all", label: "All" },
@@ -1131,7 +1367,7 @@ export function MatchPage() {
                 </div>
               </div>
 
-              <div className="mt-3 shrink-0 space-y-2 border-t border-zinc-100 bg-white pt-3 dark:border-[#272F2F] dark:bg-[#0E1111]">
+              <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 shrink-0 space-y-2 border-t border-[#E4E1D8] bg-white/95 px-4 py-2.5 backdrop-blur-md md:bottom-0 md:px-6 md:pb-[calc(0.625rem+env(safe-area-inset-bottom))] lg:static lg:inset-auto lg:z-auto lg:mt-3 lg:border-zinc-100 lg:bg-white lg:px-0 lg:py-0 lg:pt-3 lg:backdrop-blur-none dark:border-[#272F2F] dark:bg-[#0E1111]/95 dark:lg:bg-[#0E1111]">
                 {searchError && (
                   <p
                     role="alert"
@@ -1181,11 +1417,17 @@ export function MatchPage() {
                 mobileStep === "results" ? "flex" : "hidden lg:flex"
               }`}
             >
-              <div className="flex shrink-0 flex-wrap items-baseline justify-between gap-2 pb-3">
+              <div
+                className={`shrink-0 flex-wrap items-baseline justify-between gap-2 pb-3 ${
+                  !searching && searchCompleted && matchedReports.length > 0
+                    ? "hidden"
+                    : "flex"
+                }`}
+              >
                 <div>
                   <h2 className="text-base font-bold text-zinc-900 sm:text-lg dark:text-white">
                     {searchCompleted && matchedReports.length === 1
-                      ? "Matched item"
+                      ? "AI Match Result"
                       : "Matches"}
                   </h2>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -1206,7 +1448,13 @@ export function MatchPage() {
                 )}
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              <div
+                className={`min-h-0 flex-1 ${
+                  !searching && searchCompleted && matchedReports.length > 0
+                    ? "overflow-hidden"
+                    : "overflow-y-auto pr-1"
+                }`}
+              >
                 {/* Pre-Search Ready State */}
                 {!searching && !searchCompleted && (
                   <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl bg-zinc-50 px-6 py-10 text-center dark:bg-[#151A1A]">
@@ -1243,206 +1491,57 @@ export function MatchPage() {
                   </div>
                 )}
 
-                {/* Verified Matched Product(s) Only */}
+                {/* Verified Matched Product Showcase */}
                 {!searching && searchCompleted && matchedReports.length > 0 && (
-                  <div className="divide-y divide-zinc-100 dark:divide-[#272F2F]">
-                    {matchedReports.map((item) => {
-                      const { verdict } = item;
-                      const thumb = getPhotoSrc(item.report.photos[0]);
-                      const tier = getVerifiedMatchTier(verdict);
-                      const isExpanded = expandedMatchId === item.report.id;
-
-                      return (
-                        <div key={item.report.id} className="py-2.5 first:pt-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedMatchId((prev) =>
-                                prev === item.report.id ? null : item.report.id,
-                              )
-                            }
-                            className="flex w-full items-center gap-3.5 rounded-xl p-2 -mx-2 text-left transition hover:bg-zinc-50 dark:hover:bg-[#151A1A]"
-                          >
-                            <div className="h-20 w-24 shrink-0 overflow-hidden rounded-xl bg-zinc-100 sm:h-22 sm:w-28 dark:bg-[#151A1A]">
-                              {thumb ? (
-                                <img
-                                  src={thumb}
-                                  alt={item.report.title}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                <Package className="m-auto h-full w-6 text-zinc-400" />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span
-                                  className={`inline-flex items-center gap-1 font-semibold ${
-                                    tier.tone === "exact"
-                                      ? "text-[#0F766E] dark:text-teal-400"
-                                      : tier.tone === "strong"
-                                        ? "text-[#115E59] dark:text-teal-300"
-                                        : "text-zinc-600 dark:text-zinc-400"
-                                  }`}
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                                  <span className="truncate">{tier.label}</span>
-                                </span>
-
-                                <span className="tabular-nums shrink-0 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                                  ≈ {formatDistance(item.distanceMeters)}
-                                </span>
-                              </div>
-
-                              <h3 className="mt-1 truncate text-sm font-bold text-zinc-900 sm:text-[15px] dark:text-white">
-                                {item.report.title}
-                              </h3>
-
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                                <span className="inline-flex items-center gap-1 truncate">
-                                  <MapPin className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                                  <span className="truncate">
-                                    {item.report.locationNote ||
-                                      "Approximate area"}
-                                    {item.group === "outside_area"
-                                      ? " · Wider area"
-                                      : ""}
-                                  </span>
-                                </span>
-                                <span className="inline-flex items-center gap-1 truncate">
-                                  <Calendar className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                                  <span>
-                                    {item.report.type === "found"
-                                      ? "Found"
-                                      : "Lost"}{" "}
-                                    on {formatShortDate(item.report.occurredAt)}
-                                  </span>
-                                </span>
-                              </div>
-                            </div>
-
-                            <ChevronRight
-                              className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${
-                                isExpanded ? "rotate-90 text-[#0F766E]" : ""
-                              }`}
-                            />
-                          </button>
-
-                          {isExpanded && (
-                            <div className="mt-2.5 space-y-3 rounded-xl border border-[#E4E1D8] bg-[#FAF9F6] p-4 dark:border-[#272F2F] dark:bg-[#141A1A]">
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <span className="font-semibold text-zinc-900 dark:text-white">
-                                  {verdict.verdict} · {verdict.confidence}%
-                                  visual confidence
-                                </span>
-                                <span className="text-zinc-500 dark:text-zinc-400">
-                                  {categoryLabel(item.report.category)} ·{" "}
-                                  {item.report.colorName}
-                                  {item.report.brand &&
-                                  item.report.brand !== "Unbranded"
-                                    ? ` · ${item.report.brand}`
-                                    : ""}
-                                </span>
-                              </div>
-
-                              {queryPreview && thumb && (
-                                <div className="grid grid-cols-2 gap-2.5">
-                                  <div className="overflow-hidden rounded-lg border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#0E1111]">
-                                    <div className="h-24 w-full overflow-hidden bg-zinc-100 dark:bg-[#1D2424]">
-                                      <img
-                                        src={queryPreview}
-                                        alt="Your uploaded item"
-                                        referrerPolicy="no-referrer"
-                                        className="h-full w-full object-cover"
-                                      />
-                                    </div>
-                                    <p className="px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                                      Your photo
-                                    </p>
-                                  </div>
-                                  <div className="overflow-hidden rounded-lg border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#0E1111]">
-                                    <div className="h-24 w-full overflow-hidden bg-zinc-100 dark:bg-[#1D2424]">
-                                      <img
-                                        src={thumb}
-                                        alt={item.report.title}
-                                        referrerPolicy="no-referrer"
-                                        className="h-full w-full object-cover"
-                                      />
-                                    </div>
-                                    <p className="px-2.5 py-1 text-[11px] font-medium text-[#0F766E] dark:text-teal-400">
-                                      {item.report.type === "found"
-                                        ? "Found report"
-                                        : "Lost report"}
-                                    </p>
-                                  </div>
-                                </div>
-                              )}
-
-                              {verdict.reasoning && (
-                                <p className="max-w-prose text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-                                  {verdict.reasoning}
-                                </p>
-                              )}
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                                <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                                  {item.report.caseCode}
-                                </span>
-                                <Link
-                                  to={`/cases/${encodeURIComponent(item.report.id)}`}
-                                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] dark:bg-teal-600 dark:hover:bg-teal-500"
-                                >
-                                  <span>
-                                    {item.report.type === "found"
-                                      ? "Verify ownership"
-                                      : "Open case details"}
-                                  </span>
-                                  <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                                </Link>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <MatchResultShowcase
+                    matches={matchedReports}
+                    similarItems={similarReports}
+                    activeMatchId={expandedMatchId}
+                    onSelectMatch={(id) => setExpandedMatchId(id)}
+                    queryPreview={queryPreview}
+                    searchScope={lastSearchedScope}
+                    searchCenterLabel={searchCenter.label}
+                    radiusMeters={radiusMeters}
+                    onSelectScope={(nextScope) => handleSelectScope(nextScope)}
+                    onBack={() => {
+                      setMobileFilterOpen(false);
+                      setMobileStep("setup");
+                    }}
+                    backHref={
+                      sourceCaseReport
+                        ? `/cases/${encodeURIComponent(sourceCaseReport.id)}`
+                        : undefined
+                    }
+                  />
                 )}
 
-                {/* Honest Empty State — Zero Unrelated Guesses */}
+                {/* Honest No-Match Result Screen + 35%+ Visually Similar Products */}
                 {!searching && searchCompleted && matchedReports.length === 0 && (
-                  <div className="flex h-full min-h-[220px] flex-col items-center justify-center rounded-2xl bg-zinc-50 p-6 text-center dark:bg-[#151A1A]">
-                    <AlertTriangle className="h-7 w-7 text-[#D97706]" />
-                    <p className="mt-2 text-sm font-bold text-zinc-900 dark:text-white">
-                      No matching product found
-                    </p>
-                    <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
-                      {detectedQueryItem
-                        ? `AI detected "${detectedQueryItem}" and inspected ${checkedCount} ${lastSearchedScope === "all" ? "open" : lastSearchedScope} report${checkedCount === 1 ? "" : "s"}, but none matched this exact product.`
-                        : `AI inspected ${checkedCount} ${lastSearchedScope === "all" ? "open" : lastSearchedScope} report${checkedCount === 1 ? "" : "s"} by product appearance and found no match.`}
-                    </p>
-                    <div className="mt-4 flex flex-wrap justify-center gap-2">
-                      {lastSearchedScope !== "all" && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSelectScope("all", { forceRun: true })
-                          }
-                          className="min-h-[38px] rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D5E57]"
-                        >
-                          Check all open reports
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openReportModal("lost")}
-                        className="min-h-[38px] rounded-xl bg-white px-4 py-2 text-xs font-semibold text-zinc-900 hover:bg-zinc-100 dark:bg-[#1D2424] dark:text-zinc-200"
-                      >
-                        Post Lost report
-                      </button>
-                    </div>
-                  </div>
+                  <NoMatchShowcase
+                    similarItems={similarReports}
+                    checkedCount={checkedCount}
+                    detectedQueryItem={detectedQueryItem}
+                    searchScope={lastSearchedScope}
+                    searchCenterLabel={searchCenter.label}
+                    radiusMeters={radiusMeters}
+                    onSelectScope={(nextScope) =>
+                      handleSelectScope(nextScope, { forceRun: true })
+                    }
+                    onRefineSearch={() => {
+                      setMobileFilterOpen(false);
+                      setMobileStep("setup");
+                    }}
+                    onTryAnotherPhoto={() => {
+                      setMobileFilterOpen(false);
+                      handleClearQueryPhoto();
+                    }}
+                    onPostLostReport={() => openReportModal("lost")}
+                    backHref={
+                      sourceCaseReport
+                        ? `/cases/${encodeURIComponent(sourceCaseReport.id)}`
+                        : undefined
+                    }
+                  />
                 )}
               </div>
             </section>

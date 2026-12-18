@@ -23,6 +23,7 @@ import { HandoverCompletionModal } from "@/components/HandoverCompletionModal";
 import { HandoverPassModal } from "@/components/HandoverPassModal";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
+import { UserAvatar, resolveCounterpart } from "@/components/UserAvatar";
 import { useRefind } from "@/context/RefindContext";
 import { formatRelativeTime, formatReportLocation } from "@/lib/geo";
 import { getPhotoSrc } from "@/lib/matching";
@@ -79,15 +80,6 @@ function formatInboxTime(iso: string): string {
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const year = String(d.getFullYear()).slice(-2);
   return `${day}/${month}/${year}`;
-}
-
-function getCounterpartName(report: ItemReport, claim: ReportClaim | null): string {
-  if (claim) {
-    return report.isMine
-      ? claim.claimantName || "Member"
-      : report.reporterName || "Finder";
-  }
-  return report.reporterName || (report.type === "found" ? "Finder" : "Owner");
 }
 
 function claimBadge(status: ReportClaim["status"]) {
@@ -189,18 +181,24 @@ export function MessagesPage() {
       ? entries.filter((entry) => {
           const lastText = entry.lastMsg?.text ?? "";
           const claimantText = entry.claim?.claimantName ?? "";
+          const counterpartName = resolveCounterpart(
+            entry.report,
+            entry.claim,
+            user.id,
+          ).name;
           return (
             entry.report.title.toLowerCase().includes(q) ||
             entry.report.caseCode.toLowerCase().includes(q) ||
             entry.report.reporterName.toLowerCase().includes(q) ||
             claimantText.toLowerCase().includes(q) ||
+            counterpartName.toLowerCase().includes(q) ||
             lastText.toLowerCase().includes(q)
           );
         })
       : entries;
 
     return filtered.sort((a, b) => b.lastTime.localeCompare(a.lastTime));
-  }, [decodedId, query, reports]);
+  }, [decodedId, query, reports, user.id]);
 
   const activeEntry = useMemo<ThreadEntry | null>(() => {
     if (decodedId) {
@@ -237,6 +235,13 @@ export function MessagesPage() {
 
   const activeReport = activeEntry?.report ?? null;
   const activeClaim = activeEntry?.claim ?? null;
+  const activeCounterpart = useMemo(
+    () =>
+      activeReport
+        ? resolveCounterpart(activeReport, activeClaim, user.id)
+        : null,
+    [activeClaim, activeReport, user.id],
+  );
   const activeThumb = activeReport ? getPhotoSrc(activeReport.photos[0]) : null;
   const anotherClaimApproved = Boolean(
     activeReport &&
@@ -404,20 +409,11 @@ export function MessagesPage() {
                       className="flex min-w-0 items-center gap-3"
                     >
                       <div className="relative h-10 w-10 shrink-0">
-                        <div className="h-10 w-10 overflow-hidden rounded-full bg-[#EFEDE8] dark:bg-[#1D2424]">
-                          {activeThumb ? (
-                            <img
-                              src={activeThumb}
-                              alt={activeReport.title}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-[#71717A]">
-                              <Package className="h-5 w-5" />
-                            </div>
-                          )}
-                        </div>
+                        <UserAvatar
+                          name={activeCounterpart?.name ?? "Member"}
+                          seed={activeCounterpart?.id}
+                          size="md"
+                        />
                         {isCounterpartOnline && (
                           <span
                             aria-label="Active now"
@@ -428,7 +424,7 @@ export function MessagesPage() {
 
                       <div className="min-w-0">
                         <h1 className="truncate text-[15px] font-bold leading-tight text-[#18181B] dark:text-white">
-                          {getCounterpartName(activeReport, activeClaim)}
+                          {activeCounterpart?.name ?? "Member"}
                         </h1>
                         <p
                           className={`mt-0.5 truncate text-[12px] leading-tight ${
@@ -558,9 +554,8 @@ export function MessagesPage() {
               <div className="mt-1 divide-y divide-[#F4F3EF] dark:divide-[#1D2424]">
                 {threads.map((entry) => {
                   const { report: item, claim, lastMsg, lastTime } = entry;
-                  const thumb = getPhotoSrc(item.photos[0]);
                   const unread = unreadByReport[item.id] ?? 0;
-                  const counterpart = getCounterpartName(item, claim);
+                  const counterpart = resolveCounterpart(item, claim, user.id);
                   const previewText = lastMsg
                     ? `${lastMsg.senderId === user.id ? "You: " : ""}${lastMsg.text || (lastMsg.proofPhotoUrl ? "Sent a proof photo" : "")}`
                     : claim?.verificationAnswer ||
@@ -579,25 +574,16 @@ export function MessagesPage() {
                       }
                       className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition active:bg-[#F8F7F4] dark:active:bg-[#161C1C]"
                     >
-                      <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#EFEDE8] dark:bg-[#1D2424]">
-                        {thumb ? (
-                          <img
-                            src={thumb}
-                            alt={item.title}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-[#71717A]">
-                            <Package className="h-5 w-5" />
-                          </div>
-                        )}
-                      </div>
+                      <UserAvatar
+                        name={counterpart.name}
+                        seed={counterpart.id}
+                        size="lg"
+                      />
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline gap-1.5">
                           <span className="truncate text-[15px] font-bold text-[#18181B] dark:text-white">
-                            {counterpart}
+                            {counterpart.name}
                           </span>
                           <span className="truncate text-[12.5px] font-normal text-[#71717A] dark:text-zinc-400">
                             · {item.title}
@@ -731,10 +717,14 @@ export function MessagesPage() {
                     <div className="max-h-[560px] divide-y divide-[#F0EEE8] overflow-y-auto dark:divide-[#1F2727]">
                       {threads.map((entry) => {
                         const { report: item, claim, lastMsg } = entry;
-                        const thumb = getPhotoSrc(item.photos[0]);
                         const unread = unreadByReport[item.id] ?? 0;
                         const isSelected = activeEntry?.key === entry.key;
                         const badge = claim ? claimBadge(claim.status) : null;
+                        const counterpart = resolveCounterpart(
+                          item,
+                          claim,
+                          user.id,
+                        );
 
                         return (
                           <button
@@ -747,31 +737,22 @@ export function MessagesPage() {
                                   : `/messages/${encodeURIComponent(item.id)}`,
                               )
                             }
-                            className={`flex w-full items-start gap-3 p-3.5 text-left transition ${
+                            className={`flex w-full items-center gap-3 p-3.5 text-left transition ${
                               isSelected
                                 ? "bg-[#E6F4F1]/70 dark:bg-[#0B2E2B]/60"
                                 : "hover:bg-[#F8F7F4] dark:hover:bg-[#1A2121]"
                             }`}
                           >
-                            <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-[#EFEDE8] dark:bg-[#1D2424]">
-                              {thumb ? (
-                                <img
-                                  src={thumb}
-                                  alt={item.title}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center text-[#71717A]">
-                                  <Package className="h-5 w-5" />
-                                </div>
-                              )}
-                            </div>
+                            <UserAvatar
+                              name={counterpart.name}
+                              seed={counterpart.id}
+                              size="lg"
+                            />
 
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="truncate text-sm font-semibold text-[#18181B] dark:text-white">
-                                  {item.title}
+                                  {counterpart.name}
                                 </span>
                                 {lastMsg && (
                                   <span className="shrink-0 tabular-nums text-[11px] text-[#71717A]">
@@ -791,13 +772,7 @@ export function MessagesPage() {
                                   {item.type}
                                 </span>
                                 <span aria-hidden="true">·</span>
-                                <span className="truncate">
-                                  {claim
-                                    ? item.isMine
-                                      ? `Claimant: ${claim.claimantName || "Member"}`
-                                      : item.reporterName
-                                    : item.reporterName}
-                                </span>
+                                <span className="truncate">{item.title}</span>
                                 {badge && (
                                   <span
                                     className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${badge.cls}`}
@@ -810,7 +785,7 @@ export function MessagesPage() {
                               <div className="mt-1 flex items-center justify-between gap-2">
                                 <p className="truncate text-xs text-[#52525B] dark:text-zinc-300">
                                   {lastMsg
-                                    ? `${lastMsg.senderId === user.id ? "You: " : `${lastMsg.senderName}: `}${lastMsg.text}`
+                                    ? `${lastMsg.senderId === user.id ? "You: " : ""}${lastMsg.text || (lastMsg.proofPhotoUrl ? "Sent a proof photo" : "")}`
                                     : claim?.verificationAnswer ||
                                       "Start messaging about this item..."}
                                 </p>
@@ -832,91 +807,38 @@ export function MessagesPage() {
                 <section className="md:col-span-7 lg:col-span-8">
                   {activeReport ? (
                     <div className="overflow-hidden rounded-2xl border border-[#E4E1D8] bg-white dark:border-[#272F2F] dark:bg-[#141A1A]">
-                      {/* Product Context Details Card */}
-                      <div className="border-b border-[#E4E1D8] bg-[#FAF9F6]/60 px-4 py-4 dark:border-[#272F2F] dark:bg-[#111717] sm:px-5">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex min-w-0 items-start gap-3.5">
-                            <Link
-                              to={`/cases/${encodeURIComponent(activeReport.id)}`}
-                              className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-[#E4E1D8] bg-[#EFEDE8] dark:border-[#272F2F] dark:bg-[#1D2424]"
-                            >
-                              {activeThumb ? (
-                                <img
-                                  src={activeThumb}
-                                  alt={activeReport.title}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
+                      {/* Active User Header + Item Context */}
+                      <div className="border-b border-[#E4E1D8] bg-[#FAF9F6]/60 px-4 py-3.5 dark:border-[#272F2F] dark:bg-[#111717] sm:px-5">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="relative h-10 w-10 shrink-0">
+                              <UserAvatar
+                                name={activeCounterpart?.name ?? "Member"}
+                                seed={activeCounterpart?.id}
+                                size="md"
+                              />
+                              {isCounterpartOnline && (
+                                <span
+                                  aria-label="Active now"
+                                  className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-emerald-500 ring-2 ring-[#FAF9F6] dark:ring-[#111717]"
                                 />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center text-[#71717A]">
-                                  <Package className="h-6 w-6" />
-                                </div>
                               )}
-                            </Link>
+                            </div>
 
                             <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                                <span
-                                  className={`font-bold uppercase tracking-wide ${
-                                    activeReport.type === "lost"
-                                      ? "text-[#C2410C] dark:text-orange-400"
-                                      : "text-[#0F766E] dark:text-teal-400"
-                                  }`}
-                                >
-                                  {activeReport.type === "lost"
-                                    ? "Lost Item"
-                                    : "Found Item"}
-                                </span>
-                                <span aria-hidden="true" className="text-[#A1A1AA]">
-                                  ·
-                                </span>
-                                <span className="font-mono text-[#71717A] dark:text-zinc-400">
-                                  {activeReport.caseCode}
-                                </span>
-                                <span aria-hidden="true" className="text-[#A1A1AA]">
-                                  ·
-                                </span>
-                                <span className="text-[#71717A] dark:text-zinc-400">
-                                  Posted by {activeReport.reporterName}
-                                </span>
-                              </div>
-
-                              <h2 className="mt-0.5 truncate font-heading text-base font-bold text-[#18181B] dark:text-white">
-                                {activeReport.title}
+                              <h2 className="truncate font-heading text-base font-bold text-[#18181B] dark:text-white">
+                                {activeCounterpart?.name ?? "Member"}
                               </h2>
-
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#52525B] dark:text-zinc-400">
-                                <span>{categoryLabel(activeReport.category)}</span>
-                                <span aria-hidden="true" className="text-[#A1A1AA]">
-                                  ·
-                                </span>
-                                <span>{activeReport.colorName}</span>
-                                {activeReport.brand && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#71717A] dark:text-zinc-400">
+                                <span>{activeCounterpart?.role ?? "Member"}</span>
+                                {isCounterpartOnline && (
                                   <>
-                                    <span
-                                      aria-hidden="true"
-                                      className="text-[#A1A1AA]"
-                                    >
-                                      ·
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                                      Active now
                                     </span>
-                                    <span>{activeReport.brand}</span>
                                   </>
                                 )}
-                              </div>
-
-                              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#71717A] dark:text-zinc-400">
-                                <span className="inline-flex items-center gap-1">
-                                  <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-teal-400" />
-                                  <span className="truncate">
-                                    {formatReportLocation(activeReport)}
-                                  </span>
-                                </span>
-                                <span className="inline-flex items-center gap-1 tabular-nums">
-                                  <Clock className="h-3.5 w-3.5 shrink-0" />
-                                  <span>
-                                    {formatRelativeTime(activeReport.occurredAt)}
-                                  </span>
-                                </span>
                               </div>
                             </div>
                           </div>
@@ -929,6 +851,70 @@ export function MessagesPage() {
                             <ExternalLink className="h-3.5 w-3.5" />
                           </Link>
                         </div>
+
+                        <Link
+                          to={`/cases/${encodeURIComponent(activeReport.id)}`}
+                          className="mt-3 flex items-center gap-3 rounded-xl border border-[#E4E1D8] bg-white px-3 py-2 transition hover:border-[#0F766E]/40 dark:border-[#272F2F] dark:bg-[#151A1A] dark:hover:border-teal-700/60"
+                        >
+                          <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[#EFEDE8] dark:bg-[#1D2424]">
+                            {activeThumb ? (
+                              <img
+                                src={activeThumb}
+                                alt={activeReport.title}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-[#71717A]">
+                                <Package className="h-4 w-4" />
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`font-bold uppercase tracking-wide ${
+                                  activeReport.type === "lost"
+                                    ? "text-[#C2410C] dark:text-orange-400"
+                                    : "text-[#0F766E] dark:text-teal-400"
+                                }`}
+                              >
+                                {activeReport.type === "lost"
+                                  ? "Lost Item"
+                                  : "Found Item"}
+                              </span>
+                              <span aria-hidden="true" className="text-[#A1A1AA]">
+                                ·
+                              </span>
+                              <span className="truncate font-semibold text-[#18181B] dark:text-white">
+                                {activeReport.title}
+                              </span>
+                              <span aria-hidden="true" className="text-[#A1A1AA]">
+                                ·
+                              </span>
+                              <span className="font-mono text-[#71717A] dark:text-zinc-400">
+                                {activeReport.caseCode}
+                              </span>
+                            </div>
+
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#71717A] dark:text-zinc-400">
+                              <span>{categoryLabel(activeReport.category)}</span>
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="h-3 w-3 shrink-0 text-[#0F766E] dark:text-teal-400" />
+                                <span className="truncate">
+                                  {formatReportLocation(activeReport)}
+                                </span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <Clock className="h-3 w-3 shrink-0" />
+                                <span>
+                                  {formatRelativeTime(activeReport.occurredAt)}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                        </Link>
                       </div>
 
                       <CaseChatPanel

@@ -901,9 +901,8 @@ function parseAiVerdict(payload: Record<string, unknown>): AiMatchVerdict {
   const verdict = String(payload.verdict ?? "Uncertain");
   const isSameItem =
     payload.is_same_item === true &&
-    confidence >= 65 &&
-    verdict !== "Different Item" &&
-    verdict !== "Uncertain";
+    confidence >= 90 &&
+    verdict === "Exact Match";
 
   return {
     isSameItem,

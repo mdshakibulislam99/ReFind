@@ -2,10 +2,13 @@ import "dotenv/config";
 import { GoogleGenAI } from "@google/genai";
 import express from "express";
 import type { Request, Response } from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import jsQR from "jsqr";
+import sharp, { type OverlayOptions } from "sharp";
 import { WebSocket, WebSocketServer } from "ws";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,6 +21,7 @@ const ALLOWED_VISION_MODELS = [
   "glm-4v-plus",
 ];
 const GEMINI_VISION_MODEL = "gemini-4-hydrogen";
+const GEMINI_IMAGE_EDIT_MODEL = "gemini-3.1-flash-lite-image";
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -26,22 +30,25 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const PRODUCT_MATCH_SYSTEM_INSTRUCTION = `You are a strict forensic visual product matcher for a Lost & Found recovery registry.
 
-CRITICAL RULES — MATCH ONLY THE PHYSICAL PRODUCT, NEVER THE BACKGROUND:
+CRITICAL RULES — MATCH ONLY THE EXACT PHYSICAL PRODUCT, NEVER THE BACKGROUND OR MERE THEME:
 1. Isolate ONLY the primary foreground object/product in IMAGE 1 (user's query product) and IMAGE 2 (candidate reported product).
-2. COMPLETELY IGNORE all backgrounds, surfaces, environments, tables, desks, floors, grass, benches, walls, hands holding the item, shadows, ambient lighting, color temperature, camera angle, distance, and photo framing.
+2. COMPLETELY IGNORE all backgrounds, surfaces, environments, tables, desks, floors, grass, benches, walls, hands holding the item, retail boxes/accessories next to the item, promotional text overlays, watermarks, badges, shadows, ambient lighting, color temperature, camera angle, distance, and photo framing.
    - Two DIFFERENT products photographed on the same wooden desk, floor, bench, or white studio background MUST be rejected (is_same_item: false, verdict: "Different Item", confidence <= 25).
-   - The SAME physical product photographed in two completely different environments, lighting conditions, or angles SHOULD be matched (is_same_item: true, high confidence).
-3. Compare ONLY product-intrinsic attributes:
-   - Exact item type & product category (e.g. over-ear headphones vs wireless earbuds case = DIFFERENT ITEM; leather wallet vs backpack = DIFFERENT ITEM; eyeglasses vs umbrella = DIFFERENT ITEM).
-   - Exact silhouette, form factor, structural geometry, proportions, straps, buckles, hinges, handles, buttons, caps, and hardware.
-   - Primary and secondary colors and surface material/finish of the product itself (matte, glossy, leather, canvas, acetate, brushed metal).
-   - Brand logos, text, engravings, stickers, charms, scuffs, or distinctive wear on the product.
+   - The SAME exact physical product/model photographed in two completely different environments, lighting conditions, or angles SHOULD be matched (is_same_item: true, confidence >= 90, verdict: "Exact Match").
+3. SAME CHARACTER / THEME / CATEGORY IS NOT THE SAME PRODUCT:
+   - Two different red Spider-Man masks, two different black headphones, or two different white mugs are SIMILAR variants, NOT an Exact Match.
+   - Carefully compare product construction and intrinsic physical details:
+     * Exact surface material & texture (e.g. smooth spandex/fabric vs ribbed/woven/3D-knit mesh vs glossy plastic vs leather).
+     * Exact pattern construction (e.g. flat printed thin web lines vs thick raised glossy/rubberized 3D webbing).
+     * Exact hardware, eyes, lenses, electronics & attachments (e.g. glowing LED/motorized eyes or remote vs static white mesh eyes; buttons, ports, zippers, hinges, straps, buckles, handles, caps).
+     * Exact silhouette, form factor, structural geometry, proportions, primary/secondary colors, brand logos, engravings, stickers, charms, and distinctive wear.
+   - If ANY construction, texture, webbing, eye/lens, hardware, or model detail differs between the two items, you MUST list that difference in "differences", set is_same_item: false, verdict: "Uncertain", and score confidence between 35 and 64 (so it appears as a similar product, NOT an exact match).
 4. Strict calibration — DO NOT GUESS:
-   - "Exact Match" (is_same_item: true, confidence 85-100): Clearly the same specific product/model with consistent distinctive product details.
-   - "Likely Match" (is_same_item: true, confidence 68-84): Strongly consistent product type, shape, material, color, and key hardware; minor angle or lighting differences only.
-   - "Uncertain" (is_same_item: false, confidence 35-64): Same general category, but key details are obscured, generic, or inconclusive.
-   - "Different Item" (is_same_item: false, confidence 0-34): Different category, different model/design, or conflicting product colors/materials.
-5. Never cite background details (table, bench, lighting, floor, wall) as matching features. Keep reasoning concise (1-2 sentences) and strictly about the product itself.`;
+   - "Exact Match" (is_same_item: true, confidence 90-100): Clearly the exact same physical product/model with consistent surface texture, construction, pattern, hardware, eyes/lenses/buttons, and colors.
+   - "Likely Match" (is_same_item: false, confidence 65-89): Same item type and strong visual resemblance, but at least one key construction detail is obscured or slightly unconfirmed.
+   - "Uncertain" (is_same_item: false, confidence 35-64): Same general category, character, or theme, but visibly different variant/model, texture, pattern, or hardware.
+   - "Different Item" (is_same_item: false, confidence 0-34): Different product category/type altogether (e.g. mug vs umbrella, headphones vs keys).
+5. Never cite background details (table, bench, lighting, floor, wall, overlay text) as matching features. Keep reasoning concise (1-2 sentences) and strictly about the physical product itself.`;
 
 const PRODUCT_MATCH_RESPONSE_SCHEMA = {
   type: "object",
@@ -517,6 +524,15 @@ function normalizeVerdict(
     0,
     Math.min(100, Math.round(Number(parsed.confidence ?? 0))),
   );
+  const differences = Array.isArray(parsed.differences)
+    ? parsed.differences.map(String).filter(Boolean).slice(0, 8)
+    : [];
+  const diffJoined = differences.join(" ").toLowerCase();
+  const hasIntrinsicMismatch =
+    /\b(different (texture|fabric|material|pattern|webbing|eye|eyes|lens|lenses|model|version|variant|edition|design|construction|hardware|shape|color|colour|brand|logo|finish|style|handle|strap|button|zipper|frame|earcup|case|lid|cap)|led\b.*\bmesh|mesh\b.*\bled|smooth\b.*\b(textured|woven|ribbed|knit|raised)|(textured|woven|ribbed|knit|raised)\b.*\bsmooth|remote\b.*\b(no|without|missing|non)|raised\b.*\b(flat|printed)|(flat|printed)\b.*\braised|non-electronic|electronic\b.*\b(non|no|without))\b/.test(
+      diffJoined,
+    );
+
   const rawVerdict = String(parsed.verdict ?? "Uncertain").trim();
   const verdict = [
     "Exact Match",
@@ -525,30 +541,36 @@ function normalizeVerdict(
     "Different Item",
   ].includes(rawVerdict)
     ? rawVerdict
-    : confidence >= 85
+    : confidence >= 90
       ? "Exact Match"
-      : confidence >= 68
+      : confidence >= 65
         ? "Likely Match"
-        : confidence >= 40
+        : confidence >= 35
           ? "Uncertain"
           : "Different Item";
 
   const isSameItem =
     parsed.is_same_item === true &&
-    confidence >= 65 &&
-    (verdict === "Exact Match" || verdict === "Likely Match");
+    confidence >= 90 &&
+    verdict === "Exact Match" &&
+    !hasIntrinsicMismatch;
 
   const finalVerdict = isSameItem
-    ? verdict
-    : verdict === "Exact Match" || verdict === "Likely Match"
+    ? "Exact Match"
+    : hasIntrinsicMismatch &&
+        (verdict === "Exact Match" || verdict === "Likely Match")
       ? "Uncertain"
-      : verdict;
+      : verdict === "Exact Match"
+        ? "Likely Match"
+        : verdict;
 
   const normalizedConfidence = isSameItem
     ? confidence
     : finalVerdict === "Different Item"
       ? Math.min(25, confidence >= 65 ? 100 - confidence : confidence)
-      : Math.min(64, confidence);
+      : hasIntrinsicMismatch
+        ? Math.min(58, confidence >= 65 ? 55 : confidence)
+        : Math.min(89, confidence);
 
   return {
     is_same_item: isSameItem,
@@ -561,9 +583,7 @@ function normalizeVerdict(
     matching_features: Array.isArray(parsed.matching_features)
       ? parsed.matching_features.map(String).filter(Boolean).slice(0, 8)
       : [],
-    differences: Array.isArray(parsed.differences)
-      ? parsed.differences.map(String).filter(Boolean).slice(0, 8)
-      : [],
+    differences,
     reasoning: String(parsed.reasoning ?? "").trim(),
     model,
   };
@@ -807,7 +827,7 @@ async function verifyPairWithBigModel(params: {
         },
         {
           type: "text",
-          text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}\nQUERY ITEM (from user's lost-item photo): ${queryDesc}.\nCANDIDATE ITEM is shown in the attached photo${params.candidateTitle ? ` (reported title: "${params.candidateTitle}")` : ""}.\nCompare the attached candidate photo strictly against the QUERY ITEM description above. If they are different item types, colors, or models, set is_same_item: false, verdict: "Different Item", and confidence: 0 (confidence MUST mean match likelihood: 0 = totally different item, 100 = identical item). Return ONLY valid JSON: {"is_same_item":true,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":${JSON.stringify(queryDesc.split(" · ")[0] || "query item")},"matching_features":["shared detail"],"differences":["specific difference"],"reasoning":"concise product-only explanation"}`,
+          text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}\nQUERY ITEM (from user's photo): ${queryDesc}.\nCANDIDATE ITEM is shown in the attached photo${params.candidateTitle ? ` (reported title: "${params.candidateTitle}")` : ""}.\nCompare the attached candidate photo strictly against the QUERY ITEM description above, ignoring backgrounds, tables, hands, lighting, and ad text overlays. Only return is_same_item: true, verdict: "Exact Match", and confidence >= 90 if it is clearly the exact same physical model/variant. If it is the same category/character but a different texture, webbing, eye/LED type, hardware, or variant, set is_same_item: false, verdict: "Uncertain", and confidence 35-64. If it is a different item type altogether, set is_same_item: false, verdict: "Different Item", and confidence 0. Return ONLY valid JSON: {"is_same_item":false,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":${JSON.stringify(queryDesc.split(" · ")[0] || "query item")},"matching_features":["shared detail"],"differences":["specific product difference"],"reasoning":"concise product-only explanation"}`,
         },
       ],
     });
@@ -837,7 +857,7 @@ async function verifyPairWithBigModel(params: {
         },
         {
           type: "text",
-          text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}${anchorNote}\nThis image is split side-by-side: LEFT panel is the Query Item, RIGHT panel is the Candidate Item. Compare the foreground product on the LEFT against the foreground product on the RIGHT. If they are different item types (for example headphones vs keys, or headphones vs backpack), you MUST set is_same_item: false, verdict: "Different Item", and confidence: 0. Return ONLY valid JSON: {"is_same_item":true,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":"left product name","matching_features":["product detail"],"differences":["product mismatch"],"reasoning":"concise product-only explanation comparing left and right"}`,
+          text: `${PRODUCT_MATCH_SYSTEM_INSTRUCTION}${anchorNote}\nThis image is split side-by-side: LEFT panel is the Query Item, RIGHT panel is the Candidate Item. Isolate ONLY the foreground product on each side (completely ignore backgrounds, tables, floors, lighting, hands, retail boxes, and text/badge overlays). Compare surface texture, fabric/material, pattern/webbing construction, eye/lens/LED hardware, silhouette, and colors. Only return is_same_item: true, verdict: "Exact Match", and confidence >= 90 if both panels show the exact same physical model/variant. Same category/character with different texture, eyes, webbing, or hardware MUST return is_same_item: false, verdict: "Uncertain", confidence 35-64. Different item types (e.g. mug vs umbrella, headphones vs keys) MUST return is_same_item: false, verdict: "Different Item", confidence 0. Return ONLY valid JSON: {"is_same_item":false,"confidence":0,"verdict":"Exact Match | Likely Match | Uncertain | Different Item","detected_query_item":"left product name","matching_features":["product detail"],"differences":["product mismatch"],"reasoning":"concise product-only explanation comparing left and right"}`,
         },
       ],
     });
@@ -1056,23 +1076,33 @@ async function handleVisionBatchMatch(req: Request, res: Response) {
   });
 }
 
-const DOCUMENT_REDACTION_SYSTEM_INSTRUCTION = `You are a privacy protection vision system for a Lost & Found app.
-Your job is to inspect a found-item photo of an ID card, student ID, passport, driver's license, employee badge, bank card, or official document, and locate ONLY the sensitive private details to blur while keeping safe recognition details visible.
+const DOCUMENT_REDACTION_SYSTEM_INSTRUCTION = `You are a precision privacy-protection vision system for a Lost & Found app.
+Your job is to protect sensitive data on lost/found ID cards and documents WITHOUT EVER blurring the cardholder's face photo or main printed name.
 
-RULES:
-1. Check whether the photo actually shows an ID card, passport, license, badge, bank card, boarding pass, or document containing text/codes. If it does NOT (e.g. a plain key, lanyard without text, phone case, or keychain), return is_identity_document: false and sensitive_regions: [].
-2. When it IS an ID/document/card, return normalized 0..1000 bounding boxes (ymin, xmin, ymax, xmax where 0=top/left, 1000=bottom/right) for EVERY sensitive region that must be blurred:
-   - ID numbers, student/employee numbers, passport numbers, driver's license numbers, national ID / SSN / tax numbers, card/account numbers, document serials, CVV/PIN
-   - Machine-readable zones (MRZ "<<<" lines at bottom of passports/IDs), barcodes, QR codes, 2D PDF417 codes
-   - Dates of birth (DOB), issue dates, expiration dates
-   - Street/home addresses, postal codes, email addresses, phone numbers
-   - Handwritten signatures and emergency contact details
-   - Note: Also blur the small ghost/secondary mini-photo ONLY if it overlaps text/number; NEVER blur the main portrait face photo!
-3. DO NOT include these safe recognition elements in sensitive_regions (list them in kept_visible instead):
-   - Main portrait / profile face photo of the cardholder (keep completely clear)
-   - Printed holder full name (keep clear so the real owner recognizes their document; DO blur any name inside MRZ lines or address blocks)
-   - Institution/university/issuer name, card title (e.g. "Student ID", "Passport"), and logos
-4. Pad sensitive boxes slightly (roughly 6-12 units on the 0..1000 grid) so characters at edges are fully covered, without overlapping the portrait face photo or printed full name whenever separate.`;
+CRITICAL WORKFLOW (FOLLOW IN ORDER):
+1. First decide whether the photo shows an identity document, badge, card, passport, license, bank card, or official paper.
+   - Non-documents (keys without personal info, phones, bags, wallets exterior, mugs, clothes, pets) MUST return is_identity_document: false and empty arrays.
+2. Coordinate system: normalized integers from 0 to 1000, where:
+   - ymin = top edge (0 = very top of image, 1000 = very bottom of image)
+   - xmin = left edge (0 = very left of image, 1000 = very right of image)
+   - ymax = bottom edge (must be > ymin)
+   - xmax = right edge (must be > xmin)
+   - Measure edges TIGHTLY against the actual visible content inside the photo (do NOT add extra padding; the renderer applies padding automatically).
+3. FIRST locate all "protected_regions" that MUST STAY COMPLETELY CLEAR for owner recognition:
+   - kind "profile_photo": The main portrait / headshot face photo of the cardholder. Measure the full rectangle containing the person's head and face. NEVER place any sensitive_region over this rectangle!
+   - kind "holder_name": The cardholder's main printed display name (e.g. "Samantha JENKINS"). Keep this clear so the owner recognizes their card. (DO blur names only inside MRZ lines or full mailing address blocks.)
+   - kind "issuer_header": Institution/company/university header text, card title ("Student ID", "Passport"), or issuer logo.
+4. NEXT locate every "sensitive_regions" box that MUST BE BLURRED (strictly separate from the profile_photo):
+   - "code_mrz": QR codes, barcodes, PDF417/Aztec/DataMatrix 2D codes, and bottom MRZ "<<<" lines. Measure the FULL square/rectangle of the entire QR code or barcode from corner to corner.
+   - "id_number": ID numbers, student/employee numbers, passport numbers, driver's license numbers, national ID / SSN / tax IDs, document serial numbers, badge numbers.
+   - "date": Date of birth (DOB), issue date, expiration/valid-thru date.
+   - "contact_address": Street/home address, postal/ZIP code, email address, phone number, emergency contact info.
+   - "signature": Handwritten signature.
+   - "financial": Bank/credit card number, expiry, CVV/CVC, routing/account/IBAN number, PIN.
+5. STRICT ACCURACY RULES:
+   - NEVER blur the main portrait/profile face photo. Double-check every sensitive_region's xmin/xmax/ymin/ymax to verify it does NOT overlap the profile_photo.
+   - NEVER guess a wide horizontal strip across the middle of the card. Each sensitive item must get its OWN tight bounding box around that exact text or code.
+   - List each kept-visible recognition feature in kept_visible (e.g. "Profile Photo", "Cardholder Name", "Issuer Header").`;
 
 const DOCUMENT_REDACTION_SCHEMA = {
   type: "object",
@@ -1080,22 +1110,59 @@ const DOCUMENT_REDACTION_SCHEMA = {
     is_identity_document: {
       type: "boolean",
       description:
-        "True if the image shows an ID card, passport, license, badge, bank card, or official document.",
+        "True if the image shows an ID card, passport, license, employee/student badge, bank card, or official document.",
     },
     document_type: {
       type: "string",
       description:
-        "Short plain-English type (e.g. 'Student ID Card', 'Passport', 'Driver License', 'Bank Card', 'Physical Key').",
+        "Short plain-English type (e.g. 'ID Card', 'Student ID Card', 'Passport', 'Driver License', 'Bank Card').",
+    },
+    protected_regions: {
+      type: "array",
+      description:
+        "Recognition areas that MUST STAY CLEAR and NEVER be blurred (especially the main portrait face photo and printed holder name).",
+      items: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["profile_photo", "holder_name", "issuer_header", "logo"],
+          },
+          label: {
+            type: "string",
+            description: "e.g. 'Profile Photo', 'Cardholder Name', 'Header'.",
+          },
+          ymin: {
+            type: "integer",
+            description: "Top edge (0=top of image, 1000=bottom of image).",
+          },
+          xmin: {
+            type: "integer",
+            description: "Left edge (0=left of image, 1000=right of image).",
+          },
+          ymax: {
+            type: "integer",
+            description: "Bottom edge (0=top of image, 1000=bottom of image).",
+          },
+          xmax: {
+            type: "integer",
+            description: "Right edge (0=left of image, 1000=right of image).",
+          },
+        },
+        required: ["kind", "label", "ymin", "xmin", "ymax", "xmax"],
+      },
     },
     sensitive_regions: {
       type: "array",
+      description:
+        "Tight bounding boxes for sensitive data ONLY (QR codes, barcodes, MRZ lines, ID numbers, DOB/dates, addresses, phone/email, signatures, card numbers). Must NOT overlap profile_photo.",
       items: {
         type: "object",
         properties: {
           label: {
             type: "string",
             description:
-              "Short human label of what is blurred (e.g. 'Student ID Number', 'Date of Birth', 'Barcode', 'Home Address', 'MRZ Code', 'Signature').",
+              "Short human label (e.g. 'QR Code', 'ID Number', 'Date of Birth', 'Barcode', 'Home Address', 'MRZ Code', 'Signature').",
           },
           category: {
             type: "string",
@@ -1109,10 +1176,22 @@ const DOCUMENT_REDACTION_SCHEMA = {
               "other",
             ],
           },
-          ymin: { type: "integer" },
-          xmin: { type: "integer" },
-          ymax: { type: "integer" },
-          xmax: { type: "integer" },
+          ymin: {
+            type: "integer",
+            description: "Top edge (0=top of image, 1000=bottom of image).",
+          },
+          xmin: {
+            type: "integer",
+            description: "Left edge (0=left of image, 1000=right of image).",
+          },
+          ymax: {
+            type: "integer",
+            description: "Bottom edge (0=top of image, 1000=bottom of image).",
+          },
+          xmax: {
+            type: "integer",
+            description: "Right edge (0=left of image, 1000=right of image).",
+          },
         },
         required: ["label", "category", "ymin", "xmin", "ymax", "xmax"],
       },
@@ -1121,7 +1200,7 @@ const DOCUMENT_REDACTION_SCHEMA = {
       type: "array",
       items: { type: "string" },
       description:
-        "Recognition elements intentionally left clear (e.g. 'Profile Photo', 'Cardholder Name', 'University Header').",
+        "Recognition elements intentionally left clear (e.g. 'Profile Photo', 'Cardholder Name', 'Issuer Header').",
     },
     summary: {
       type: "string",
@@ -1132,6 +1211,7 @@ const DOCUMENT_REDACTION_SCHEMA = {
   required: [
     "is_identity_document",
     "document_type",
+    "protected_regions",
     "sensitive_regions",
     "kept_visible",
     "summary",
@@ -1147,9 +1227,19 @@ interface NormalizedRedactionBox {
   xmax: number;
 }
 
+interface NormalizedProtectedBox {
+  kind: "profile_photo" | "holder_name" | "issuer_header" | "logo";
+  label: string;
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
+}
+
 interface RawRedactionResponse {
   is_identity_document: boolean;
   document_type: string;
+  protected_regions: NormalizedProtectedBox[];
   sensitive_regions: NormalizedRedactionBox[];
   kept_visible: string[];
   summary: string;
@@ -1162,16 +1252,127 @@ function clampCoord(value: unknown): number {
   return Math.max(0, Math.min(1000, Math.round(num)));
 }
 
+function boxArea(b: {
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
+}): number {
+  return Math.max(0, b.ymax - b.ymin) * Math.max(0, b.xmax - b.xmin);
+}
+
+function overlapArea(
+  a: { ymin: number; xmin: number; ymax: number; xmax: number },
+  b: { ymin: number; xmin: number; ymax: number; xmax: number },
+): number {
+  const xOverlap = Math.max(0, Math.min(a.xmax, b.xmax) - Math.max(a.xmin, b.xmin));
+  const yOverlap = Math.max(0, Math.min(a.ymax, b.ymax) - Math.max(a.ymin, b.ymin));
+  return xOverlap * yOverlap;
+}
+
+function cropBoxAwayFromProtected(
+  box: NormalizedRedactionBox,
+  prot: NormalizedProtectedBox,
+  margin: number,
+): NormalizedRedactionBox | null {
+  const ov = overlapArea(box, prot);
+  if (ov <= 0) return box;
+
+  const origArea = Math.max(1, boxArea(box));
+  const candidates: NormalizedRedactionBox[] = [
+    { ...box, xmax: Math.min(box.xmax, prot.xmin - margin) },
+    { ...box, xmin: Math.max(box.xmin, prot.xmax + margin) },
+    { ...box, ymax: Math.min(box.ymax, prot.ymin - margin) },
+    { ...box, ymin: Math.max(box.ymin, prot.ymax + margin) },
+  ].filter((c) => c.xmax - c.xmin >= 24 && c.ymax - c.ymin >= 14);
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => boxArea(b) - boxArea(a));
+  const best = candidates[0];
+  if (boxArea(best) < origArea * 0.25) return null;
+  return best;
+}
+
+function sanitizeSensitiveAgainstProtected(
+  sensitive: NormalizedRedactionBox[],
+  protectedRegions: NormalizedProtectedBox[],
+): NormalizedRedactionBox[] {
+  const result: NormalizedRedactionBox[] = [];
+  for (const raw of sensitive) {
+    let current: NormalizedRedactionBox | null = { ...raw };
+    for (const prot of protectedRegions) {
+      if (!current) break;
+      if (prot.kind === "profile_photo") {
+        current = cropBoxAwayFromProtected(current, prot, 6);
+      } else if (
+        prot.kind === "holder_name" &&
+        current.category !== "code_mrz" &&
+        current.category !== "contact_address"
+      ) {
+        current = cropBoxAwayFromProtected(current, prot, 3);
+      }
+    }
+    if (
+      current &&
+      current.xmax - current.xmin >= 16 &&
+      current.ymax - current.ymin >= 10
+    ) {
+      result.push(current);
+    }
+  }
+  return result;
+}
+
 function normalizeRedactionPayload(
   parsed: Record<string, unknown>,
   model: string,
 ): RawRedactionResponse {
   const isDoc = parsed.is_identity_document === true;
+
+  const rawProtected = Array.isArray(parsed.protected_regions)
+    ? parsed.protected_regions
+    : [];
+  const allowedKinds = new Set([
+    "profile_photo",
+    "holder_name",
+    "issuer_header",
+    "logo",
+  ]);
+  const protectedRegions: NormalizedProtectedBox[] = [];
+  for (const item of rawProtected.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const p = item as Record<string, unknown>;
+    const ymin = clampCoord(p.ymin);
+    const xmin = clampCoord(p.xmin);
+    const ymax = clampCoord(p.ymax);
+    const xmax = clampCoord(p.xmax);
+    if (ymax - ymin < 12 || xmax - xmin < 12) continue;
+    const rawKind = typeof p.kind === "string" ? p.kind.trim() : "";
+    const kind = (
+      allowedKinds.has(rawKind) ? rawKind : "profile_photo"
+    ) as NormalizedProtectedBox["kind"];
+    protectedRegions.push({
+      kind,
+      label:
+        typeof p.label === "string" && p.label.trim()
+          ? p.label.trim().slice(0, 50)
+          : kind === "profile_photo"
+            ? "Profile Photo"
+            : kind === "holder_name"
+              ? "Cardholder Name"
+              : "Issuer Header",
+      ymin,
+      xmin,
+      ymax,
+      xmax,
+    });
+  }
+
   const rawRegions = Array.isArray(parsed.sensitive_regions)
     ? parsed.sensitive_regions
     : [];
-
-  const regions: NormalizedRedactionBox[] = [];
+  const rawSensitive: NormalizedRedactionBox[] = [];
   for (const item of rawRegions.slice(0, 32)) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
@@ -1179,14 +1380,21 @@ function normalizeRedactionPayload(
     const xmin = clampCoord(r.xmin);
     const ymax = clampCoord(r.ymax);
     const xmax = clampCoord(r.xmax);
-    if (ymax - ymin < 6 || xmax - xmin < 8) continue;
-    // Safety guard: never allow a single giant box covering >70% of the entire photo
-    if ((ymax - ymin) * (xmax - xmin) > 700_000) continue;
-    regions.push({
-      label:
-        typeof r.label === "string" && r.label.trim()
-          ? r.label.trim().slice(0, 60)
-          : "Sensitive info",
+    if (ymax - ymin < 8 || xmax - xmin < 10) continue;
+    if ((ymax - ymin) * (xmax - xmin) > 600_000) continue;
+    const label =
+      typeof r.label === "string" && r.label.trim()
+        ? r.label.trim().slice(0, 60)
+        : "Sensitive info";
+    if (
+      /\b(face|portrait|headshot|profile\s*photo|selfie|person\s*photo)\b/i.test(
+        label,
+      )
+    ) {
+      continue;
+    }
+    rawSensitive.push({
+      label,
       category:
         typeof r.category === "string" && r.category.trim()
           ? r.category.trim().slice(0, 32)
@@ -1198,6 +1406,10 @@ function normalizeRedactionPayload(
     });
   }
 
+  const safeRegions = isDoc
+    ? sanitizeSensitiveAgainstProtected(rawSensitive, protectedRegions)
+    : [];
+
   return {
     is_identity_document: isDoc,
     document_type:
@@ -1206,29 +1418,53 @@ function normalizeRedactionPayload(
         : isDoc
           ? "Identity Document"
           : "Non-document Item",
-    sensitive_regions: isDoc ? regions : [],
+    protected_regions: isDoc ? protectedRegions : [],
+    sensitive_regions: safeRegions,
     kept_visible: Array.isArray(parsed.kept_visible)
       ? parsed.kept_visible.map(String).filter(Boolean).slice(0, 8)
-      : [],
+      : protectedRegions.map((p) => p.label).slice(0, 8),
     summary:
       typeof parsed.summary === "string" && parsed.summary.trim()
         ? parsed.summary.trim().slice(0, 240)
-        : isDoc && regions.length > 0
-          ? `Blurred ${regions.length} sensitive field${regions.length === 1 ? "" : "s"} while keeping identity recognition clear.`
+        : isDoc && safeRegions.length > 0
+          ? `Blurred ${safeRegions.length} sensitive field${safeRegions.length === 1 ? "" : "s"} while keeping face photo and name clear.`
           : "No sensitive personal document fields detected.",
     model,
   };
 }
 
+function formatImageDimHint(imageWidth?: number, imageHeight?: number): string {
+  if (
+    imageWidth &&
+    imageHeight &&
+    Number.isFinite(imageWidth) &&
+    Number.isFinite(imageHeight) &&
+    imageWidth > 0 &&
+    imageHeight > 0
+  ) {
+    const orient =
+      imageWidth > imageHeight
+        ? "landscape"
+        : imageHeight > imageWidth
+          ? "portrait"
+          : "square";
+    return ` Image dimensions: ${Math.round(imageWidth)}x${Math.round(imageHeight)} px (${orient}). Use exact 0..1000 coordinates relative to the full image frame.`;
+  }
+  return " Use exact 0..1000 coordinates relative to the full image frame.";
+}
+
 async function detectSensitiveDocumentWithGemini(
   imageBase64: string,
   mimeType: "image/jpeg" | "image/png" | "image/webp",
+  imageWidth?: number,
+  imageHeight?: number,
 ): Promise<RawRedactionResponse> {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error("GEMINI_API_KEY is not configured on the server.");
   }
 
+  const dimHint = formatImageDimHint(imageWidth, imageHeight);
   const interaction = await ai.interactions.create({
     model: GEMINI_VISION_MODEL,
     system_instruction: DOCUMENT_REDACTION_SYSTEM_INSTRUCTION,
@@ -1240,11 +1476,14 @@ async function detectSensitiveDocumentWithGemini(
       },
       {
         type: "text",
-        text: "Analyze this found item photo. Detect all sensitive numbers, dates, barcodes, QR codes, MRZ lines, addresses, phone/emails, and signatures that must be blurred while leaving the portrait face photo, cardholder name, and card/institution header visible.",
+        text: `Analyze this found item photo carefully.${dimHint}
+Step 1: Locate all protected_regions first (main portrait face photo, cardholder printed name, issuer header/logo) so they stay completely unblurred.
+Step 2: Locate tight, exact bounding boxes for EVERY sensitive_region (QR codes, barcodes, PDF417, MRZ lines, ID/student/passport/license/bank card numbers, DOB, issue/expiry dates, addresses, phone/emails, signatures).
+Double-check that NO sensitive_region overlaps the profile_photo.`,
       },
     ],
     generation_config: {
-      thinking_level: "low",
+      thinking_level: "medium",
     },
     response_format: {
       type: "text",
@@ -1271,11 +1510,14 @@ async function detectSensitiveDocumentWithGemini(
 async function detectSensitiveDocumentWithBigModel(
   imageBase64: string,
   mimeType: string,
+  imageWidth?: number,
+  imageHeight?: number,
 ): Promise<RawRedactionResponse> {
   const model = getConfiguredBigModel();
+  const dimHint = formatImageDimHint(imageWidth, imageHeight);
   const parsed = await callBigModelJsonWithRetry({
     model,
-    maxTokens: 900,
+    maxTokens: 1100,
     label: "BigModel privacy scan",
     content: [
       {
@@ -1286,17 +1528,56 @@ async function detectSensitiveDocumentWithBigModel(
       },
       {
         type: "text",
-        text: `${DOCUMENT_REDACTION_SYSTEM_INSTRUCTION}\nReturn ONLY valid JSON matching: {"is_identity_document":true,"document_type":"Student ID Card","sensitive_regions":[{"label":"ID Number","category":"id_number","ymin":450,"xmin":220,"ymax":520,"xmax":600}],"kept_visible":["Profile Photo","Cardholder Name"],"summary":"Blurred ID number while keeping photo and name clear."}`,
+        text: `${DOCUMENT_REDACTION_SYSTEM_INSTRUCTION}
+${dimHint}
+Measure actual pixel locations inside this exact image. Do NOT invent placeholder numbers.
+Return ONLY valid JSON with these keys:
+- "is_identity_document": boolean
+- "document_type": string
+- "protected_regions": array of {"kind": "profile_photo"|"holder_name"|"issuer_header"|"logo", "label": string, "ymin": <int 0-1000>, "xmin": <int 0-1000>, "ymax": <int 0-1000>, "xmax": <int 0-1000>}
+- "sensitive_regions": array of {"label": string, "category": "id_number"|"date"|"code_mrz"|"contact_address"|"signature"|"financial"|"other", "ymin": <int 0-1000>, "xmin": <int 0-1000>, "ymax": <int 0-1000>, "xmax": <int 0-1000>}
+- "kept_visible": array of strings
+- "summary": string`,
       },
     ],
   });
   return normalizeRedactionPayload(parsed, model);
 }
 
+function isChinaRequest(
+  req: Request,
+  body?: { preferBigModel?: unknown; region?: unknown },
+): boolean {
+  if (body?.preferBigModel === true) return true;
+  if (
+    typeof body?.region === "string" &&
+    body.region.trim().toUpperCase() === "CN"
+  ) {
+    return true;
+  }
+  const rawHeader =
+    req.headers["cf-ipcountry"] ??
+    req.headers["x-appengine-country"] ??
+    req.headers["x-vercel-ip-country"] ??
+    req.headers["cloudfront-viewer-country"] ??
+    req.headers["x-country-code"];
+  const code =
+    typeof rawHeader === "string"
+      ? rawHeader.trim().toUpperCase()
+      : Array.isArray(rawHeader) && rawHeader[0]
+        ? String(rawHeader[0]).trim().toUpperCase()
+        : "";
+  return code === "CN";
+}
+
 async function handleDocumentRedaction(req: Request, res: Response) {
   const body = (req.body ?? {}) as {
     imageBase64?: unknown;
     mimeType?: unknown;
+    imageWidth?: unknown;
+    imageHeight?: unknown;
+    preferBigModel?: unknown;
+    region?: unknown;
   };
   const imageBase64 =
     typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
@@ -1308,33 +1589,576 @@ async function handleDocumentRedaction(req: Request, res: Response) {
   }
 
   const mimeType = normalizeMimeType(body.mimeType);
-  try {
-    if (getGeminiClient()) {
-      const result = await detectSensitiveDocumentWithGemini(
-        imageBase64,
-        mimeType,
-      );
-      res.json(result);
-      return;
-    }
-    if ((process.env.ZHIPU_API_KEY ?? "").trim()) {
-      const result = await detectSensitiveDocumentWithBigModel(
-        imageBase64,
-        mimeType,
-      );
-      res.json(result);
-      return;
-    }
+  const imageWidth =
+    typeof body.imageWidth === "number" && body.imageWidth > 0
+      ? body.imageWidth
+      : undefined;
+  const imageHeight =
+    typeof body.imageHeight === "number" && body.imageHeight > 0
+      ? body.imageHeight
+      : undefined;
+  const preferBigModel = isChinaRequest(req, body);
+  const hasBigModel = Boolean((process.env.ZHIPU_API_KEY ?? "").trim());
+  const hasGemini = Boolean(getGeminiClient());
+
+  if (!hasGemini && !hasBigModel) {
     res.status(503).json({
       error:
         "AI privacy blur is not configured. Check your API key in Settings > Secrets.",
     });
-  } catch (err) {
-    const msg =
-      err instanceof Error ? err.message : "Document privacy scan failed.";
-    const status = msg.includes("not configured") ? 503 : 502;
-    res.status(status).json({ error: msg });
+    return;
   }
+
+  const providers: Array<"gemini" | "bigmodel"> = preferBigModel
+    ? [
+        ...(hasBigModel ? (["bigmodel"] as const) : []),
+        ...(hasGemini ? (["gemini"] as const) : []),
+      ]
+    : [
+        ...(hasGemini ? (["gemini"] as const) : []),
+        ...(hasBigModel ? (["bigmodel"] as const) : []),
+      ];
+
+  let lastErr: unknown = null;
+  for (const provider of providers) {
+    try {
+      const result =
+        provider === "bigmodel"
+          ? await detectSensitiveDocumentWithBigModel(
+              imageBase64,
+              mimeType,
+              imageWidth,
+              imageHeight,
+            )
+          : await detectSensitiveDocumentWithGemini(
+              imageBase64,
+              mimeType,
+              imageWidth,
+              imageHeight,
+            );
+      res.json(result);
+      return;
+    } catch (err) {
+      lastErr = err;
+      console.warn(
+        `[redact-document] Provider ${provider} failed:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  const msg =
+    lastErr instanceof Error ? lastErr.message : "Document privacy scan failed.";
+  const status = msg.includes("not configured") ? 503 : 502;
+  res.status(status).json({ error: msg });
+}
+
+interface StoredImageEntry {
+  buffer: Buffer;
+  mimeType: string;
+  createdAt: number;
+}
+
+const PRIVATE_ORIGINAL_TTL_MS = 10 * 60 * 1000;
+const REDACTED_IMAGE_TTL_MS = 15 * 60 * 1000;
+const MAX_STORED_IMAGES = 50;
+
+// Private backend-only store for originals during AI redaction (NEVER served via GET).
+const privateOriginalDocs = new Map<string, StoredImageEntry>();
+// Short-lived store for AI-blurred output images ready for automatic frontend download.
+const redactedDocImages = new Map<string, StoredImageEntry>();
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function pruneImageStore(store: Map<string, StoredImageEntry>, ttlMs: number) {
+  const now = Date.now();
+  for (const [key, entry] of store.entries()) {
+    if (now - entry.createdAt > ttlMs) {
+      store.delete(key);
+    }
+  }
+  while (store.size > MAX_STORED_IMAGES) {
+    const oldestKey = store.keys().next().value;
+    if (!oldestKey) break;
+    store.delete(oldestKey);
+  }
+}
+
+const DOCUMENT_IMAGE_BLUR_PROMPT = `Edit this identity card / document photo for a public Lost & Found listing.
+
+STRICT PRIVACY RULES:
+1. HEAVILY BLUR / PIXELATE every sensitive piece of data so it is 100% unreadable and unscannable:
+   - ALL QR codes (cover the ENTIRE square QR code completely with heavy mosaic/Gaussian blur so zero finder patterns or data squares remain scannable).
+   - ALL 1D barcodes, PDF417, Aztec, and DataMatrix codes.
+   - ALL machine-readable zone (MRZ) lines containing "<<<".
+   - ALL ID numbers, student/employee numbers, passport numbers, driver's license numbers, national ID / SSN / tax numbers, badge/serial numbers, bank/card numbers, CVV/CVC, and PINs.
+   - ALL dates of birth (DOB), issue dates, and expiration/valid-thru dates.
+   - ALL street/home addresses, postal codes, email addresses, phone numbers, and emergency contact details.
+   - ALL handwritten signatures.
+2. KEEP THESE RECOGNITION ELEMENTS COMPLETELY SHARP, CLEAR, AND UNALTERED:
+   - The cardholder's main portrait / headshot face photo MUST stay 100% sharp, natural, and unblurred — do NOT blur, alter, crop, or distort the face or head at all.
+   - The cardholder's main printed full name (display name) MUST stay clear and readable so the real owner can recognize their card.
+   - The institution/company/university header, card title, colors, borders, and issuer logo MUST stay clear.
+3. PRESERVE the exact framing, aspect ratio, orientation, background, lighting, and non-sensitive pixels of the original image. Do NOT add watermarks, labels, icons, or new text.`;
+
+async function blurDocumentImageWithGemini(
+  imageBase64: string,
+  mimeType: "image/jpeg" | "image/png" | "image/webp",
+): Promise<{ data: string; mimeType: string }> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+
+  const interaction = await ai.interactions.create({
+    model: GEMINI_IMAGE_EDIT_MODEL,
+    input: [
+      {
+        type: "image",
+        data: imageBase64,
+        mime_type: mimeType,
+      },
+      {
+        type: "text",
+        text: DOCUMENT_IMAGE_BLUR_PROMPT,
+      },
+    ],
+    response_format: {
+      type: "image",
+    },
+    store: false,
+  });
+
+  const edited = interaction.output_image;
+  if (edited?.data) {
+    return {
+      data: edited.data,
+      mimeType: edited.mime_type || "image/png",
+    };
+  }
+
+  for (const step of interaction.steps ?? []) {
+    if (step.type === "model_output") {
+      for (const block of step.content ?? []) {
+        if (block.type === "image" && block.data) {
+          return {
+            data: block.data,
+            mimeType: block.mime_type || "image/png",
+          };
+        }
+      }
+    }
+  }
+
+  throw new Error("AI image editor did not return a blurred image.");
+}
+
+async function detectQrCodesServerSide(
+  inputBuffer: Buffer,
+): Promise<NormalizedRedactionBox[]> {
+  try {
+    const { data, info } = await sharp(inputBuffer)
+      .rotate()
+      .resize({ width: 1100, height: 1100, fit: "inside", withoutEnlargement: true })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const width = info.width;
+    const height = info.height;
+    const rgba = new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength);
+    const detected: NormalizedRedactionBox[] = [];
+
+    for (let pass = 0; pass < 4; pass++) {
+      const qr = jsQR(rgba, width, height, { inversionAttempts: "attemptBoth" });
+      if (!qr) break;
+      const loc = qr.location;
+      const xs = [
+        loc.topLeftCorner.x,
+        loc.topRightCorner.x,
+        loc.bottomRightCorner.x,
+        loc.bottomLeftCorner.x,
+      ];
+      const ys = [
+        loc.topLeftCorner.y,
+        loc.topRightCorner.y,
+        loc.bottomRightCorner.y,
+        loc.bottomLeftCorner.y,
+      ];
+      const minX = Math.max(0, Math.min(...xs));
+      const maxX = Math.min(width, Math.max(...xs));
+      const minY = Math.max(0, Math.min(...ys));
+      const maxY = Math.min(height, Math.max(...ys));
+      if (maxX - minX < 10 || maxY - minY < 10) break;
+
+      const padNorm = 16;
+      detected.push({
+        label: "QR Code",
+        category: "code_mrz",
+        xmin: Math.max(0, Math.min(1000, Math.floor((minX / width) * 1000 - padNorm))),
+        ymin: Math.max(0, Math.min(1000, Math.floor((minY / height) * 1000 - padNorm))),
+        xmax: Math.max(0, Math.min(1000, Math.ceil((maxX / width) * 1000 + padNorm))),
+        ymax: Math.max(0, Math.min(1000, Math.ceil((maxY / height) * 1000 + padNorm))),
+      });
+
+      // Mask found QR out of working RGBA buffer so additional QR codes can be detected
+      const xStart = Math.max(0, Math.floor(minX - 4));
+      const yStart = Math.max(0, Math.floor(minY - 4));
+      const xEnd = Math.min(width, Math.ceil(maxX + 4));
+      const yEnd = Math.min(height, Math.ceil(maxY + 4));
+      for (let y = yStart; y < yEnd; y++) {
+        for (let x = xStart; x < xEnd; x++) {
+          const offset = (y * width + x) * 4;
+          rgba[offset] = 255;
+          rgba[offset + 1] = 255;
+          rgba[offset + 2] = 255;
+          rgba[offset + 3] = 255;
+        }
+      }
+    }
+
+    return detected;
+  } catch {
+    return [];
+  }
+}
+
+function mergeServerAiAndQrBoxes(
+  aiBoxes: NormalizedRedactionBox[],
+  qrBoxes: NormalizedRedactionBox[],
+): NormalizedRedactionBox[] {
+  if (qrBoxes.length === 0) return aiBoxes;
+  const filteredAi = aiBoxes.filter((ai) => {
+    if (/\bqr\b|2d\s*code|matrix/i.test(ai.label)) return false;
+    for (const qr of qrBoxes) {
+      const ov = overlapArea(ai, qr);
+      if (ov / Math.max(1, boxArea(ai)) >= 0.45) return false;
+    }
+    return true;
+  });
+  return [...qrBoxes, ...filteredAi];
+}
+
+async function applyRedactionBlurServerSide(
+  inputBuffer: Buffer,
+  regions: NormalizedRedactionBox[],
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  const base = sharp(inputBuffer).rotate();
+  const meta = await base.metadata();
+  const width = Math.max(1, meta.width ?? 1);
+  const height = Math.max(1, meta.height ?? 1);
+  const normalizedBase = await base.jpeg({ quality: 92 }).toBuffer();
+
+  const valid = regions.filter((r) => r.ymax > r.ymin && r.xmax > r.xmin);
+  if (valid.length === 0) {
+    return { buffer: normalizedBase, mimeType: "image/jpeg" };
+  }
+
+  const composites: OverlayOptions[] = [];
+  for (const box of valid) {
+    const pad = box.category === "code_mrz" ? 4 : 4;
+    const left = Math.max(0, Math.floor(((box.xmin - pad) / 1000) * width));
+    const top = Math.max(0, Math.floor(((box.ymin - pad) / 1000) * height));
+    const right = Math.min(width, Math.ceil(((box.xmax + pad) / 1000) * width));
+    const bottom = Math.min(height, Math.ceil(((box.ymax + pad) / 1000) * height));
+    const rw = Math.max(2, right - left);
+    const rh = Math.max(2, bottom - top);
+
+    const isCode = box.category === "code_mrz";
+    const mw = isCode
+      ? Math.max(2, Math.min(8, Math.round(rw / 24)))
+      : Math.max(2, Math.min(16, Math.round(rw / 13)));
+    const mh = isCode
+      ? Math.max(2, Math.min(8, Math.round(rh / 24)))
+      : Math.max(2, Math.min(10, Math.round(rh / 10)));
+    const sigma = Math.max(4, Math.min(20, Math.round(Math.max(rw, rh) * 0.06)));
+
+    const mosaicPatch = await sharp(normalizedBase)
+      .extract({ left, top, width: rw, height: rh })
+      .resize(mw, mh, { fit: "fill" })
+      .resize(rw, rh, { fit: "fill", kernel: sharp.kernel.nearest })
+      .blur(sigma)
+      .ensureAlpha()
+      .toBuffer();
+
+    const radius = Math.min(8, Math.round(rw * 0.2), Math.round(rh * 0.2));
+    const roundedMask = Buffer.from(
+      `<svg width="${rw}" height="${rh}"><rect x="0" y="0" width="${rw}" height="${rh}" rx="${radius}" ry="${radius}" fill="white"/></svg>`,
+    );
+    const tintOverlay = Buffer.from(
+      `<svg width="${rw}" height="${rh}"><rect x="0" y="0" width="${rw}" height="${rh}" rx="${radius}" ry="${radius}" fill="rgba(18,22,22,0.14)"/></svg>`,
+    );
+
+    const maskedPatch = await sharp(mosaicPatch)
+      .composite([
+        { input: tintOverlay, blend: "over" },
+        { input: roundedMask, blend: "dest-in" },
+      ])
+      .png()
+      .toBuffer();
+
+    composites.push({ input: maskedPatch, left, top });
+  }
+
+  const outBuffer = await sharp(normalizedBase)
+    .composite(composites)
+    .jpeg({ quality: 88 })
+    .toBuffer();
+
+  return { buffer: outBuffer, mimeType: "image/jpeg" };
+}
+
+function saveRedactedAndRespond(
+  res: Response,
+  payload: {
+    buffer: Buffer;
+    mimeType: string;
+    method: string;
+    model: string;
+    documentType: string;
+    keptVisible: string[];
+    summary: string;
+    provider: "gemini" | "bigmodel" | "local";
+    blurredRegionCount?: number;
+  },
+) {
+  const redactedId = crypto.randomUUID();
+  redactedDocImages.set(redactedId, {
+    buffer: payload.buffer,
+    mimeType: payload.mimeType,
+    createdAt: Date.now(),
+  });
+  res.json({
+    id: redactedId,
+    method: payload.method,
+    provider: payload.provider,
+    model: payload.model,
+    mimeType: payload.mimeType,
+    downloadUrl: `/api/vision/redacted/${redactedId}`,
+    documentType: payload.documentType,
+    keptVisible: payload.keptVisible,
+    summary: payload.summary,
+    blurredRegionCount: payload.blurredRegionCount ?? 0,
+  });
+}
+
+async function handleDocumentImageRedaction(req: Request, res: Response) {
+  const body = (req.body ?? {}) as {
+    imageBase64?: unknown;
+    mimeType?: unknown;
+    preferBigModel?: unknown;
+    region?: unknown;
+  };
+  const imageBase64 =
+    typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
+  if (!isValidBase64Image(imageBase64, 8 * 1024 * 1024)) {
+    res.status(400).json({
+      error: "Provide a valid base64 image under 6 MB.",
+    });
+    return;
+  }
+
+  const mimeType = normalizeMimeType(body.mimeType);
+  const preferBigModel = isChinaRequest(req, body);
+  const hasGemini = Boolean(getGeminiClient());
+  const hasBigModel = Boolean((process.env.ZHIPU_API_KEY ?? "").trim());
+  const jobId = crypto.randomUUID();
+  pruneImageStore(privateOriginalDocs, PRIVATE_ORIGINAL_TTL_MS);
+  pruneImageStore(redactedDocImages, REDACTED_IMAGE_TTL_MS);
+
+  // Step 1: Save original strictly in private backend memory for AI processing only
+  privateOriginalDocs.set(jobId, {
+    buffer: Buffer.from(imageBase64, "base64"),
+    mimeType,
+    createdAt: Date.now(),
+  });
+
+  try {
+    const storedOriginal = privateOriginalDocs.get(jobId);
+    if (!storedOriginal) {
+      throw new Error("Could not store uploaded document for processing.");
+    }
+
+    const originalBuffer = storedOriginal.buffer;
+    const origBase64 = originalBuffer.toString("base64");
+    const meta = await sharp(originalBuffer).rotate().metadata().catch(() => null);
+    const imgW = meta?.width;
+    const imgH = meta?.height;
+
+    // Run deterministic server-side QR detection once so both China (BigModel) & global (Gemini) are guaranteed protected
+    const serverQrPromise = detectQrCodesServerSide(originalBuffer);
+
+    // Helper for box-based provider (BigModel or Gemini vision) + backend sharp blur
+    const runBoxScanAndBackendBlur = async (
+      provider: "bigmodel" | "gemini",
+    ) => {
+      const [scan, qrBoxes] = await Promise.all([
+        provider === "bigmodel"
+          ? detectSensitiveDocumentWithBigModel(origBase64, mimeType, imgW, imgH)
+          : detectSensitiveDocumentWithGemini(origBase64, mimeType, imgW, imgH),
+        serverQrPromise,
+      ]);
+      const mergedBoxes = mergeServerAiAndQrBoxes(
+        scan.sensitive_regions,
+        qrBoxes,
+      );
+      const rendered = await applyRedactionBlurServerSide(
+        originalBuffer,
+        mergedBoxes,
+      );
+      saveRedactedAndRespond(res, {
+        buffer: rendered.buffer,
+        mimeType: rendered.mimeType,
+        method:
+          provider === "bigmodel"
+            ? "bigmodel_backend_blur"
+            : "gemini_box_backend_blur",
+        provider,
+        model: scan.model,
+        documentType: scan.document_type,
+        keptVisible:
+          scan.kept_visible.length > 0
+            ? scan.kept_visible
+            : ["Profile Photo", "Cardholder Name"],
+        summary:
+          mergedBoxes.length > 0
+            ? `AI blurred ${mergedBoxes.length} sensitive field${mergedBoxes.length === 1 ? "" : "s"} while keeping the face photo and name clear.`
+            : scan.summary,
+        blurredRegionCount: mergedBoxes.length,
+      });
+    };
+
+    // Helper for Gemini direct image-editing blur + residual QR guard
+    const runGeminiImageEdit = async () => {
+      const blurred = await blurDocumentImageWithGemini(origBase64, mimeType);
+      let outBuffer: Buffer = Buffer.from(blurred.data, "base64");
+      let outMime = blurred.mimeType;
+
+      // Safety check: if any QR code is somehow still readable on the AI-blurred image, pixelate it server-side
+      const residualQr = await detectQrCodesServerSide(outBuffer);
+      if (residualQr.length > 0) {
+        const patched = await applyRedactionBlurServerSide(
+          outBuffer,
+          residualQr,
+        );
+        outBuffer = patched.buffer;
+        outMime = patched.mimeType;
+      }
+
+      saveRedactedAndRespond(res, {
+        buffer: outBuffer,
+        mimeType: outMime,
+        method: "ai_image_edit",
+        provider: "gemini",
+        model: GEMINI_IMAGE_EDIT_MODEL,
+        documentType: "ID Card / Document",
+        keptVisible: ["Profile Photo", "Cardholder Name", "Issuer Header"],
+        summary:
+          "AI blurred sensitive QR codes, numbers, and private fields while keeping the face photo and name clear.",
+        blurredRegionCount: residualQr.length,
+      });
+    };
+
+    // Route order:
+    // - China region: BigModel FIRST (since Gemini is blocked in China), then Gemini fallback if configured
+    // - Outside China: Gemini image edit -> Gemini box scan + sharp -> BigModel + sharp fallback
+    if (preferBigModel && hasBigModel) {
+      try {
+        await runBoxScanAndBackendBlur("bigmodel");
+        return;
+      } catch (err) {
+        console.warn(
+          "[redact-document-image] BigModel failed in CN path:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+
+    if (hasGemini) {
+      try {
+        await runGeminiImageEdit();
+        return;
+      } catch (err) {
+        console.warn(
+          "[redact-document-image] Gemini image edit failed, trying Gemini box scan:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+      try {
+        await runBoxScanAndBackendBlur("gemini");
+        return;
+      } catch (err) {
+        console.warn(
+          "[redact-document-image] Gemini box scan failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+
+    if (hasBigModel && !preferBigModel) {
+      try {
+        await runBoxScanAndBackendBlur("bigmodel");
+        return;
+      } catch (err) {
+        console.warn(
+          "[redact-document-image] BigModel fallback failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+
+    // Last-resort backend safety net: if a QR code was detected on the original, blur it right on the backend
+    const qrOnly = await serverQrPromise;
+    if (qrOnly.length > 0) {
+      const rendered = await applyRedactionBlurServerSide(originalBuffer, qrOnly);
+      saveRedactedAndRespond(res, {
+        buffer: rendered.buffer,
+        mimeType: rendered.mimeType,
+        method: "backend_qr_safety_blur",
+        provider: "local",
+        model: "jsqr-sharp",
+        documentType: "ID Card / Document",
+        keptVisible: ["Profile Photo", "Cardholder Name"],
+        summary: `Blurred ${qrOnly.length} detected QR code${qrOnly.length === 1 ? "" : "s"}. Tap "Blur" to hide any extra numbers manually.`,
+        blurredRegionCount: qrOnly.length,
+      });
+      return;
+    }
+
+    res.json({
+      fallbackToBoxScan: true,
+      reason: "AI privacy blur service is currently unavailable.",
+    });
+  } catch (err) {
+    const reason =
+      err instanceof Error ? err.message : "AI image blur was unavailable.";
+    console.warn("[redact-document-image] Falling back to box scan:", reason);
+    res.json({
+      fallbackToBoxScan: true,
+      reason,
+    });
+  } finally {
+    // Always purge the unblurred original from backend memory as soon as processing finishes
+    privateOriginalDocs.delete(jobId);
+  }
+}
+
+function handleDownloadRedactedImage(req: Request, res: Response) {
+  pruneImageStore(redactedDocImages, REDACTED_IMAGE_TTL_MS);
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  if (!UUID_REGEX.test(id)) {
+    res.status(400).json({ error: "Invalid image ID." });
+    return;
+  }
+  const entry = redactedDocImages.get(id);
+  if (!entry) {
+    res.status(404).json({ error: "Blurred image expired or not found." });
+    return;
+  }
+  res.setHeader("Content-Type", entry.mimeType);
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.send(entry.buffer);
 }
 
 async function startServer() {
@@ -1355,6 +2179,14 @@ async function startServer() {
 
   app.post("/api/vision/redact-document", (req, res) => {
     void handleDocumentRedaction(req, res);
+  });
+
+  app.post("/api/vision/redact-document-image", (req, res) => {
+    void handleDocumentImageRedaction(req, res);
+  });
+
+  app.get("/api/vision/redacted/:id", (req, res) => {
+    handleDownloadRedactedImage(req, res);
   });
 
   app.get("/api/geo/region", (req, res) => {

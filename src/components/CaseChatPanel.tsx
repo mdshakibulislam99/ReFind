@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { ModalFrame } from "@/components/ModalFrame";
 import { useToast } from "@/components/ToastProvider";
+import { UserAvatar, resolveCounterpart } from "@/components/UserAvatar";
 import { useRefind } from "@/context/RefindContext";
 import { formatRelativeTime } from "@/lib/geo";
 import { compressImageFile } from "@/lib/matching";
@@ -31,13 +32,6 @@ interface CaseChatPanelProps {
   variant?: "default" | "mobile-clean";
   className?: string;
   listHeightClass?: string;
-}
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
 function formatClockTime(iso: string): string {
@@ -148,23 +142,16 @@ export function CaseChatPanel({
     return list.filter((p) => p.userId !== user.id);
   }, [report.id, roomPresence, user.id]);
 
-  const counterpartName = claim
-    ? report.isMine
-      ? claim.claimantName || "Claimant"
-      : report.reporterName || "Finder"
-    : report.isMine
-      ? "Owner & Finder Chat"
-      : report.reporterName || (report.type === "found" ? "Finder" : "Lost Owner");
-
+  const counterpart = useMemo(
+    () => resolveCounterpart(report, claim, user.id),
+    [claim, report, user.id],
+  );
+  const counterpartName = counterpart.name;
   const counterpartRole = claim
     ? report.isMine
       ? "Claimant · Private Verification Thread"
       : "Finder · Private Claim Thread"
-    : report.isMine
-      ? "Direct item messages"
-      : report.type === "found"
-        ? "Finder"
-        : "Lost Owner";
+    : counterpart.role;
 
   const quickPrompts = useMemo(() => {
     if (report.isMine) {
@@ -265,9 +252,11 @@ export function CaseChatPanel({
       {!embedded && (
         <div className="flex items-center justify-between gap-3 border-b border-[#E4E1D8] px-4 py-3.5 dark:border-[#272F2F] sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E6F4F1] text-xs font-bold text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300">
-              {getInitials(counterpartName)}
-            </div>
+            <UserAvatar
+              name={counterpartName}
+              seed={counterpart.id}
+              size="sm"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="truncate font-heading text-sm font-bold text-[#18181B] dark:text-white">
@@ -482,9 +471,11 @@ export function CaseChatPanel({
                 {!isMine && (
                   <div className="w-7 shrink-0">
                     {!isSameSenderAsPrev && (
-                      <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#E6F4F1] text-[10px] font-bold text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300">
-                        {getInitials(m.senderName)}
-                      </div>
+                      <UserAvatar
+                        name={m.senderName}
+                        seed={m.senderId || m.senderName}
+                        size="xs"
+                      />
                     )}
                   </div>
                 )}

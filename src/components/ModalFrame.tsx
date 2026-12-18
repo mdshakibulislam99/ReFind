@@ -5,6 +5,7 @@ interface ModalFrameProps {
   onClose: () => void;
   ariaLabel: string;
   maxWidthClassName?: string;
+  roundedClassName?: string;
   children: React.ReactNode;
 }
 
@@ -13,6 +14,7 @@ export function ModalFrame({
   onClose,
   ariaLabel,
   maxWidthClassName = "max-w-lg",
+  roundedClassName = "rounded-2xl",
   children,
 }: ModalFrameProps) {
   useEffect(() => {
@@ -37,7 +39,7 @@ export function ModalFrame({
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
-        className={`w-full ${maxWidthClassName} max-h-[92vh] overflow-hidden rounded-2xl border border-[#E4E1D8] bg-white shadow-2xl dark:border-[#272F2F] dark:bg-[#151A1A]`}
+        className={`w-full ${maxWidthClassName} max-h-[92vh] overflow-hidden ${roundedClassName} border border-[#E4E1D8] bg-white shadow-2xl dark:border-[#272F2F] dark:bg-[#151A1A]`}
       >
         {children}
       </div>
