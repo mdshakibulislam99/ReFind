@@ -437,23 +437,12 @@ export function AuthModal() {
 
           {mode !== "forgot" && (
             <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label
-                  htmlFor="auth-password"
-                  className="block text-xs font-medium text-[#52525B] dark:text-zinc-300"
-                >
-                  Password
-                </label>
-                {mode === "signin" && (
-                  <button
-                    type="button"
-                    onClick={() => switchMode("forgot")}
-                    className="text-xs font-medium text-[#0F766E] hover:underline dark:text-teal-400"
-                  >
-                    Forgot password?
-                  </button>
-                )}
-              </div>
+              <label
+                htmlFor="auth-password"
+                className="mb-1 block text-xs font-medium text-[#52525B] dark:text-zinc-300"
+              >
+                Password
+              </label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
                 <input
@@ -577,12 +566,12 @@ export function AuthModal() {
           </button>
         </form>
 
-        <div className="mt-4 flex items-center justify-between text-xs text-[#71717A] dark:text-zinc-400">
+        <div className="mt-4 flex items-center justify-between gap-3 text-xs text-[#71717A] dark:text-zinc-400">
           {mode === "signin" ? (
             <button
               type="button"
               onClick={() => switchMode("signup")}
-              className="font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
+              className="whitespace-nowrap font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
             >
               Need an account? Create one
             </button>
@@ -590,11 +579,20 @@ export function AuthModal() {
             <button
               type="button"
               onClick={() => switchMode("signin")}
-              className="font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
+              className="whitespace-nowrap font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
             >
               {mode === "signup"
                 ? "Already have an account? Sign in"
                 : "Back to sign in"}
+            </button>
+          )}
+          {mode !== "forgot" && (
+            <button
+              type="button"
+              onClick={() => switchMode("forgot")}
+              className="shrink-0 whitespace-nowrap font-medium text-[#0F766E] hover:underline dark:text-teal-400"
+            >
+              Forgot password?
             </button>
           )}
         </div>
