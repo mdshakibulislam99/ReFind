@@ -2,6 +2,23 @@
 @import "leaflet/dist/leaflet.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant android (&:where([data-refind-runtime="android"] *));
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: optional;
+  src: url("./assets/fonts/plus-jakarta-sans-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: optional;
+  src: url("./assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+}
 
 :root {
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
@@ -70,6 +87,15 @@ pre,
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes refindOnboardingFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

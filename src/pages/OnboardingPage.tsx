@@ -1,3 +1,4 @@
+import { BrandLogo } from "@/components/BrandLogo";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Check, Search } from "lucide-react";
@@ -78,31 +79,6 @@ const SLIDES: OnboardingSlide[] = [
   },
 ];
 
-function BrandMark() {
-  return (
-    <div className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="h-5 w-5"
-          aria-hidden="true"
-        >
-          <path d="M12 21s-6.2-5.4-6.2-10.2a6.2 6.2 0 1 1 12.4 0C18.2 15.6 12 21 12 21Z" />
-          <circle cx="12" cy="10.5" r="2.3" />
-        </svg>
-      </span>
-      <span className="text-[21px] font-bold tracking-tight text-[#18181B] dark:text-white">
-        ReFind
-      </span>
-    </div>
-  );
-}
-
 function TealBrushUnderline() {
   return (
     <svg
@@ -131,6 +107,7 @@ function SlidePhotoVisual({ slide }: { slide: OnboardingSlide }) {
         <img
           src={slide.image}
           alt={slide.imageAlt}
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className={`h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${slide.objectPosition}`}
@@ -242,7 +219,7 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
   const navigate = useNavigate();
   const { openAuthModal } = useRefind();
   const [step, setStep] = useState(0);
-  const touchStartXRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const slide = SLIDES[step];
   const isLastStep = step === SLIDES.length - 1;
@@ -286,17 +263,28 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    const nextSlide = SLIDES[step + 1];
+    if (!nextSlide) return;
+    const nextPhoto = new Image();
+    nextPhoto.src = nextSlide.image;
+    void nextPhoto.decode().catch(() => {});
+  }, [step]);
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+    const touch = e.touches.length === 1 ? e.touches[0] : undefined;
+    touchStartRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartXRef.current === null) return;
-    const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
-    const delta = endX - touchStartXRef.current;
-    touchStartXRef.current = null;
-    if (Math.abs(delta) < 48) return;
-    if (delta < 0) handleNext();
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const touch = e.changedTouches[0];
+    if (!start || !touch) return;
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    if (Math.abs(deltaX) < 48 || Math.abs(deltaX) < 1.3 * Math.abs(deltaY)) return;
+    if (deltaX < 0) handleNext();
     else handlePrev();
   };
 
@@ -305,10 +293,11 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
       className="flex min-h-[100dvh] w-full flex-col bg-white text-[#18181B] dark:bg-[#0E1111] dark:text-zinc-100"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => { touchStartRef.current = null; }}
     >
       {/* Clean Top Bar */}
       <header className="relative z-20 mx-auto flex h-16 w-full max-w-6xl shrink-0 items-center justify-between px-5 sm:px-8 md:h-20">
-        <BrandMark />
+        <BrandLogo large />
 
         {isLastStep ? (
           <button
@@ -334,7 +323,7 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
         {/* Visual Column */}
         <div
           key={`media-${slide.id}`}
-          className="relative -mt-16 h-[56dvh] min-h-[340px] max-h-[520px] w-full shrink-0 animate-[fadeIn_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none md:col-span-6 md:mt-0 md:h-[min(74dvh,640px)] md:max-h-none md:overflow-hidden md:rounded-[28px] md:shadow-[0_24px_70px_-24px_rgba(15,118,110,0.22)] dark:md:shadow-[0_24px_70px_-24px_rgba(0,0,0,0.6)]"
+          className="relative -mt-16 h-[56dvh] min-h-[340px] max-h-[520px] w-full shrink-0 animate-[fadeIn_200ms_cubic-bezier(0.16,1,0.3,1)] android:motion-safe:animate-[refindOnboardingFade_150ms_ease-out] motion-reduce:animate-none md:col-span-6 md:mt-0 md:h-[min(74dvh,640px)] md:max-h-none md:overflow-hidden md:rounded-[28px] md:shadow-[0_24px_70px_-24px_rgba(15,118,110,0.22)] dark:md:shadow-[0_24px_70px_-24px_rgba(0,0,0,0.6)]"
         >
           <SlidePhotoVisual slide={slide} />
         </div>
@@ -343,7 +332,7 @@ export function OnboardingPage({ onComplete }: OnboardingPageProps) {
         <div className="relative z-10 -mt-3 flex flex-1 flex-col justify-between px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:col-span-6 md:mt-0 md:justify-center md:px-0 md:pb-0 md:pt-0">
           <div
             key={`copy-${slide.id}`}
-            className="animate-[fadeIn_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
+            className="animate-[fadeIn_200ms_cubic-bezier(0.16,1,0.3,1)] android:motion-safe:animate-[refindOnboardingFade_150ms_ease-out] motion-reduce:animate-none"
           >
             <p className="tabular-nums mb-3 hidden text-xs font-medium text-[#71717A] md:block dark:text-zinc-400">
               Step {step + 1} of {SLIDES.length}

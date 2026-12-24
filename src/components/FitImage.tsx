@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { isAndroidApp } from "@/lib/runtime";
 
 interface FitImageProps {
   src: string;
@@ -62,7 +63,7 @@ export function FitImage({
     <div
       className={`relative isolate overflow-hidden bg-[#EFEDE8] dark:bg-[#1D2424] ${className}`}
     >
-      {backdrop === "blur" && (
+      {backdrop === "blur" && !isAndroidApp && (
         <>
           <img
             src={src}
@@ -84,6 +85,7 @@ export function FitImage({
         title={title}
         referrerPolicy={referrerPolicy}
         loading={loading}
+        decoding="async"
         onClick={onClick}
         onError={handleError}
         className={`relative z-[1] h-full w-full object-contain ${paddingClassName} ${imgClassName}`}

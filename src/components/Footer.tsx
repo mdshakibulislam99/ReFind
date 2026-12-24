@@ -1,3 +1,4 @@
+import { BrandLogo } from "@/components/BrandLogo";
 import React, { useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowUp, Moon, Plus, Sun } from "lucide-react";
@@ -39,24 +40,7 @@ export function Footer() {
               to="/"
               className="inline-flex items-center gap-2.5 whitespace-nowrap"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="h-5 w-5"
-                  aria-hidden="true"
-                >
-                  <path d="M12 21s-6.2-5.4-6.2-10.2a6.2 6.2 0 1 1 12.4 0C18.2 15.6 12 21 12 21Z" />
-                  <circle cx="12" cy="10.5" r="2.3" />
-                </svg>
-              </span>
-              <span className="text-[19px] font-bold tracking-tight text-[#18181B] dark:text-white">
-                ReFind
-              </span>
+              <BrandLogo />
             </Link>
 
             <p className="max-w-sm text-sm leading-relaxed text-[#52525B] dark:text-zinc-400">

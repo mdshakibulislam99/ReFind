@@ -165,7 +165,7 @@ export function ItemCard({
             onClick={handleShare}
             title="Copy share link"
             aria-label="Copy share link"
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-black/10 bg-white/90 text-[#18181B] shadow-xs backdrop-blur-xs transition hover:bg-white dark:border-white/10 dark:bg-[#151A1A]/90 dark:text-zinc-100"
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-black/10 bg-white/90 text-[#18181B] shadow-xs backdrop-blur-xs android:backdrop-blur-none transition hover:bg-white dark:border-white/10 dark:bg-[#151A1A]/90 dark:text-zinc-100"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-[#0F766E] dark:text-teal-400" />
@@ -178,7 +178,7 @@ export function ItemCard({
             onClick={handleSave}
             title={saved ? "Remove bookmark" : "Save item"}
             aria-label={saved ? "Remove bookmark" : "Save item"}
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-black/10 bg-white/90 text-[#18181B] shadow-xs backdrop-blur-xs transition hover:bg-white dark:border-white/10 dark:bg-[#151A1A]/90 dark:text-zinc-100"
+            className="flex h-7 w-7 items-center justify-center rounded-lg border border-black/10 bg-white/90 text-[#18181B] shadow-xs backdrop-blur-xs android:backdrop-blur-none transition hover:bg-white dark:border-white/10 dark:bg-[#151A1A]/90 dark:text-zinc-100"
           >
             <Bookmark
               className={`h-3.5 w-3.5 ${

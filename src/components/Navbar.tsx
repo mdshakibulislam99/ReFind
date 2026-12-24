@@ -1,3 +1,4 @@
+import { BrandLogo } from "@/components/BrandLogo";
 import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -114,7 +115,7 @@ export function Navbar() {
   return (
     <>
       <header
-        className={`fixed top-0 left-0 right-0 z-40 border-b border-[#E4E1D8] bg-white/95 backdrop-blur-md dark:border-[#272F2F] dark:bg-[#151A1A]/95 ${
+        className={`fixed top-0 left-0 right-0 z-40 border-b border-[#E4E1D8] bg-white/95 backdrop-blur-md android:backdrop-blur-none dark:border-[#272F2F] dark:bg-[#151A1A]/95 ${
           isMobileChatRoom ? "hidden md:block" : ""
         }`}
       >
@@ -124,24 +125,7 @@ export function Navbar() {
               to="/"
               className="flex shrink-0 items-center gap-2 whitespace-nowrap"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-400">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="h-5 w-5"
-                  aria-hidden="true"
-                >
-                  <path d="M12 21s-6.2-5.4-6.2-10.2a6.2 6.2 0 1 1 12.4 0C18.2 15.6 12 21 12 21Z" />
-                  <circle cx="12" cy="10.5" r="2.3" />
-                </svg>
-              </span>
-              <span className="text-[18px] font-bold tracking-tight text-[#18181B] sm:text-[19px] dark:text-white">
-                ReFind
-              </span>
+              <BrandLogo />
             </Link>
 
             <nav
@@ -331,7 +315,7 @@ export function Navbar() {
       {!isMobileChatRoom && (
         <nav
           aria-label="Mobile navigation"
-          className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#E4E1D8] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden dark:border-[#272F2F] dark:bg-[#151A1A]/95"
+          className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#E4E1D8] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md android:backdrop-blur-none md:hidden dark:border-[#272F2F] dark:bg-[#151A1A]/95"
         >
         <div className="grid h-14 grid-cols-5 items-center px-1">
           {MOBILE_NAV_ITEMS.slice(0, 2).map((item) => {
