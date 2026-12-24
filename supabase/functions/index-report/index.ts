@@ -42,6 +42,21 @@ Deno.serve(async (request: Request) => {
       ["open", "reunited"],
       "report.status",
     );
+    if (reportStatus === "reunited") {
+      const { data: saved, error } = await admin
+        .from("user_reports")
+        .select("report_payload")
+        .eq("owner_id", userId)
+        .eq("report_id", reportId)
+        .maybeSingle();
+      if (error) throw new Error("Could not check the saved report status.");
+      if (
+        saved?.report_payload?.status !== "reunited" ||
+        saved.report_payload.type !== reportType
+      ) {
+        throw new HttpError(409, "Save the resolved report before updating its listing.");
+      }
+    }
     const title = readRequiredString(report.title, "report.title", 200);
     const category = readRequiredString(report.category, "report.category", 80);
     const colorName = readRequiredString(report.colorName, "report.colorName", 80);

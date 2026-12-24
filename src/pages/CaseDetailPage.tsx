@@ -164,6 +164,9 @@ export function CaseDetailPage() {
 
   const claims = report.claims ?? [];
   const approvedClaim = claims.find((c) => c.status === "approved") ?? null;
+  const handoverClaim = approvedClaim ??
+    claims.find((c) => c.status === "resolved" && c.verifiedByClaimant);
+  const canFinishLegacyHandover = claims.length === 0 && report.claimStatus === "approved";
   const myClaim: ReportClaim | null =
     !report.isMine && !user.isGuest
       ? (claims.find((c) => c.claimantId === user.id) ?? claims[0] ?? null)
@@ -343,19 +346,26 @@ export function CaseDetailPage() {
         <Edit3 className="h-3.5 w-3.5" />
         Edit
       </button>
-      {report.status === "open" && (
+      {report.status === "open" &&
+        (report.type === "lost" || handoverClaim || canFinishLegacyHandover) && (
         <button
           type="button"
           disabled={busyAction === "resolve"}
           onClick={async () => {
-            if (approvedClaim) {
-              setCompletingClaim(approvedClaim);
+            if (handoverClaim) {
+              setCompletingClaim(handoverClaim);
+              return;
+            }
+            if (canFinishLegacyHandover) {
+              setCompletingLegacyHandover(true);
               return;
             }
             setBusyAction("resolve");
             try {
-              await resolveReport(report.id, "Item returned to owner.");
+              await resolveReport(report.id, "Item recovered by owner.");
               showToast("Marked as reunited", "success");
+            } catch (error) {
+              showToast(error instanceof Error ? error.message : "Could not resolve this report.", "error");
             } finally {
               setBusyAction(null);
             }

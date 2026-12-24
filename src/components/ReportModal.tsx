@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowLeft,
@@ -216,6 +217,7 @@ function ReportModalInner({
     setAuthModalOpen,
   } = useRefind();
   const { showToast } = useToast();
+  const navigate = useNavigate();
   const [enablingLocation, setEnablingLocation] = useState(false);
 
   const [step, setStep] = useState(0);
@@ -931,6 +933,9 @@ function ReportModalInner({
         "success",
       );
       closeReportModal();
+      if (!editingReport && finalPhotos.length > 0) {
+        navigate(`/match?reportId=${encodeURIComponent(report.id)}`);
+      }
     } catch (err) {
       showValidationError(
         err instanceof Error ? err.message : "Could not save report.",

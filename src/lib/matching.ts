@@ -33,10 +33,13 @@ function tokenize(text: string): Set<string> {
 export function rankCandidates(
   query: MatchQueryInput,
   allReports: ItemReport[],
+  visualScores?: ReadonlyMap<string, number>,
 ): MatchCandidate[] {
   const queryTime = query.occurredAt
     ? Date.parse(query.occurredAt)
-    : Date.now();
+    : visualScores
+      ? Number.NaN
+      : Date.now();
   const queryTokens = tokenize(
     `${query.brand ?? ""} ${query.keywords ?? ""}`,
   );
@@ -100,7 +103,7 @@ export function rankCandidates(
 
     const candTime = Date.parse(report.occurredAt);
     const timeDeltaHours = Number.isNaN(candTime)
-      ? 24
+      ? visualScores ? Infinity : 24
       : Math.abs(queryTime - candTime) / 3600000;
 
     let timePoints = 0;
@@ -119,14 +122,14 @@ export function rankCandidates(
         timePoints +
         (bestRouteDist !== null && bestRouteDist < directDistance ? 8 : 0),
     );
-    const combinedScore = Math.min(
-      100,
-      categoryPoints +
-        colorPoints +
-        brandKeywordPoints +
-        proximityPoints +
-        timePoints,
-    );
+    const detailsScore = Math.min(100, baselineScore + proximityPoints + timePoints);
+    const confidence = visualScores?.get(report.id);
+    const visualScore = confidence != null && Number.isFinite(confidence)
+      ? Math.max(0, Math.min(100, confidence))
+      : null;
+    const combinedScore = visualScore === null
+      ? detailsScore
+      : 0.75 * visualScore + 0.25 * detailsScore;
 
     const parts: string[] = [];
     if (categoryPoints > 0) parts.push("matching category");
@@ -140,7 +143,7 @@ export function rankCandidates(
     const breakdown: MatchScoreBreakdown = {
       combinedScore,
       contextScore,
-      visualScore: null,
+      visualScore,
       categoryPoints,
       colorPoints,
       brandKeywordPoints,

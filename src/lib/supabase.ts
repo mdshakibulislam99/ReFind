@@ -1207,6 +1207,31 @@ export async function syncClaimMutation(params: {
     };
   }
 
+  if (action === "resolve") {
+    const { data: claim, error } = await client
+      .from("report_claims")
+      .select("status,verified_by_claimant,handover_code,handover_photo_path")
+      .eq("id", claimId)
+      .eq("report_owner_id", userId)
+      .eq("report_id", report.id)
+      .single();
+    if (error) throw new Error(error.message);
+    if (!claim.verified_by_claimant || !claim.handover_code ||
+        (claim.status !== "approved" && claim.status !== "resolved")) {
+      throw new Error("Approve a verified ownership claim before completing the handover.");
+    }
+    if (claim.status === "resolved") {
+      return {
+        claimId,
+        handoverCode: claim.handover_code,
+        proofPhotoPath: null,
+        proofPhotoUrl: null,
+        handoverPhotoPath: claim.handover_photo_path ?? null,
+        handoverPhotoUrl: null,
+      };
+    }
+  }
+
   let proofPhotoPath: string | null = null;
   let proofPhotoUrl: string | null = null;
   if (proofPhotoBlob) {

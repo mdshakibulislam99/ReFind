@@ -1148,6 +1148,9 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     async (reportId: string, note: string) => {
       const target = reports.find((r) => r.id === reportId);
       if (!target) return;
+      if (!target.isMine || target.type !== "lost") {
+        throw new Error("Complete an approved handover to resolve a found report.");
+      }
       const updated: ItemReport = {
         ...target,
         status: "reunited",
@@ -1500,11 +1503,20 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Please sign in to resolve claims.");
       }
       const target = reports.find((r) => r.id === reportId);
-      if (!target) return;
+      if (!target || !target.isMine) {
+        throw new Error("Only the report owner can complete the handover.");
+      }
       const resolvedClaim = claimId
         ? target.claims?.find((c) => c.id === claimId)
         : target.claims?.find((c) => c.status === "approved") ??
-          target.claims?.[0];
+          target.claims?.find((c) => c.status === "resolved" && c.verifiedByClaimant);
+      const canComplete =
+        resolvedClaim?.status === "approved" ||
+        (resolvedClaim?.status === "resolved" && resolvedClaim.verifiedByClaimant) ||
+        (!resolvedClaim && !claimId && target.claimStatus === "approved");
+      if (!canComplete) {
+        throw new Error("Approve a verified ownership claim before completing the handover.");
+      }
 
       const cleanNote =
         note.trim() || "Item marked as claimed & handed over.";
@@ -1528,49 +1540,42 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         updatedAt: nowIso,
       };
 
-      if (
-        resolvedClaim?.status === "approved" ||
-        resolvedClaim?.status === "pending" ||
-        target.claimStatus === "approved"
-      ) {
-        const res = await syncClaimMutation({
-          userId: user.id,
-          report: target,
-          action: "resolve",
-          claimId: resolvedClaim?.id,
-          message: closureMsg,
-          handoverPhotoBlob,
+      const res = await syncClaimMutation({
+        userId: user.id,
+        report: target,
+        action: "resolve",
+        claimId: resolvedClaim?.id,
+        message: closureMsg,
+        handoverPhotoBlob,
+        handoverNote: cleanNote,
+      });
+      const cid = res.claimId;
+      if (!cid) throw new Error("Could not find the approved ownership claim.");
+      const map = new Map((target.claims ?? []).map((c) => [c.id, c]));
+      const existing = map.get(cid);
+      const msgWithPhoto: HandoverMessage = {
+        ...closureMsg,
+        claimId: cid,
+        proofPhotoPath: res.handoverPhotoPath,
+        proofPhotoUrl: res.handoverPhotoUrl,
+      };
+      if (existing) {
+        map.set(cid, {
+          ...existing,
+          status: "resolved",
+          handoverPhotoPath:
+            res.handoverPhotoPath ?? existing.handoverPhotoPath ?? null,
+          handoverPhotoUrl:
+            res.handoverPhotoUrl ?? existing.handoverPhotoUrl ?? null,
           handoverNote: cleanNote,
+          updatedAt: nowIso,
+          messages: mergeMessages(existing.messages, [msgWithPhoto]),
         });
-        const cid = res.claimId ?? resolvedClaim?.id;
-        if (cid) {
-          const map = new Map((target.claims ?? []).map((c) => [c.id, c]));
-          const existing = map.get(cid);
-          const msgWithPhoto: HandoverMessage = {
-            ...closureMsg,
-            claimId: cid,
-            proofPhotoPath: res.handoverPhotoPath,
-            proofPhotoUrl: res.handoverPhotoUrl,
-          };
-          if (existing) {
-            map.set(cid, {
-              ...existing,
-              status: "resolved",
-              handoverPhotoPath:
-                res.handoverPhotoPath ?? existing.handoverPhotoPath ?? null,
-              handoverPhotoUrl:
-                res.handoverPhotoUrl ?? existing.handoverPhotoUrl ?? null,
-              handoverNote: cleanNote,
-              updatedAt: nowIso,
-              messages: mergeMessages(existing.messages, [msgWithPhoto]),
-            });
-          }
-          nextReportWithClaims = applyClaimStateToReport(
-            nextReportWithClaims,
-            Array.from(map.values()),
-          );
-        }
       }
+      nextReportWithClaims = applyClaimStateToReport(
+        nextReportWithClaims,
+        Array.from(map.values()),
+      );
 
       await createOrUpdateReport(nextReportWithClaims, new Map());
     },

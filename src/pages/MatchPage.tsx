@@ -43,6 +43,7 @@ import {
   getPhotoSrc,
   imageSrcToBase64,
   parsePendingMatchPhoto,
+  rankCandidates,
   type PendingMatchPhotoPayload,
 } from "@/lib/matching";
 import {
@@ -233,9 +234,13 @@ function getVerifiedMatchTier(verdict: AiMatchVerdict): {
 }
 
 export function MatchPage() {
-  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const initialReportId = searchParams.get("reportId");
+  const reportId = searchParams.get("reportId");
+  return <MatchSearch key={reportId ?? ""} initialReportId={reportId} />;
+}
+
+function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
+  const location = useLocation();
   const { showToast } = useToast();
 
   const {
@@ -330,6 +335,9 @@ export function MatchPage() {
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
   const hydratedHomePhotoRef = useRef(false);
   const searchRunIdRef = useRef(0);
+  useEffect(() => () => {
+    searchRunIdRef.current++;
+  }, []);
 
   // Hydrate photo passed from homepage hero upload (StrictMode-safe via router state + deferred storage cleanup)
   useEffect(() => {
@@ -517,7 +525,7 @@ export function MatchPage() {
     overrideBlob?: Blob;
     overrideCenter?: { lat: number; lng: number; label: string };
     overrideQueryProfile?: Record<string, unknown>;
-    excludeReportId?: string;
+    sourceReport?: ItemReport;
   }) {
     const activeRadius = options?.overrideRadius ?? radiusMeters;
     const activeScope = options?.overrideScope ?? searchScope;
@@ -525,7 +533,8 @@ export function MatchPage() {
     const activeBlob = options?.overrideBlob ?? queryBlob;
     const activeCenter = options?.overrideCenter ?? searchCenter;
     const activeProfile = options?.overrideQueryProfile ?? queryProfile;
-    const activeExcludeId = options?.excludeReportId ?? sourceCaseReport?.id;
+    const sourceReport = options?.sourceReport ?? sourceCaseReport;
+    const activeExcludeId = sourceReport?.id;
 
     if (!activePreview || !activeBlob) {
       setSearchError("Upload an item photo first.");
@@ -559,8 +568,8 @@ export function MatchPage() {
       if (runId !== searchRunIdRef.current) return;
 
       let detectedCategory: ItemCategory | null =
-        sourceCaseReport?.category ?? null;
-      let detectedLabel: string | null = sourceCaseReport?.title ?? null;
+        sourceReport?.category ?? null;
+      let detectedLabel: string | null = sourceReport?.title ?? null;
 
       if (!detectedCategory) {
         const classified = await classifyItemCategoryWithAi({
@@ -589,6 +598,7 @@ export function MatchPage() {
       let latestQueryProfile: Record<string, unknown> | undefined =
         activeProfile;
       const candidatePool = new Map<string, ItemReport>();
+      const cloudNearbyIds = new Set<string>();
 
       // Include all loaded open reports matching the detected category
       for (const r of openReports) {
@@ -625,7 +635,11 @@ export function MatchPage() {
               (activeScope === "all" || c.report.type === activeScope) &&
               Boolean(getFullPhotoSrc(c.report.photos[0]))
             ) {
-              candidatePool.set(c.report.id, c.report);
+              // The cloud can check the true pin even when the client receives a redacted location.
+              if (!includeRoute || dayStops.length === 0) cloudNearbyIds.add(c.report.id);
+              if (!candidatePool.has(c.report.id)) {
+                candidatePool.set(c.report.id, c.report);
+              }
             }
           }
         } catch {
@@ -660,7 +674,7 @@ export function MatchPage() {
             sortDist: bestDist,
           };
         })
-        .filter((c) => c.sortDist <= activeRadius)
+        .filter((c) => c.sortDist <= activeRadius || cloudNearbyIds.has(c.report.id))
         .sort((a, b) => a.sortDist - b.sortDist)
         .map(({ report, group, distanceMeters }) => ({
           report,
@@ -761,7 +775,31 @@ export function MatchPage() {
         null;
       setDetectedQueryItem(firstDetected);
 
-      // STRICT ACCURACY FILTER: Show ONLY AI-verified exact product matches (>=90%), never similar variants
+      const rank = new Map(
+        rankCandidates(
+          {
+            reportId: activeExcludeId,
+            targetType: activeScope,
+            category: detectedCategory,
+            colorName: sourceReport?.colorName,
+            brand: sourceReport?.brand,
+            keywords: sourceReport
+              ? `${sourceReport.title} ${sourceReport.description}`
+              : detectedLabel ?? undefined,
+            lat: activeCenter.lat,
+            lng: activeCenter.lng,
+            occurredAt: sourceReport?.occurredAt,
+            visitedStops: includeRoute ? dayStops : [],
+          },
+          encodedCandidates.map(({ cand }) => cand.report),
+          new Map(Object.entries(verdicts).map(([id, v]) => [id, v.confidence])),
+        ).map(({ report, breakdown }) => [report.id, breakdown.combinedRank]),
+      );
+      const compareMatches = (a: VerifiedMatchItem, b: VerifiedMatchItem) =>
+        (rank.get(a.report.id) ?? Infinity) - (rank.get(b.report.id) ?? Infinity) ||
+        a.distanceMeters - b.distanceMeters;
+
+      // Preserve the existing vision requirement for the exact-match group.
       const verified = encodedCandidates
         .map((item) => {
           const verdict = verdicts[item.cand.report.id];
@@ -781,12 +819,7 @@ export function MatchPage() {
           };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
-        .sort((a, b) => {
-          if (b.verdict.confidence !== a.verdict.confidence) {
-            return b.verdict.confidence - a.verdict.confidence;
-          }
-          return a.distanceMeters - b.distanceMeters;
-        });
+        .sort(compareMatches);
 
       const matchedIds = new Set(verified.map((m) => m.report.id));
       const profileCategoryRaw =
@@ -799,7 +832,7 @@ export function MatchPage() {
           : null;
       const queryCategory: ItemCategory | null =
         detectedCategory ??
-        sourceCaseReport?.category ??
+        sourceReport?.category ??
         verified[0]?.report.category ??
         inferCategoryFromLabel(firstDetected) ??
         profileCategory ??
@@ -832,12 +865,7 @@ export function MatchPage() {
           };
         })
         .filter((x): x is VerifiedMatchItem => x !== null)
-        .sort((a, b) => {
-          if (b.verdict.confidence !== a.verdict.confidence) {
-            return b.verdict.confidence - a.verdict.confidence;
-          }
-          return a.distanceMeters - b.distanceMeters;
-        })
+        .sort(compareMatches)
         .slice(0, 8);
 
       setMatchedReports(verified);
@@ -865,8 +893,7 @@ export function MatchPage() {
     const target = reports.find((r) => r.id === initialReportId);
     if (!target) return;
 
-    autoTriggeredReportIdRef.current = initialReportId;
-    const defaultScope: "all" = "all";
+    const defaultScope = target.type === "lost" ? "found" : "lost";
     const nextCenter = {
       lat: target.lat,
       lng: target.lng,
@@ -879,11 +906,17 @@ export function MatchPage() {
     setSearchError(null);
     setSearchCompleted(false);
     setMatchedReports([]);
+    setSimilarReports([]);
     setDetectedQueryItem(null);
     setExpandedMatchId(null);
 
     const photoSrc = getFullPhotoSrc(target.photos[0]);
     if (!photoSrc) {
+      autoTriggeredReportIdRef.current = initialReportId;
+      setQueryPreview(null);
+      setQueryBlob(null);
+      setQueryMeta(null);
+      setUploadingQueryPhoto(false);
       setSearchError(
         "This post has no photo yet. Upload a photo of the item to run AI visual matching.",
       );
@@ -907,6 +940,7 @@ export function MatchPage() {
         const { blob, dataUrl } = await compressImageFile(file);
         if (cancelled) return;
 
+        autoTriggeredReportIdRef.current = initialReportId;
         setQueryPreview(dataUrl);
         setQueryBlob(blob);
         setQueryMeta({
@@ -923,7 +957,7 @@ export function MatchPage() {
             overrideCenter: nextCenter,
             overrideRadius: radiusMeters,
             overrideScope: defaultScope,
-            excludeReportId: target.id,
+            sourceReport: target,
           });
         }
       } catch {
