@@ -44,6 +44,7 @@ import {
   formatRelativeTime,
   formatReportLocation,
   geoDistanceMeters,
+  reportOverlapsArea,
 } from "@/lib/geo";
 import {
   compressImageFile,
@@ -115,6 +116,7 @@ export function DiscoverPage() {
     loadingMore,
     hasMoreReports,
     cloudError,
+    refreshData,
     loadMoreReports,
     userLocation,
     locationStatus,
@@ -194,16 +196,7 @@ export function DiscoverPage() {
       if (categoryFilter !== "all" && r.category !== categoryFilter) {
         return false;
       }
-      if (areaCenter) {
-        if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
-        const dist = geoDistanceMeters(
-          r.lat,
-          r.lng,
-          areaCenter.lat,
-          areaCenter.lng,
-        );
-        if (dist > areaRadiusMeters) return false;
-      }
+      if (areaCenter && !reportOverlapsArea(r, areaCenter, areaRadiusMeters)) return false;
       if (q) {
         const hay =
           `${r.caseCode} ${r.title} ${r.brand} ${r.colorName} ${r.description} ${r.locationNote}`.toLowerCase();
@@ -257,8 +250,7 @@ export function DiscoverPage() {
     const pt = draftPoint ?? areaCenter ?? userLocation ?? DEFAULT_CENTER;
     return reports.filter((r) => {
       if (r.flagged && !r.isMine) return false;
-      if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
-      return geoDistanceMeters(r.lat, r.lng, pt.lat, pt.lng) <= draftRadiusMeters;
+      return reportOverlapsArea(r, pt, draftRadiusMeters);
     }).length;
   }, [areaCenter, draftPoint, draftRadiusMeters, reports, userLocation]);
 
@@ -782,20 +774,31 @@ export function DiscoverPage() {
             </div>
           )}
 
+          {!loading && cloudError && (
+            <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+              <span>{cloudError}</span>
+              <button
+                type="button"
+                onClick={() => void refreshData()}
+                className="shrink-0 font-semibold underline underline-offset-2"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-3 py-20 text-[#71717A]">
               <Loader2 className="h-7 w-7 animate-spin text-[#0F766E]" />
               <p className="text-sm">Loading community reports...</p>
             </div>
-          ) : filteredReports.length === 0 ? (
+          ) : cloudError && filteredReports.length === 0 ? null : filteredReports.length === 0 ? (
             <div className="mt-6 rounded-2xl border border-dashed border-[#E4E1D8] bg-[#F8F7F4] px-6 py-16 text-center dark:border-[#272F2F] dark:bg-[#0E1111]">
               <Droplets className="mx-auto h-8 w-8 text-[#71717A]" />
               <p className="mt-3 text-base font-bold text-[#18181B] dark:text-white">
-                {cloudError ? "Online service unavailable" : "No matching items found"}
+                No matching items found
               </p>
               <p className="mt-1 text-sm text-[#52525B] dark:text-zinc-400">
-                {cloudError ??
-                  "Try clearing some filters or post a report so neighbors can keep an eye out."}
+                Try clearing some filters or post a report so neighbors can keep an eye out.
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                 <button
@@ -1059,6 +1062,9 @@ export function DiscoverPage() {
             </span>
           </div>
 
+          <p className="mt-2 text-xs text-[#71717A] dark:text-zinc-400">
+            Approximate pins are included when their area overlaps your search circle.
+          </p>
           <div className="mt-4 space-y-2.5">
             <div className="flex items-center justify-between text-xs font-medium text-[#52525B] dark:text-zinc-300">
               <span>Search radius</span>

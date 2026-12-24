@@ -651,6 +651,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
             setDarkMode(workspace.accountState.darkMode);
           }
           setPublicCursor(workspace.nextPublicCursor);
+          setCloudError(workspace.publicFeedError ?? null);
         } else {
           setUser(SIGNED_OUT_USER);
           setSavedIds([]);

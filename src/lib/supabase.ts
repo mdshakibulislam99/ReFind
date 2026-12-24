@@ -429,6 +429,7 @@ export async function loadAccountWorkspace(user: User): Promise<{
   reports: ItemReport[];
   accountState: Partial<AccountStatePayload>;
   nextPublicCursor: string | null;
+  publicFeedError?: string;
 }> {
   const client = getSupabaseClient();
   if (!client) return { reports: [], accountState: {}, nextPublicCursor: null };
@@ -449,17 +450,14 @@ export async function loadAccountWorkspace(user: User): Promise<{
         .eq("owner_id", user.id)
         .maybeSingle(),
       loadMyCloudReports(user.id),
-      browsePublicReportsPage(null).catch(() => ({
-        reports: [] as ItemReport[],
-        nextCursor: null as string | null,
-      })),
+      browsePublicReportsPage(null).catch(() => null),
       claimsQueryPrimary,
       client.rpc("get_claimed_report_summaries").then(
         (res) => res,
         () => ({ data: null, error: null }),
       ),
     ]);
-  const publicReports = publicPage.reports;
+  const publicReports = publicPage?.reports ?? [];
 
   let claimsRows: Array<Record<string, unknown>> =
     (initialClaimsRes.data as Array<Record<string, unknown>> | null) ?? [];
@@ -731,7 +729,8 @@ export async function loadAccountWorkspace(user: User): Promise<{
     reports: Array.from(byId.values()),
     accountState:
       (stateRes.data?.state as Partial<AccountStatePayload> | undefined) ?? {},
-    nextPublicCursor: publicPage.nextCursor,
+    nextPublicCursor: publicPage?.nextCursor ?? null,
+    publicFeedError: publicPage ? undefined : "Could not load community reports. Some cases may be missing.",
   };
 }
 

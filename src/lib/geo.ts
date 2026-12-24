@@ -24,6 +24,28 @@ export function geoDistanceMeters(
   return Math.round(EARTH_RADIUS_M * c);
 }
 
+export function reportOverlapsArea(
+  report: Pick<ItemReport, "lat" | "lng" | "isMine" | "locationNote">,
+  center: { lat: number; lng: number },
+  radiusMeters: number,
+): boolean {
+  if (!Number.isFinite(report.lat) || !Number.isFinite(report.lng)) return false;
+  if (report.isMine || report.locationNote !== "Approximate area") {
+    return geoDistanceMeters(report.lat, report.lng, center.lat, center.lng) <= radiusMeters;
+  }
+
+  // public_report.ts rounds each coordinate to 0.01°. Test the nearest
+  // point in that cell so a small radius can still find a nearby lost item.
+  const clamp = (delta: number) => Math.max(-0.005, Math.min(0.005, delta));
+  const deltaLng = ((center.lng - report.lng + 540) % 360) - 180;
+  return geoDistanceMeters(
+    report.lat + clamp(center.lat - report.lat),
+    report.lng + clamp(deltaLng),
+    center.lat,
+    center.lng,
+  ) <= radiusMeters;
+}
+
 export function formatDistance(meters: number): string {
   if (!Number.isFinite(meters) || meters < 0) return "Nearby";
   if (meters < 1000) return `${Math.round(meters)} m`;
