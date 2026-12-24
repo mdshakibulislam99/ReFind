@@ -1,3 +1,4 @@
+import { getAuthRedirectUrl, isAndroidApp } from "@/lib/runtime";
 import React, {
   createContext,
   useCallback,
@@ -706,6 +707,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
   }, [loadingMore, publicCursor]);
 
   useEffect(() => {
+    if (isAndroidApp) return;
     const unsubscribe = chatSocket.subscribe((event) => {
       if (event.type === "chat:message") {
         let wasNew = false;
@@ -847,6 +849,21 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshData]);
 
+  useEffect(() => {
+    if (!isAndroidApp) return;
+    const onForeground = () => {
+      if (document.visibilityState === "visible") void refreshData(false);
+    };
+    const interval = window.setInterval(() => {
+      if (activeChatReportIdRef.current && !userRef.current.isGuest) onForeground();
+    }, 30_000);
+    document.addEventListener("visibilitychange", onForeground);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onForeground);
+    };
+  }, [refreshData]);
+
   const openAuthModal = useCallback(
     (mode: "signin" | "signup" | "forgot" = "signin") => {
       setAuthModalMode(mode);
@@ -974,7 +991,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         options: {
           data: { full_name: trimmedName },
           emailRedirectTo:
-            typeof window !== "undefined" ? window.location.origin : undefined,
+            getAuthRedirectUrl(),
         },
       });
       if (error) throw new Error(formatSupabaseAuthError(error.message));
@@ -1013,7 +1030,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       email: normalizedEmail,
       options: {
         emailRedirectTo:
-          typeof window !== "undefined" ? window.location.origin : undefined,
+          getAuthRedirectUrl(),
       },
     });
     if (error) throw new Error(formatSupabaseAuthError(error.message));
@@ -1044,7 +1061,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     }
     const { error } = await client.auth.resetPasswordForEmail(normalizedEmail, {
       redirectTo:
-        typeof window !== "undefined" ? window.location.origin : undefined,
+        getAuthRedirectUrl(),
     });
     if (error) throw new Error(formatSupabaseAuthError(error.message));
   }, []);
@@ -1287,7 +1304,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         suggestedMeetup: suggestedMeetup?.trim() || null,
       };
 
-      if (resolvedClaim || (target.type === "found" && !target.isMine)) {
+      if (resolvedClaim || (!target.isMine && (target.type === "found" || isAndroidApp))) {
         const res = await syncClaimMutation({
           userId: user.id,
           report: target,

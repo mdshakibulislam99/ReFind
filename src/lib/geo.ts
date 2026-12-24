@@ -1,3 +1,4 @@
+import { isAndroidApp } from "@/lib/runtime";
 import type { GeoPlaceResult, ItemReport } from "@/types/refind";
 
 export const DEFAULT_CENTER = { lat: 40.7359, lng: -73.9911 };
@@ -282,6 +283,8 @@ export function detectUserInChina(): Promise<boolean> {
         // continue to IP/timezone checks
       }
     }
+
+    if (isAndroidApp) return isChinaTimezone();
 
     // 2. Check server request proxy country headers (when deployed behind proxy/CDN)
     try {

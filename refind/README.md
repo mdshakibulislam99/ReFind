@@ -1,18 +1,20 @@
 # ReFind for Android
 
-This Flutter client loads the deployed ReFind web app in Android's system WebView. It uses the same reports, accounts, matching service, and interface. It connects the web forms to Android's photo picker and camera and asks for location permission when the app requests it.
+The APK includes the ReFind interface and loads it from Android app assets. Use internet access for Supabase sign-in, shared reports, photo matching, and private handover. The web project can be deployed separately.
 
-## Run locally
+## Build an APK
 
-1. Start the web app from the parent directory with `npm run dev`. A working Supabase configuration is required for sign-in and report actions.
-2. Start an Android emulator. In this directory, run `flutter pub get` and `flutter run`. Debug builds default to `http://10.0.2.2:3000`, the emulator's address for the host machine.
-3. To test on a physical device, point the client at an existing HTTPS deployment.
+1. From the repository root, install the web dependencies with `npm install`.
+2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, or point `REFIND_ENV_FILE` at the local ReFind environment file.
+3. Build the bundled assets and the Android package.
 
 ```sh
-flutter run --dart-define=REFIND_WEB_URL=https://your-refind-host
-flutter build apk --dart-define=REFIND_WEB_URL=https://your-refind-host
+REFIND_ENV_FILE=.env npm run build:android-assets
+cd refind
+flutter pub get
+flutter build apk --release
 ```
 
-Use the same HTTPS deployment URL for the Supabase authentication redirect configuration. Android WebView geolocation requires a secure origin, so test device location against HTTPS.
+Use the Supabase publishable or anon key. Keep service credentials and vision-provider secrets on the backend. The app uses Supabase Edge Functions for photo search and visual verification. To support email confirmation and password recovery, add `com.refind.recovery://auth/callback` to the project's Auth redirect URLs. Email delivery follows the project's SMTP configuration.
 
-Run `flutter test` to check URL handling. For a device smoke test, open the app, sign in, choose and capture a photo, publish a report, review the suggested matches, complete an approved handover, and verify Android back navigation.
+For a classroom test, install the APK on Android and sign in with the classroom account supplied separately. Open Browse to view reports, post a sample item with a photo, then use a second classroom account to search or submit a claim. The report owner approves ownership before completing the handover.

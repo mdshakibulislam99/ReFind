@@ -1,3 +1,4 @@
+import { isAndroidApp } from "@/lib/runtime";
 import type { HandoverMessage, ReportClaim } from "@/types/refind";
 
 export interface ChatParticipant {
@@ -215,6 +216,7 @@ export async function updateServerClaimStatus(params: {
 export async function fetchAllChatThreads(): Promise<
   Record<string, HandoverMessage[]>
 > {
+  if (isAndroidApp) return {};
   const res = await fetch("/api/chat/threads");
   if (!res.ok) {
     throw new Error("Could not load chat threads.");
@@ -308,6 +310,7 @@ class RealtimeChatSocket {
   private closed = false;
 
   connect() {
+    if (isAndroidApp) return;
     if (typeof window === "undefined") return;
     if (
       this.ws &&

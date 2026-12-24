@@ -13,6 +13,7 @@ major_version = 17
 enabled = true
 enable_signup = true
 enable_anonymous_sign_ins = false
+additional_redirect_urls = ["com.refind.recovery://auth/callback"]
 
 [functions.index-report]
 verify_jwt = true

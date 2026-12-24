@@ -1,3 +1,4 @@
+import { isAndroidApp } from "@/lib/runtime";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
@@ -208,9 +209,10 @@ export function CaseDetailPage() {
         ];
 
   function handleShare() {
-    void navigator.clipboard?.writeText(window.location.href);
+    const value = isAndroidApp ? report!.caseCode : window.location.href;
+    void navigator.clipboard?.writeText(value);
     setCopied(true);
-    showToast("Case link copied to clipboard", "success");
+    showToast(isAndroidApp ? "Case code copied to clipboard" : "Case link copied to clipboard", "success");
     setTimeout(() => setCopied(false), 1800);
   }
 
@@ -1047,7 +1049,7 @@ export function CaseDetailPage() {
               </div>
 
               <div className="border-t border-[#E4E1D8] pt-5 dark:border-[#272F2F]">
-                <CaseCommentsPanel report={report} variant="inline" />
+                {!isAndroidApp && <CaseCommentsPanel report={report} variant="inline" />}
               </div>
             </div>
           </div>
@@ -1821,7 +1823,7 @@ export function CaseDetailPage() {
                 </div>
               )}
 
-              <CaseCommentsPanel report={report} />
+              {!isAndroidApp && <CaseCommentsPanel report={report} />}
             </div>
           </div>
         </div>

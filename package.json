@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:android-assets": "node scripts/bundle-android.mjs",
     "start": "node server.ts",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",

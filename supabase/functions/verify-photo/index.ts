@@ -45,7 +45,13 @@ Deno.serve(async (request: Request) => {
     if (bytes.length === 0 || bytes.length > 3 * 1024 * 1024) {
       return jsonResponse(400, { error: "Comparison image exceeds the 3 MB limit." });
     }
-    const verdict = await verifyComposite(bytes, "image/png");
+    const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    const isPng = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+      .every((value, index) => bytes[index] === value);
+    if (!isJpeg && !isPng) {
+      return jsonResponse(400, { error: "Use a JPEG or PNG comparison photo." });
+    }
+    const verdict = await verifyComposite(bytes, isJpeg ? "image/jpeg" : "image/png");
     return jsonResponse(200, verdict);
   } catch (error) {
     if (isUnauthorizedError(error)) {

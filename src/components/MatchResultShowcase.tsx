@@ -724,6 +724,7 @@ export function MatchResultShowcase({
 
 export interface NoMatchShowcaseProps {
   similarItems: VerifiedMatchItem[];
+  nearbyFallback?: ItemReport[] | null;
   checkedCount: number;
   detectedQueryItem?: string | null;
   searchScope: "all" | "found" | "lost";
@@ -738,6 +739,7 @@ export interface NoMatchShowcaseProps {
 
 export function NoMatchShowcase({
   similarItems,
+  nearbyFallback,
   checkedCount,
   detectedQueryItem,
   searchScope,
@@ -928,22 +930,39 @@ export function NoMatchShowcase({
           </div>
 
           <h2 className="text-[28px] font-extrabold leading-[1.08] tracking-[-0.03em] text-[#0F172A] sm:text-[32px] dark:text-white">
-            No Match Found
+            {nearbyFallback ? "Photo verification unavailable" : "No Match Found"}
           </h2>
           <p className="mt-1.5 max-w-md text-[14px] leading-snug text-[#475569] sm:text-[15px] dark:text-zinc-300">
-            {checkedCount === 0
+            {nearbyFallback
+              ? "Try photo matching again in a moment. You can review nearby reports now."
+              : checkedCount === 0
               ? `No ${scopePhrase} found within ${formatDistance(radiusMeters)} of ${searchCenterLabel}.`
               : `We couldn't find an exact match within ${formatDistance(radiusMeters)} of ${searchCenterLabel}.`}
           </p>
         </div>
 
         <div className="flex flex-col gap-3.5">
+          {nearbyFallback && nearbyFallback.length > 0 && (
+            <section className="space-y-2 rounded-2xl border border-zinc-200 p-4 dark:border-zinc-700">
+              <h3 className="text-sm font-bold">Nearby reports to review</h3>
+              {nearbyFallback.map((report) => (
+                <Link
+                  key={report.id}
+                  to={`/cases/${encodeURIComponent(report.id)}`}
+                  className="flex items-center justify-between gap-2 py-2 text-sm text-[#0F766E] dark:text-teal-400"
+                >
+                  <span>{report.title}</span>
+                  <ArrowRight className="h-4 w-4 shrink-0" />
+                </Link>
+              ))}
+            </section>
+          )}
           {/* Visually Similar Products Card (strictly 35%+ AI confidence within selected area) */}
           {hasSimilar ? (
             <SimilarProductsPanel items={similarItems} />
           ) : (
             <div className="flex flex-col items-center gap-2 text-center">
-              {detectedQueryItem && checkedCount > 0 && (
+              {!nearbyFallback && detectedQueryItem && checkedCount > 0 && (
                 <p className="max-w-sm text-[12.5px] text-[#64748B] dark:text-zinc-400">
                   Checked {checkedCount}{" "}
                   {searchScope === "all" ? "open" : searchScope} report

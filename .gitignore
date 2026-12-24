@@ -57,3 +57,5 @@ app.*.map.json
 
 # Private server-only unblurred ID match images
 .refind-private-match-docs/
+
+/refind/android/app/src/main/assets/refind-web/

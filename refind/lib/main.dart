@@ -10,14 +10,22 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 void main() => runApp(const ReFindApp());
 
-Uri? parseAppUrl(String value, {bool allowEmulator = false}) {
-  final uri = Uri.tryParse(value.trim());
-  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
-  if (uri.scheme == 'https' ||
-      (allowEmulator && uri.scheme == 'http' && uri.host == '10.0.2.2')) {
-    return uri;
+final bundledAppUri = Uri.parse('https://appassets.androidplatform.net/');
+
+Uri? bundledAuthCallback(String? value) {
+  final callback = value == null ? null : Uri.tryParse(value);
+  if (callback == null ||
+      callback.scheme != 'com.refind.recovery' ||
+      callback.host != 'auth' ||
+      callback.path != '/callback' ||
+      callback.userInfo.isNotEmpty ||
+      callback.hasPort) {
+    return null;
   }
-  return null;
+  return bundledAppUri.replace(
+    query: callback.hasQuery ? callback.query : null,
+    fragment: callback.hasFragment ? callback.fragment : null,
+  );
 }
 
 class ReFindApp extends StatelessWidget {
@@ -25,27 +33,12 @@ class ReFindApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const appUrl = String.fromEnvironment(
-      'REFIND_WEB_URL',
-      defaultValue: kDebugMode ? 'http://10.0.2.2:3000' : '',
-    );
-    final uri = parseAppUrl(appUrl, allowEmulator: kDebugMode);
-
     return MaterialApp(
       title: 'ReFind',
-      home: uri != null && !kIsWeb && Platform.isAndroid
-          ? ReFindWebView(uri: uri)
-          : const Scaffold(
-              body: Center(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text(
-                    'Run ReFind on Android with an HTTPS REFIND_WEB_URL.',
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              ),
-            ),
+      debugShowCheckedModeBanner: false,
+      home: !kIsWeb && Platform.isAndroid
+          ? ReFindWebView(uri: bundledAppUri)
+          : const Scaffold(body: Center(child: Text('ReFind for Android'))),
     );
   }
 }
@@ -60,16 +53,28 @@ class ReFindWebView extends StatefulWidget {
 }
 
 class _ReFindWebViewState extends State<ReFindWebView> {
-  static const _permissions = MethodChannel('refind/android_permissions');
+  static const _permissions = MethodChannel('refind/android');
   final _imagePicker = ImagePicker();
   late final WebViewController _controller;
   bool _loading = true;
   bool _failed = false;
+  bool _assetsReady = false;
+  Uri? _pendingAuthCallback;
 
   @override
   void initState() {
     super.initState();
     _controller = WebViewController();
+    _permissions.setMethodCallHandler((call) async {
+      if (call.method != 'authCallback') return;
+      final callback = bundledAuthCallback(call.arguments as String?);
+      if (callback == null) return;
+      if (_assetsReady) {
+        await _controller.loadRequest(callback);
+      } else {
+        _pendingAuthCallback = callback;
+      }
+    });
     _configure();
   }
 
@@ -105,7 +110,19 @@ class _ReFindWebViewState extends State<ReFindWebView> {
       await android.setGeolocationPermissionsPromptCallbacks(
         onShowPrompt: _locationPermission,
       );
-      await _controller.loadRequest(widget.uri);
+      await _permissions.invokeMethod<void>(
+        'loadBundledAssets',
+        android.webViewIdentifier,
+      );
+      final initialCallback = bundledAuthCallback(
+        await _permissions.invokeMethod<String>('takeAuthCallback'),
+      );
+      if (!mounted) return;
+      _assetsReady = true;
+      await _controller.loadRequest(
+        _pendingAuthCallback ?? initialCallback ?? widget.uri,
+      );
+      _pendingAuthCallback = null;
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -114,6 +131,12 @@ class _ReFindWebViewState extends State<ReFindWebView> {
         });
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _permissions.setMethodCallHandler(null);
+    super.dispose();
   }
 
   bool _isAppOrigin(Uri? uri) =>
@@ -189,20 +212,25 @@ class _ReFindWebViewState extends State<ReFindWebView> {
               WebViewWidget(controller: _controller),
               if (_loading) const LinearProgressIndicator(),
               if (_failed)
-                Center(
-                  child: Card(
-                    margin: const EdgeInsets.all(24),
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Text('ReFind could not load.'),
-                          TextButton(
-                            onPressed: () => _controller.reload(),
-                            child: const Text('Try again'),
-                          ),
-                        ],
+                ColoredBox(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  child: Center(
+                    child: Card(
+                      margin: const EdgeInsets.all(24),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('ReFind could not load.'),
+                            TextButton(
+                              onPressed: _assetsReady
+                                  ? () => _controller.loadRequest(widget.uri)
+                                  : _configure,
+                              child: const Text('Try again'),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

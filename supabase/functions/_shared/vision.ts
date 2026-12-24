@@ -10,6 +10,7 @@ export interface VisualProfile {
   visible_text: string[];
   tags: string[];
   summary: string;
+  source?: "report";
 }
 
 export interface MatchVerdict {
@@ -84,12 +85,13 @@ function parseJsonContent(content: unknown): Record<string, unknown> {
   if (typeof content !== "string") {
     throw new Error("BigModel returned a non-text response.");
   }
-  const start = content.indexOf("{");
-  const end = content.lastIndexOf("}");
+  const text = content.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) {
     throw new Error("BigModel response did not contain JSON.");
   }
-  const parsed: unknown = JSON.parse(content.slice(start, end + 1));
+  const parsed: unknown = JSON.parse(text.slice(start, end + 1));
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("BigModel response JSON has an invalid shape.");
   }
@@ -98,39 +100,52 @@ function parseJsonContent(content: unknown): Record<string, unknown> {
 
 async function complete(
   content: unknown[],
-  maxTokens = 512,
+  maxTokens = 1024,
 ): Promise<Record<string, unknown>> {
   const apiKey = Deno.env.get("ZHIPU_API_KEY");
   if (!apiKey) throw new Error("ZHIPU_API_KEY is not configured in Supabase.");
-  const configuredModel = Deno.env.get("ZHIPU_VISION_MODEL") || "glm-4v-flash";
+  const configuredModel = Deno.env.get("ZHIPU_VISION_MODEL")?.trim() ?? "";
   const allowedModels = new Set([
-    "glm-4v-flash",
+    "glm-4.6v-flash",
     "glm-4.1v-thinking-flash",
+    "glm-4v-flash",
     "glm-4v-plus",
   ]);
-  const model = allowedModels.has(configuredModel)
-    ? configuredModel
-    : "glm-4v-flash";
-  const response = await fetch(apiUrl, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.1,
-      max_tokens: maxTokens,
-      messages: [{ role: "user", content }],
-    }),
-    signal: AbortSignal.timeout(35_000),
-  });
-  if (!response.ok) {
-    throw new Error(`BigModel request failed (${response.status}).`);
+  const primary = allowedModels.has(configuredModel) ? configuredModel : "glm-4.6v-flash";
+  const models = [...new Set([primary, "glm-4.6v-flash", "glm-4.1v-thinking-flash"])];
+  let lastError = new Error("BigModel photo analysis failed.");
+  for (const model of models) {
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: maxTokens,
+        messages: [{ role: "user", content }],
+        ...(model.startsWith("glm-4.6v") || model.startsWith("glm-4.1v")
+          ? { thinking: { type: "disabled" } }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (response.ok) {
+      try {
+        const payload = await response.json();
+        return parseJsonContent(payload?.choices?.[0]?.message?.content);
+      } catch {
+        lastError = new Error("BigModel returned an unreadable photo analysis.");
+        continue;
+      }
+    }
+    lastError = new Error(`BigModel request failed (${response.status}).`);
+    await response.body?.cancel();
+    if (![400, 404, 429, 500, 502, 503, 504].includes(response.status)) break;
   }
-  const payload = await response.json();
-  const text = payload?.choices?.[0]?.message?.content;
-  return parseJsonContent(text);
+  throw lastError;
 }
 
 function stringList(value: unknown): string[] {

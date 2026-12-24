@@ -31,6 +31,7 @@ import {
 } from "@/components/MatchResultShowcase";
 import { MatchScanningState } from "@/components/MatchScanningState";
 import { useToast } from "@/components/ToastProvider";
+import { isAndroidApp } from "@/lib/runtime";
 import { formatDayKey, useRefind } from "@/context/RefindContext";
 import {
   DEFAULT_CENTER,
@@ -332,6 +333,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
   const [, setAiVerdicts] = useState<Record<string, AiMatchVerdict>>({});
   const [matchedReports, setMatchedReports] = useState<VerifiedMatchItem[]>([]);
   const [similarReports, setSimilarReports] = useState<VerifiedMatchItem[]>([]);
+  const [nearbyFallback, setNearbyFallback] = useState<ItemReport[] | null>(null);
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
   const hydratedHomePhotoRef = useRef(false);
   const searchRunIdRef = useRef(0);
@@ -554,6 +556,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
     setDetectedCategoryName(null);
     setSearchError(null);
     setSearchCompleted(false);
+    setNearbyFallback(null);
     setLastSearchedScope(activeScope);
     setDetectedQueryItem(null);
     setMatchedReports([]);
@@ -567,11 +570,36 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
       const encodedQuery = await imageSrcToBase64(activePreview, 768, 0.84);
       if (runId !== searchRunIdRef.current) return;
 
+      const fetchCloudMatches = () => searchPhotoInCloud({
+        userId: user.id,
+        photoBlob: activeBlob,
+        queryProfile: activeProfile,
+        lat: activeCenter.lat,
+        lng: activeCenter.lng,
+        areaRadiusMeters: activeRadius,
+        routeStops: includeRoute ? dayStops : [],
+        reportType: activeScope,
+      });
+      let cloudMatches: Awaited<ReturnType<typeof fetchCloudMatches>> | undefined;
+      let cloudLookupFailed = false;
       let detectedCategory: ItemCategory | null =
         sourceReport?.category ?? null;
       let detectedLabel: string | null = sourceReport?.title ?? null;
 
-      if (!detectedCategory) {
+      if (!detectedCategory && isAndroidApp) {
+        try {
+          cloudMatches = await fetchCloudMatches();
+        } catch {
+          cloudLookupFailed = true;
+        }
+        if (runId !== searchRunIdRef.current) return;
+        const profile = cloudMatches?.queryProfile;
+        const itemType = typeof profile?.product_type === "string" ? profile.product_type : null;
+        const category = typeof profile?.category === "string" ? profile.category : null;
+        detectedLabel = itemType ?? category;
+        detectedCategory = inferCategoryFromLabel(itemType) ?? inferCategoryFromLabel(category);
+      }
+      if (!detectedCategory && !isAndroidApp) {
         const classified = await classifyItemCategoryWithAi({
           imageBase64: encodedQuery.base64,
           mimeType: encodedQuery.mimeType,
@@ -588,7 +616,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
         setDetectedQueryItem(detectedLabel);
       }
 
-      const detectedCategoryLabel = categoryLabel(detectedCategory);
+      const detectedCategoryLabel = detectedCategory ? categoryLabel(detectedCategory) : "item";
       setDetectedCategoryName(detectedCategoryLabel);
       setSearchPhase("comparing");
       setSearchProgress(
@@ -603,7 +631,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
       // Include all loaded open reports matching the detected category
       for (const r of openReports) {
         if (
-          r.category === detectedCategory &&
+          (!detectedCategory || r.category === detectedCategory) &&
           (!activeExcludeId || r.id !== activeExcludeId) &&
           (activeScope === "all" || r.type === activeScope) &&
           Boolean(getFullPhotoSrc(r.photos[0]))
@@ -613,24 +641,15 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
       }
 
       // Also pull cloud matches so older pages aren't missed
-      if (!user.isGuest) {
+      if (!cloudLookupFailed) {
         try {
-          const res = await searchPhotoInCloud({
-            userId: user.id,
-            photoBlob: activeBlob,
-            queryProfile: activeProfile,
-            lat: activeCenter.lat,
-            lng: activeCenter.lng,
-            areaRadiusMeters: activeRadius,
-            routeStops: includeRoute ? dayStops : [],
-            reportType: activeScope,
-          });
+          const res = cloudMatches ?? await fetchCloudMatches();
           if (runId !== searchRunIdRef.current) return;
           latestQueryProfile = res.queryProfile;
           setQueryProfile(res.queryProfile);
           for (const c of res.nearby) {
             if (
-              c.report.category === detectedCategory &&
+              (!detectedCategory || c.report.category === detectedCategory) &&
               (!activeExcludeId || c.report.id !== activeExcludeId) &&
               (activeScope === "all" || c.report.type === activeScope) &&
               Boolean(getFullPhotoSrc(c.report.photos[0]))
@@ -643,7 +662,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
             }
           }
         } catch {
-          // Continue with already-loaded openReports in the detected category
+          cloudLookupFailed = true;
         }
       }
 
@@ -683,6 +702,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
         }));
 
       if (candidates.length === 0) {
+        if (isAndroidApp && cloudLookupFailed) setNearbyFallback([]);
         setCheckedCount(0);
         setMatchedReports([]);
         setSimilarReports([]);
@@ -719,6 +739,11 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
       if (runId !== searchRunIdRef.current) return;
 
       if (encodedCandidates.length === 0) {
+        if (isAndroidApp) {
+          setNearbyFallback(candidates.slice(0, 8).map((candidate) => candidate.report));
+          setSearchCompleted(true);
+          return;
+        }
         throw new Error(
           `Could not load ${detectedCategoryLabel} photos for AI matching.`,
         );
@@ -759,7 +784,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
 
       if (runId !== searchRunIdRef.current) return;
 
-      if (Object.keys(verdicts).length === 0 && failedCount > 0) {
+      if (!isAndroidApp && Object.keys(verdicts).length === 0 && failedCount > 0) {
         throw new Error(
           lastItemError || "AI product matching failed for all items in this category.",
         );
@@ -780,7 +805,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
           {
             reportId: activeExcludeId,
             targetType: activeScope,
-            category: detectedCategory,
+            category: detectedCategory ?? undefined,
             colorName: sourceReport?.colorName,
             brand: sourceReport?.brand,
             keywords: sourceReport
@@ -868,6 +893,12 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
         .sort(compareMatches)
         .slice(0, 8);
 
+      if (isAndroidApp && failedCount > 0 && verified.length === 0) {
+        const candidatesToReview = candidates
+          .filter((candidate) => !verdicts[candidate.report.id])
+          .sort((a, b) => (rank.get(a.report.id) ?? Infinity) - (rank.get(b.report.id) ?? Infinity));
+        setNearbyFallback(candidatesToReview.slice(0, 8).map((candidate) => candidate.report));
+      }
       setMatchedReports(verified);
       setSimilarReports(similar);
       setExpandedMatchId(verified[0]?.report.id ?? null);
@@ -1597,6 +1628,7 @@ function MatchSearch({ initialReportId }: { initialReportId: string | null }) {
                 {!searching && searchCompleted && matchedReports.length === 0 && (
                   <NoMatchShowcase
                     similarItems={similarReports}
+                    nearbyFallback={nearbyFallback}
                     checkedCount={checkedCount}
                     detectedQueryItem={detectedQueryItem}
                     searchScope={lastSearchedScope}

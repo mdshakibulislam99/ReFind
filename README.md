@@ -40,7 +40,7 @@ Copy `.env.example` to `.env` if you want to enable optional cloud services:
 
 ## Android prototype
 
-The [Android client](refind/README.md) uses the same web interface and backend. It can run against the local development server from an Android emulator or connect to an HTTPS deployment.
+The [Android app](refind/README.md) bundles the ReFind interface in the APK and uses the existing Supabase backend. The web version can be deployed separately.
 
 ## Matching evaluation
 

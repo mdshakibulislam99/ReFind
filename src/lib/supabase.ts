@@ -18,6 +18,8 @@ import type {
 } from "@/types/refind";
 import { findItemColor } from "@/types/refind";
 import { detectUserInChina, isInChinaLocation } from "@/lib/geo";
+import { stitchComparisonPairBase64 } from "@/lib/matching";
+import { isAndroidApp } from "@/lib/runtime";
 
 const SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL ?? "").trim();
 const SUPABASE_ANON_KEY = String(
@@ -68,6 +70,7 @@ export function getSupabaseClient(): SupabaseClient | null {
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+        ...(isAndroidApp ? { flowType: "pkce" as const } : {}),
       },
     });
   }
@@ -259,6 +262,9 @@ export async function browsePublicReportsPage(
       nextCursor?: string | null;
     };
   } else {
+    if (isAndroidApp) {
+      throw new Error(await extractFunctionErrorMessage(error));
+    }
     // Fallback via same-origin Express proxy to avoid browser CORS / preflight blocks
     const { data: sessionData } = await client.auth
       .getSession()
@@ -933,7 +939,7 @@ export async function searchPhotoInCloud(params: {
       },
     });
     if (error) {
-      throw new Error(error.message || "Photo search failed.");
+      throw new Error(await extractFunctionErrorMessage(error));
     }
     const payload = data as {
       nearby?: Array<{
@@ -1062,6 +1068,22 @@ export async function verifyCompositeWithAi(params: {
   areaCoords?: { lat: number; lng: number };
 }): Promise<AiMatchVerdict> {
   const client = getSupabaseClient();
+  if (isAndroidApp) {
+    if (!client) throw new Error("Online photo verification is unavailable.");
+    const composite = params.compositeBase64 ||
+      (params.queryImageBase64 && params.candidateImageBase64
+        ? await stitchComparisonPairBase64(
+            `data:${params.queryMimeType ?? "image/jpeg"};base64,${params.queryImageBase64}`,
+            `data:${params.candidateMimeType ?? "image/jpeg"};base64,${params.candidateImageBase64}`,
+          )
+        : "");
+    if (!composite) throw new Error("Two comparison photos are required.");
+    const { data, error } = await client.functions.invoke("verify-photo", {
+      body: { compositeImageBase64: composite },
+    });
+    if (error) throw new Error(await extractFunctionErrorMessage(error));
+    return parseAiVerdict(data as Record<string, unknown>);
+  }
   if (client && params.compositeBase64) {
     const { data: sessionData } = await client.auth.getSession();
     if (sessionData.session) {

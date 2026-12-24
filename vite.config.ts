@@ -7,7 +7,8 @@ import { defineConfig, loadEnv } from "vite";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), "");
+  const android = mode === "android";
+  const env = android ? {} : loadEnv(mode, process.cwd(), "");
 
   const supabaseUrl =
     env.VITE_SUPABASE_URL ||
@@ -46,9 +47,9 @@ export default defineConfig(({ mode }) => {
     define: {
       "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(supabaseUrl),
       "import.meta.env.VITE_SUPABASE_ANON_KEY": JSON.stringify(supabaseAnonKey),
-      "import.meta.env.VITE_AMAP_WEB_KEY": JSON.stringify(amapWebKey),
+      "import.meta.env.VITE_AMAP_WEB_KEY": JSON.stringify(android ? "" : amapWebKey),
       "import.meta.env.VITE_AMAP_WEB_SECURITY_CODE":
-        JSON.stringify(amapSecurityCode),
+        JSON.stringify(android ? "" : amapSecurityCode),
     },
     resolve: {
       alias: {

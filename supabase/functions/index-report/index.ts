@@ -91,7 +91,7 @@ Deno.serve(async (request: Request) => {
 
     const { data: existingRows, error: existingError } = await admin
       .from("report_photo_index")
-      .select("photo_key, photo_path, photo_sha256")
+      .select("photo_key, photo_path, photo_sha256, visual_profile")
       .eq("owner_id", userId)
       .eq("report_id", reportId);
     if (existingError) throw new Error("Could not read the existing photo index.");
@@ -130,25 +130,23 @@ Deno.serve(async (request: Request) => {
       const current = (existingRows ?? []).find((row) =>
         row.photo_key === photo.photoKey
       );
+      const existingProfile =
+        current?.photo_path === photo.path && current.photo_sha256 === photoHash
+          ? current.visual_profile as VisualProfile | null
+          : null;
       let profile: VisualProfile;
-      if (
-        current?.photo_path === photo.path &&
-        current.photo_sha256 === photoHash
-      ) {
-        const { data: indexed, error: profileError } = await admin
-          .from("report_photo_index")
-          .select("visual_profile")
-          .eq("owner_id", userId)
-          .eq("report_id", reportId)
-          .eq("photo_key", photo.photoKey)
-          .maybeSingle();
-        if (profileError || !indexed?.visual_profile) {
-          throw new Error(`Could not reuse indexed profile ${photo.photoKey}.`);
-        }
-        profile = indexed.visual_profile as VisualProfile;
+      if (existingProfile && (existingProfile.source !== "report" || reportStatus === "reunited")) {
+        profile = existingProfile;
+      } else if (reportStatus === "reunited") {
+        profile = profileFromReport({ title, category, colorName, brand, description });
       } else {
-        const mimeType = file.type || "image/jpeg";
-        profile = await describePhoto(bytes, mimeType);
+        try {
+          profile = await describePhoto(bytes, file.type || "image/jpeg");
+        } catch (error) {
+          // Report browsing and contextual retrieval still work if the image provider is busy.
+          console.warn("Using report details for photo indexing.", error instanceof Error ? error.message : "");
+          profile = profileFromReport({ title, category, colorName, brand, description });
+        }
       }
 
       const { error: upsertError } = await admin
@@ -348,6 +346,29 @@ function stringArray(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string").slice(0, 30)
     : [];
+}
+
+function profileFromReport(details: {
+  title: string;
+  category: string;
+  colorName: string;
+  brand: string;
+  description: string;
+}): VisualProfile {
+  return {
+    source: "report",
+    category: details.category,
+    product_type: details.title,
+    color: details.colorName,
+    brand: details.brand,
+    summary: details.description.slice(0, 500),
+    model: "",
+    material: "",
+    shape: "",
+    distinctive_marks: [],
+    visible_text: [],
+    tags: [],
+  };
 }
 
 function profileSearchText(profile: VisualProfile): string {

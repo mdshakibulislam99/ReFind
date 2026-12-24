@@ -1,3 +1,4 @@
+import { isAndroidApp } from "@/lib/runtime";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -252,7 +253,7 @@ function ReportModalInner({
   );
   const [editingBlurIdx, setEditingBlurIdx] = useState<number | null>(null);
   const [privacyWarning, setPrivacyWarning] = useState<string | null>(null);
-  const [blurMode, setBlurMode] = useState<"ai" | "manual">("ai");
+  const [blurMode, setBlurMode] = useState<"ai" | "manual">(isAndroidApp ? "manual" : "ai");
   const scanPromisesRef = useRef<
     Map<number, Promise<DocumentPrivacyScan | null>>
   >(new Map());
@@ -914,7 +915,7 @@ function ReportModalInner({
       };
 
       await createOrUpdateReport(report, finalPhotoBlobs);
-      if (shouldAutoPrivacyBlur) {
+      if (shouldAutoPrivacyBlur && !isAndroidApp) {
         const ref = privateMatchRefsRef.current.get(0) ?? null;
         const origUrl = originalMatchUrlsRef.current.get(0) ?? null;
         if (ref || origUrl) {
@@ -1352,7 +1353,7 @@ function ReportModalInner({
                         aria-label="Privacy blur method"
                         className="inline-flex rounded-lg border border-[#0F766E]/20 bg-white/85 p-0.5 dark:border-teal-800/60 dark:bg-[#141A1A]"
                       >
-                        <button
+                        {!isAndroidApp && <button
                           type="button"
                           aria-pressed={blurMode === "ai"}
                           onClick={() => setBlurMode("ai")}
@@ -1363,7 +1364,7 @@ function ReportModalInner({
                           }`}
                         >
                           AI auto-blur
-                        </button>
+                        </button>}
                         <button
                           type="button"
                           aria-pressed={blurMode === "manual"}
@@ -2279,7 +2280,7 @@ function ReportModalInner({
             const origForMatch =
               originalMatchUrlsRef.current.get(targetIdx) ??
               rawPhotoUrlsRef.current.get(targetIdx);
-            if (origForMatch && !privateMatchRefsRef.current.has(targetIdx)) {
+            if (!isAndroidApp && origForMatch && !privateMatchRefsRef.current.has(targetIdx)) {
               void stagePrivateMatchDoc(origForMatch).then((ref) => {
                 if (ref) privateMatchRefsRef.current.set(targetIdx, ref);
               });
