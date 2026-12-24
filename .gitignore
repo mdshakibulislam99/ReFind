@@ -40,6 +40,11 @@ migrate_working_dir/
 # Symbolication related
 app.*.symbols
 
+# Node.js dependencies
+node_modules/
+package-lock.json
+web-app/node_modules/
+
 # Obfuscation related
 app.*.map.json
 
