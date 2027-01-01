@@ -26,15 +26,18 @@ import {
   getSupabaseClient,
   isSupabaseConfigured,
   loadAccountWorkspace,
+  loadReportChatMessages,
+  loadReportChatThreads,
+  postReportChatMessage,
   profileFromSupabaseUser,
   saveAndIndexCloudReport,
   syncAccountStateToCloud,
   syncClaimMutation,
+  type ReportChatThread,
 } from "@/lib/supabase";
 import {
   chatSocket,
   fetchAllChatThreads,
-  postChatMessage,
   type ChatParticipant,
 } from "@/lib/chatClient";
 import type {
@@ -107,6 +110,25 @@ function applyServerThreads(
     return {
       ...report,
       messages: mergeMessages(report.messages, serverMsgs),
+    };
+  });
+}
+
+function applyReportChatThreads(
+  list: ItemReport[],
+  threads: ReportChatThread[],
+): ItemReport[] {
+  if (threads.length === 0) return list;
+  return list.map((report) => {
+    const thread = threads.find(
+      (item) =>
+        item.publicId === report.id ||
+        (report.isMine && item.reportId === report.id),
+    );
+    if (!thread) return report;
+    return {
+      ...report,
+      messages: mergeMessages(report.messages, thread.messages),
     };
   });
 }
@@ -227,7 +249,9 @@ interface RefindContextValue {
     suggestedMeetup?: string | null,
     claimId?: string,
     proofPhotoBlob?: Blob | null,
+    attachmentPhotoBlob?: Blob | null,
   ) => Promise<void>;
+  refreshReportChatMessages: (report: ItemReport) => Promise<void>;
   approveClaim: (reportId: string, claimId?: string) => Promise<string | null>;
   rejectClaim: (reportId: string, claimId?: string) => Promise<void>;
   resolveClaim: (
@@ -261,6 +285,7 @@ export function formatDayKey(isoOrDate: string | Date): string {
 export function RefindProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile>(SIGNED_OUT_USER);
   const [reports, setReports] = useState<ItemReport[]>([]);
+  const reportsRef = useRef<ItemReport[]>(reports);
   const [savedIds, setSavedIds] = useState<string[]>([]);
   const [visitedStops, setVisitedStops] = useState<VisitedRouteStop[]>([]);
   const [alerts, setAlerts] = useState<AutoMatchAlert[]>([]);
@@ -311,6 +336,10 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       chatSocket.registerUser(user.id, user.name);
     }
   }, [user]);
+
+  useEffect(() => {
+    reportsRef.current = reports;
+  }, [reports]);
 
   const rememberUserLocation = useCallback(
     (
@@ -634,9 +663,23 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
               : true;
           const nextProfile = { ...profile, matchAlerts: nextMatchAlerts };
 
-          const mergedReports = applyServerThreads(
-            workspace.reports.length > 0 ? workspace.reports : [],
-            serverThreads,
+          let secureChatThreads: ReportChatThread[] = [];
+          let secureChatError: string | null = null;
+          try {
+            secureChatThreads = await loadReportChatThreads(authUser.id);
+          } catch (err) {
+            secureChatError =
+              err instanceof Error
+                ? err.message
+                : "Could not load secure chat messages.";
+          }
+
+          const mergedReports = applyReportChatThreads(
+            applyServerThreads(
+              workspace.reports.length > 0 ? workspace.reports : [],
+              serverThreads,
+            ),
+            secureChatThreads,
           );
           const updatedAlerts = nextMatchAlerts
             ? computeAutoMatchAlerts(mergedReports, cloudStops, cloudAlerts)
@@ -651,7 +694,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
             setDarkMode(workspace.accountState.darkMode);
           }
           setPublicCursor(workspace.nextPublicCursor);
-          setCloudError(workspace.publicFeedError ?? null);
+          setCloudError(secureChatError ?? workspace.publicFeedError ?? null);
         } else {
           setUser(SIGNED_OUT_USER);
           setSavedIds([]);
@@ -683,11 +726,21 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     if (!publicCursor || loadingMore || !isSupabaseConfigured) return;
     setLoadingMore(true);
     try {
-      const [page, serverThreads] = await Promise.all([
+      const [page, serverThreads, secureChatThreads] = await Promise.all([
         browsePublicReportsPage(publicCursor),
         fetchAllChatThreads().catch(
           () => ({}) as Record<string, HandoverMessage[]>,
         ),
+        user.isGuest
+          ? Promise.resolve([] as ReportChatThread[])
+          : loadReportChatThreads(user.id).catch((err) => {
+              setCloudError(
+                err instanceof Error
+                  ? err.message
+                  : "Could not load secure chat messages.",
+              );
+              return [] as ReportChatThread[];
+            }),
       ]);
       setPublicCursor(page.nextCursor);
       if (page.reports.length > 0) {
@@ -695,7 +748,13 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
           const existingIds = new Set(prev.map((r) => r.id));
           const fresh = page.reports.filter((r) => !existingIds.has(r.id));
           if (fresh.length === 0) return prev;
-          return [...prev, ...applyServerThreads(fresh, serverThreads)];
+          return [
+            ...prev,
+            ...applyReportChatThreads(
+              applyServerThreads(fresh, serverThreads),
+              secureChatThreads,
+            ),
+          ];
         });
       }
     } catch (err) {
@@ -705,7 +764,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingMore(false);
     }
-  }, [loadingMore, publicCursor]);
+  }, [loadingMore, publicCursor, user.id, user.isGuest]);
 
   useEffect(() => {
     if (isAndroidApp) return;
@@ -801,6 +860,87 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (user.isGuest || !user.id) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const channel = client
+      .channel(`report-chat-live:${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "report_chat_messages",
+        },
+        (payload) => {
+          const row = payload.new as Record<string, unknown>;
+          const publicId =
+            typeof row.public_id === "string" ? row.public_id : "";
+          const reportId =
+            typeof row.report_id === "string" ? row.report_id : "";
+          const senderId =
+            typeof row.sender_id === "string" ? row.sender_id : "";
+          const messageId = typeof row.id === "string" ? row.id : "";
+          const report = reportsRef.current.find(
+            (item) =>
+              item.id === publicId || (item.isMine && item.id === reportId),
+          );
+          if (!report || !messageId) return;
+
+          const isNew = !report.messages.some(
+            (message) => message.id === messageId,
+          );
+          void loadReportChatMessages(userRef.current.id, report)
+            .then((messages) => {
+              const incoming = messages.find(
+                (message) => message.id === messageId,
+              );
+              if (!incoming) return;
+              setReports((prev) =>
+                prev.map((item) =>
+                  item.id === report.id
+                    ? {
+                        ...item,
+                        messages: mergeMessages(item.messages, [incoming]),
+                      }
+                    : item,
+                ),
+              );
+              if (
+                isNew &&
+                senderId !== userRef.current.id &&
+                activeChatReportIdRef.current !== report.id
+              ) {
+                setUnreadByReport((prev) => ({
+                  ...prev,
+                  [report.id]: (prev[report.id] ?? 0) + 1,
+                }));
+              }
+            })
+            .catch((err) => {
+              setCloudError(
+                err instanceof Error
+                  ? err.message
+                  : "Could not sync a new chat message.",
+              );
+            });
+        },
+      )
+      .subscribe((status, error) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setCloudError(
+            error?.message || "Live chat updates are temporarily unavailable.",
+          );
+        }
+      });
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [user.id, user.isGuest]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -1265,6 +1405,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       suggestedMeetup?: string | null,
       claimId?: string,
       proofPhotoBlob?: Blob | null,
+      attachmentPhotoBlob?: Blob | null,
     ) => {
       if (!isSupabaseConfigured) {
         throw new Error("Online cloud service is not configured.");
@@ -1275,9 +1416,9 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       const target = reports.find((r) => r.id === reportId);
       if (!target) return;
       const trimmed = text.trim();
-      if (!trimmed && !proofPhotoBlob) return;
+      if (!trimmed && !proofPhotoBlob && !attachmentPhotoBlob) return;
       const finalBody =
-        trimmed || "Shared private ownership proof photo.";
+        trimmed || (proofPhotoBlob ? "Shared private ownership proof photo." : "");
 
       const resolvedClaim = claimId
         ? target.claims?.find((c) => c.id === claimId)
@@ -1360,7 +1501,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // General non-claim conversation (e.g. Lost item report chat)
+      // General conversations use participant-restricted Supabase chat storage.
       setReports((prev) =>
         prev.map((r) =>
           r.id === reportId
@@ -1370,7 +1511,12 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       );
 
       try {
-        const savedMsg = await postChatMessage(reportId, msg);
+        const savedMsg = await postReportChatMessage(
+          user.id,
+          target,
+          msg,
+          attachmentPhotoBlob,
+        );
         setReports((prev) =>
           prev.map((r) =>
             r.id === reportId
@@ -1390,6 +1536,24 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [reports, user],
+  );
+
+  const refreshReportChatMessages = useCallback(
+    async (report: ItemReport) => {
+      if (user.isGuest || !user.id) return;
+      const messages = await loadReportChatMessages(user.id, report);
+      setReports((prev) =>
+        prev.map((item) =>
+          item.id === report.id
+            ? {
+                ...item,
+                messages: mergeMessages(item.messages, messages),
+              }
+            : item,
+        ),
+      );
+    },
+    [user.id, user.isGuest],
   );
 
   const approveClaim = useCallback(
@@ -1768,6 +1932,7 @@ export function RefindProvider({ children }: { children: React.ReactNode }) {
     resolveReport,
     submitVerificationAnswer,
     sendHandoverMessage,
+    refreshReportChatMessages,
     approveClaim,
     rejectClaim,
     resolveClaim,

@@ -35,7 +35,6 @@ import {
 import { DocumentBlurModal } from "@/components/DocumentBlurModal";
 import { FitImage } from "@/components/FitImage";
 import { InteractiveMap } from "@/components/InteractiveMap";
-import { ModalFrame } from "@/components/ModalFrame";
 import { PrivacyProtectionOverlay } from "@/components/PrivacyProtectionOverlay";
 import { useToast } from "@/components/ToastProvider";
 import { useRefind } from "@/context/RefindContext";
@@ -181,26 +180,34 @@ const TIME_PRESETS = [
   { label: "3d ago", fullLabel: "3 days ago", value: 72 },
 ] as const;
 
-export function ReportModal() {
-  const { reportModalOpen, reportModalInitialType, editingReport } =
-    useRefind();
+export function ReportPage() {
+  const {
+    reportModalOpen,
+    reportModalInitialType,
+    editingReport,
+    openReportModal,
+  } = useRefind();
+
+  useEffect(() => {
+    if (!reportModalOpen) openReportModal();
+  }, [openReportModal, reportModalOpen]);
 
   if (!reportModalOpen) return null;
 
-  const modalKey = editingReport
+  const formKey = editingReport
     ? `edit-${editingReport.id}`
     : `new-${reportModalInitialType}`;
 
   return (
-    <ReportModalInner
-      key={modalKey}
+    <ReportPageInner
+      key={formKey}
       initialType={reportModalInitialType}
       editingReport={editingReport}
     />
   );
 }
 
-function ReportModalInner({
+function ReportPageInner({
   initialType,
   editingReport,
 }: {
@@ -294,19 +301,10 @@ function ReportModalInner({
       : "",
   );
   const lastAutoLocationRef = useRef<string>("");
-  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [hoursAgo, setHoursAgo] = useState(2);
 
   useEffect(() => {
-    const el = scrollBodyRef.current;
-    if (!el) return;
-    el.scrollTop = 0;
-    const raf = requestAnimationFrame(() => {
-      if (scrollBodyRef.current) {
-        scrollBodyRef.current.scrollTop = 0;
-      }
-    });
-    return () => cancelAnimationFrame(raf);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }, [step]);
 
   const [verificationQuestion, setVerificationQuestion] = useState(
@@ -961,6 +959,24 @@ function ReportModalInner({
     },
   ] as const;
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || submitting) return;
+      if (categoryPickerOpen) {
+        setCategoryPickerOpen(false);
+        return;
+      }
+      if (editingBlurIdx !== null) {
+        setEditingBlurIdx(null);
+        return;
+      }
+      closeReportModal();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [categoryPickerOpen, closeReportModal, editingBlurIdx, submitting]);
+
   return (
     <>
       {topNotice && (
@@ -981,29 +997,8 @@ function ReportModalInner({
           </button>
         </div>
       )}
-      <ModalFrame
-        open
-        onClose={() => {
-        if (submitting) return;
-        if (categoryPickerOpen) {
-          setCategoryPickerOpen(false);
-          return;
-        }
-        if (editingBlurIdx !== null) {
-          setEditingBlurIdx(null);
-          return;
-        }
-        closeReportModal();
-      }}
-      ariaLabel={
-        editingReport
-          ? `Edit ${editingReport.caseCode}`
-          : "Report Lost or Found Item"
-      }
-      maxWidthClassName="max-w-lg sm:max-w-xl"
-      roundedClassName="rounded-[28px]"
-    >
-      <div className="relative flex max-h-[90vh] flex-col bg-white dark:bg-[#151A1A]">
+      <div className="min-h-[100dvh] bg-[#F5F6F4] dark:bg-[#0E1111]">
+        <div className="mx-auto flex min-h-[100dvh] w-full max-w-3xl flex-col border-x border-[#E8E8E2] bg-white shadow-sm dark:border-[#272F2F] dark:bg-[#151A1A] sm:my-8 sm:min-h-[calc(100dvh-4rem)] sm:rounded-[28px] sm:border sm:shadow-xl">
         {/* Clean Header */}
         <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-3.5 sm:px-7 sm:pt-6">
           <div className="min-w-0">
@@ -1020,14 +1015,14 @@ function ReportModalInner({
                 </>
               )}
             </div>
-            <h2 className="mt-0.5 text-[24px] font-extrabold leading-tight tracking-[-0.03em] text-[#0F172A] sm:text-[26px] dark:text-white">
+            <h1 className="mt-0.5 text-[24px] font-extrabold leading-tight tracking-[-0.03em] text-[#0F172A] sm:text-[26px] dark:text-white">
               {editingReport ? "Update report" : "Report an item"}
-            </h2>
+            </h1>
           </div>
 
           <button
             type="button"
-            aria-label="Close report modal"
+            aria-label="Leave report form"
             onClick={closeReportModal}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-[#1D2424] dark:hover:text-white"
           >
@@ -1134,8 +1129,7 @@ function ReportModalInner({
 
         {/* Scrollable Step Body */}
         <div
-          ref={scrollBodyRef}
-          className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-7"
+          className="flex-1 space-y-4 px-5 py-4 sm:px-7"
         >
           {user.isGuest && (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0F766E]/20 bg-[#E6F4F1]/70 px-4 py-3 text-xs text-[#0F766E] dark:border-teal-900/50 dark:bg-[#0B2E2B] dark:text-teal-200">
@@ -2152,7 +2146,7 @@ function ReportModalInner({
         </div>
 
         {/* Sticky Footer Actions */}
-        <div className="flex items-center gap-2.5 bg-white px-5 pt-2 pb-5 sm:px-7 sm:pb-6 dark:bg-[#151A1A]">
+        <div className="sticky bottom-0 z-10 flex items-center gap-2.5 border-t border-[#E8E8E2] bg-white/95 px-5 pt-3 pb-5 backdrop-blur sm:px-7 sm:pb-6 dark:border-[#272F2F] dark:bg-[#151A1A]/95">
           {step > 0 && (
             <button
               type="button"
@@ -2310,7 +2304,7 @@ function ReportModalInner({
           setCategory(nextCat);
         }}
       />
-      </ModalFrame>
+      </div>
     </>
   );
 }

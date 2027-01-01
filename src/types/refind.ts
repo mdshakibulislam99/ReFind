@@ -102,6 +102,8 @@ export interface HandoverMessage {
   suggestedMeetup?: string | null;
   proofPhotoUrl?: string | null;
   proofPhotoPath?: string | null;
+  attachmentPhotoUrl?: string | null;
+  attachmentPhotoPath?: string | null;
 }
 
 export interface ReportClaim {

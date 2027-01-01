@@ -1210,6 +1210,228 @@ export async function verifyCompositeWithAi(params: {
   return parseAiVerdict(payload);
 }
 
+export interface ReportChatThread {
+  publicId: string;
+  reportId: string;
+  reportOwnerId: string;
+  messages: HandoverMessage[];
+}
+
+function reportChatPublicId(report: ItemReport, userId: string): string {
+  return report.isMine ? `cloud-${userId}-${report.id}` : report.id;
+}
+
+async function normalizeReportChatMessages(
+  rows: Array<Record<string, unknown>>,
+  userId: string,
+): Promise<HandoverMessage[]> {
+  const photoPaths = Array.from(
+    new Set(
+      rows.flatMap((row) =>
+        typeof row.attachment_photo_path === "string"
+          ? [row.attachment_photo_path]
+          : [],
+      ),
+    ),
+  );
+  const photoUrls = new Map<string, string>();
+
+  if (photoPaths.length > 0) {
+    const client = getSupabaseClient();
+    if (!client) throw new Error("Online cloud service is not configured.");
+    const { data, error } = await client.storage
+      .from("report-photos")
+      .createSignedUrls(photoPaths, 3600);
+    if (error) {
+      throw new Error(`Could not load chat photos: ${error.message}`);
+    }
+    for (const photo of data ?? []) {
+      if (photo.path && photo.signedUrl) {
+        photoUrls.set(photo.path, photo.signedUrl);
+      }
+    }
+  }
+
+  return rows.map((row) => {
+    const photoPath =
+      typeof row.attachment_photo_path === "string"
+        ? row.attachment_photo_path
+        : null;
+    return {
+      id: typeof row.id === "string" ? row.id : "",
+      senderName:
+        row.sender_id === userId
+          ? "You"
+          : typeof row.sender_name === "string"
+            ? row.sender_name
+            : "Community Member",
+      senderId: typeof row.sender_id === "string" ? row.sender_id : "",
+      senderRole:
+        row.sender_role === "owner" || row.sender_role === "member"
+          ? row.sender_role
+          : undefined,
+      text: typeof row.body === "string" ? row.body : "",
+      timestamp:
+        typeof row.created_at === "string"
+          ? row.created_at
+          : new Date().toISOString(),
+      isVerificationAnswer: false,
+      suggestedMeetup:
+        typeof row.suggested_meetup === "string"
+          ? row.suggested_meetup
+          : null,
+      attachmentPhotoPath: photoPath,
+      attachmentPhotoUrl: photoPath ? (photoUrls.get(photoPath) ?? null) : null,
+    };
+  });
+}
+
+export async function loadReportChatThreads(
+  userId: string,
+): Promise<ReportChatThread[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data, error } = await client
+    .from("report_chat_messages")
+    .select(
+      "id, public_id, report_id, report_owner_id, sender_id, sender_name, sender_role, body, suggested_meetup, attachment_photo_path, created_at",
+    )
+    .order("created_at", { ascending: true })
+    .limit(5000);
+  if (error) throw new Error(`Could not load chat messages: ${error.message}`);
+
+  const rows = (data ?? []) as Array<Record<string, unknown>>;
+  const messages = await normalizeReportChatMessages(rows, userId);
+  const threadsByPublicId = new Map<string, ReportChatThread>();
+
+  rows.forEach((row, index) => {
+    const publicId = typeof row.public_id === "string" ? row.public_id : "";
+    if (!publicId) return;
+    let thread = threadsByPublicId.get(publicId);
+    if (!thread) {
+      thread = {
+        publicId,
+        reportId: typeof row.report_id === "string" ? row.report_id : "",
+        reportOwnerId:
+          typeof row.report_owner_id === "string" ? row.report_owner_id : "",
+        messages: [],
+      };
+      threadsByPublicId.set(publicId, thread);
+    }
+    thread.messages.push(messages[index]);
+  });
+
+  return Array.from(threadsByPublicId.values());
+}
+
+export async function loadReportChatMessages(
+  userId: string,
+  report: ItemReport,
+): Promise<HandoverMessage[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data, error } = await client
+    .from("report_chat_messages")
+    .select(
+      "id, public_id, report_id, report_owner_id, sender_id, sender_name, sender_role, body, suggested_meetup, attachment_photo_path, created_at",
+    )
+    .eq("public_id", reportChatPublicId(report, userId))
+    .order("created_at", { ascending: true })
+    .limit(500);
+  if (error) throw new Error(`Could not load chat messages: ${error.message}`);
+  return normalizeReportChatMessages(
+    (data ?? []) as Array<Record<string, unknown>>,
+    userId,
+  );
+}
+
+export async function postReportChatMessage(
+  userId: string,
+  report: ItemReport,
+  message: HandoverMessage,
+  photoBlob?: Blob | null,
+): Promise<HandoverMessage> {
+  const client = getSupabaseClient();
+  if (!client) throw new Error("Online cloud service is not configured.");
+
+  const { data: sessionData, error: sessionError } =
+    await client.auth.getSession();
+  if (sessionError) throw new Error(sessionError.message);
+  const sessionUser = sessionData.session?.user;
+  if (!sessionUser || sessionUser.id !== userId || sessionUser.is_anonymous) {
+    throw new Error("Sign in to send chat messages.");
+  }
+
+  let photoPath: string | null = null;
+  if (photoBlob) {
+    if (photoBlob.size > 6 * 1024 * 1024) {
+      throw new Error("Chat photo exceeds the 6 MB storage limit.");
+    }
+    const extension =
+      photoBlob.type === "image/png"
+        ? "png"
+        : photoBlob.type === "image/webp"
+          ? "webp"
+          : photoBlob.type === "image/jpeg"
+            ? "jpg"
+            : null;
+    if (!extension) {
+      throw new Error("Chat photos must be JPEG, PNG, or WebP.");
+    }
+    photoPath = `${userId}/chat/${message.id}.${extension}`;
+    const { error: uploadError } = await client.storage
+      .from("report-photos")
+      .upload(photoPath, photoBlob, {
+        contentType: photoBlob.type,
+        upsert: false,
+      });
+    if (uploadError) {
+      throw new Error(`Chat photo upload failed: ${uploadError.message}`);
+    }
+  }
+
+  const { data, error } = await client.rpc("post_report_chat_message", {
+    p_public_id: reportChatPublicId(report, userId),
+    p_message_id: message.id,
+    p_body: message.text,
+    p_suggested_meetup: message.suggestedMeetup ?? null,
+    p_attachment_photo_path: photoPath,
+  });
+  if (error) {
+    if (photoPath) {
+      const { error: cleanupError } = await client.storage
+        .from("report-photos")
+        .remove([photoPath]);
+      if (cleanupError) {
+        throw new Error(
+          `${error.message} The uploaded photo could not be cleaned up: ${cleanupError.message}`,
+        );
+      }
+    }
+    throw new Error(error.message);
+  }
+
+  const savedRow = Array.isArray(data)
+    ? (data[0] as Record<string, unknown> | undefined)
+    : (data as Record<string, unknown> | null);
+  if (!savedRow) {
+    if (photoPath) {
+      const { error: cleanupError } = await client.storage
+        .from("report-photos")
+        .remove([photoPath]);
+      if (cleanupError) {
+        throw new Error(
+          `Chat message was not returned and the uploaded photo could not be cleaned up: ${cleanupError.message}`,
+        );
+      }
+    }
+    throw new Error("Chat message was not saved.");
+  }
+
+  const [savedMessage] = await normalizeReportChatMessages([savedRow], userId);
+  return savedMessage;
+}
+
 export async function syncClaimMutation(params: {
   userId: string;
   report: ItemReport;
