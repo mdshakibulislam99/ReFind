@@ -2,12 +2,14 @@ import { BrandLogo } from "@/components/BrandLogo";
 import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
+  ArrowRight,
   Bell,
   Compass,
   MessageSquare,
   Moon,
   Plus,
   ScanSearch,
+  ShieldCheck,
   Sun,
   User,
 } from "lucide-react";
@@ -27,6 +29,15 @@ const MOBILE_NAV_ITEMS = [
   { href: "/messages", mobileLabel: "Messages", icon: MessageSquare },
   { href: "/me", mobileLabel: "Me", icon: User },
 ];
+
+interface PendingClaimNotification {
+  key: string;
+  reportId: string;
+  claimId?: string;
+  title: string;
+  claimantName: string | null;
+  verifiedByClaimant: boolean;
+}
 
 export function Navbar() {
   const { pathname } = useLocation();
@@ -55,13 +66,7 @@ export function Navbar() {
   };
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const pendingClaimItems: Array<{
-    key: string;
-    reportId: string;
-    claimId?: string;
-    title: string;
-    claimantName: string | null;
-  }> = reports.flatMap((r) => {
+  const pendingClaimItems = reports.flatMap<PendingClaimNotification>((r) => {
     if (!r.isMine) return [];
     if (r.claims && r.claims.length > 0) {
       return r.claims
@@ -69,9 +74,10 @@ export function Navbar() {
         .map((c) => ({
           key: `claim-${r.id}-${c.id}`,
           reportId: r.id,
-          claimId: c.id as string | undefined,
+          claimId: c.id,
           title: r.title,
-          claimantName: c.claimantName as string | null,
+          claimantName: c.claimantName || null,
+          verifiedByClaimant: c.verifiedByClaimant === true,
         }));
     }
     if (r.claimStatus === "pending") {
@@ -79,9 +85,9 @@ export function Navbar() {
         {
           key: `claim-${r.id}`,
           reportId: r.id,
-          claimId: undefined as string | undefined,
           title: r.title,
-          claimantName: null as string | null,
+          claimantName: null,
+          verifiedByClaimant: false,
         },
       ];
     }
@@ -218,16 +224,43 @@ export function Navbar() {
                               : `/cases/${encodeURIComponent(item.reportId)}`
                           }
                           onClick={() => setNotifOpen(false)}
-                          className="block rounded-xl border border-[#C2410C]/20 bg-[#FFF1EB] p-2.5 text-xs hover:bg-[#FFE6DB] dark:border-orange-900/50 dark:bg-[#2E160B]"
+                          className="group flex gap-3 rounded-xl border border-[#E4E1D8] bg-white p-3 transition hover:border-[#F2B8A4] hover:bg-[#FFFAF8] dark:border-[#272F2F] dark:bg-[#151A1A] dark:hover:border-orange-900/70 dark:hover:bg-[#211713]"
                         >
-                          <p className="font-semibold text-[#9A3412] dark:text-orange-200">
-                            {item.claimantName
-                              ? `${item.claimantName} claimed ${item.title}`
-                              : `Pending claim on ${item.title}`}
-                          </p>
-                          <p className="mt-0.5 text-[#C2410C] dark:text-orange-300">
-                            Review their verification answer and proof.
-                          </p>
+                          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFF1EB] text-[#C2410C] dark:bg-[#2E160B] dark:text-orange-300">
+                            <ShieldCheck className="h-5 w-5" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#C2410C] dark:text-orange-300">
+                                Claim request
+                              </span>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  item.verifiedByClaimant
+                                    ? "bg-[#E6F4F1] text-[#0F766E] dark:bg-[#0B2E2B] dark:text-teal-300"
+                                    : "bg-[#FFF1EB] text-[#9A3412] dark:bg-[#2E160B] dark:text-orange-200"
+                                }`}
+                              >
+                                {item.verifiedByClaimant
+                                  ? "Ready to review"
+                                  : "Awaiting answer"}
+                              </span>
+                            </span>
+                            <span className="mt-1 block text-sm font-semibold leading-snug text-[#18181B] dark:text-white">
+                              {item.claimantName
+                                ? `${item.claimantName} wants to claim ${item.title}`
+                                : `Claim request for ${item.title}`}
+                            </span>
+                            <span className="mt-1 block text-xs leading-relaxed text-[#71717A] dark:text-zinc-400">
+                              {item.verifiedByClaimant
+                                ? "Review their ownership answer and proof."
+                                : "The claimant needs to answer the ownership question."}
+                            </span>
+                            <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] transition group-hover:gap-1.5 dark:text-teal-400">
+                              Open claim
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </span>
+                          </span>
                         </Link>
                       ))}
 

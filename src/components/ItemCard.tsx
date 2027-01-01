@@ -63,7 +63,8 @@ export function ItemCard({
   }
 
   const locationText = formatReportLocation(report);
-  const metaLine = `${categoryLabel(report.category)} · ${report.colorName} · ${locationText}`;
+  const colorLabel = report.colorName || "Color not specified";
+  const metaLine = `${categoryLabel(report.category)} · ${colorLabel} · ${locationText}`;
 
   if (variant === "compact") {
     const content = (

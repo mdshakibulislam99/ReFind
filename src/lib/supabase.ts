@@ -579,14 +579,83 @@ export async function loadAccountWorkspace(user: User): Promise<{
     messagesByClaim.set(cid, list);
   }
 
+  const claimedSummaries = Array.isArray(claimedSummariesRes?.data)
+    ? (claimedSummariesRes.data as Array<Record<string, unknown>>)
+    : [];
+  const claimedPhotosByReport = new Map<
+    string,
+    Array<{ label: string; storagePath: string }>
+  >();
+  const claimedPhotoPaths = new Set<string>();
+
+  for (const summary of claimedSummaries) {
+    const publicId =
+      typeof summary.public_id === "string" ? summary.public_id : "";
+    const ownerId =
+      typeof summary.report_owner_id === "string"
+        ? summary.report_owner_id
+        : "";
+    const reportId =
+      typeof summary.report_id === "string" ? summary.report_id : "";
+    if (!publicId || !ownerId || !reportId || !Array.isArray(summary.photos)) {
+      continue;
+    }
+
+    const pathPrefix = `${ownerId}/${reportId}/`;
+    const photos = summary.photos.flatMap((photo) => {
+      if (typeof photo !== "object" || photo === null) return [];
+      const photoRecord = photo as Record<string, unknown>;
+      const path = photoRecord.storagePath;
+      if (typeof path !== "string" || !path.startsWith(pathPrefix)) return [];
+      claimedPhotoPaths.add(path);
+      return [
+        {
+          label:
+            typeof photoRecord.label === "string"
+              ? photoRecord.label
+              : "Item photo",
+          storagePath: path,
+        },
+      ];
+    });
+    claimedPhotosByReport.set(publicId, photos);
+  }
+
+  const claimedPhotoUrls = new Map<string, string>();
+  if (claimedPhotoPaths.size > 0) {
+    const paths = Array.from(claimedPhotoPaths);
+    const { data: signedPhotos } = await client.storage
+      .from("report-photos")
+      .createSignedUrls(paths, 3600);
+
+    for (const photo of signedPhotos ?? []) {
+      if (photo.path && photo.signedUrl) {
+        claimedPhotoUrls.set(photo.path, photo.signedUrl);
+      }
+    }
+
+    const unsignedPaths = paths.filter((path) => !claimedPhotoUrls.has(path));
+    await Promise.all(
+      unsignedPaths.map(async (path) => {
+        const { data, error } = await client.storage
+          .from("report-photos")
+          .createSignedUrl(path, 3600);
+        if (error) {
+          console.error(
+            `Could not sign claimed item photo: ${error.message}`,
+          );
+          return;
+        }
+        if (data?.signedUrl) claimedPhotoUrls.set(path, data.signedUrl);
+      }),
+    );
+  }
+
   const byId = new Map<string, ItemReport>();
   for (const r of [...myReports, ...publicReports]) {
     byId.set(r.id, r);
   }
 
-  const claimedSummaries = Array.isArray(claimedSummariesRes?.data)
-    ? (claimedSummariesRes.data as Array<Record<string, unknown>>)
-    : [];
   for (const summary of claimedSummaries) {
     const pubId = typeof summary.public_id === "string" ? summary.public_id : "";
     if (!pubId || byId.has(pubId)) continue;
@@ -603,7 +672,10 @@ export async function loadAccountWorkspace(user: User): Promise<{
           colorName: summary.color_name,
           brand: summary.brand,
           description: summary.description,
-          photos: [],
+          photos: (claimedPhotosByReport.get(pubId) ?? []).map((photo) => ({
+            ...photo,
+            remoteUrl: claimedPhotoUrls.get(photo.storagePath),
+          })),
           occurredAt: summary.occurred_at,
           createdAt: summary.created_at,
           locationNote: "Handed over",
@@ -1178,7 +1250,7 @@ export async function syncClaimMutation(params: {
   } = params;
   let claimId = params.claimId || claimIdsByReport.get(report.id);
 
-  if (!claimId && !report.isMine) {
+  if ((!claimId || action === "verify") && !report.isMine) {
     const { data, error } = await client.rpc("create_report_claim", {
       p_public_id: report.id,
     });

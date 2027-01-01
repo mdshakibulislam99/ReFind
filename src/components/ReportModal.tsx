@@ -229,9 +229,7 @@ function ReportModalInner({
   const [category, setCategory] = useState<ItemCategory | null>(
     editingReport?.category ?? null,
   );
-  const [colorName, setColorName] = useState(
-    editingReport?.colorName ?? "Black",
-  );
+  const [colorName, setColorName] = useState(editingReport?.colorName ?? "");
   const [brand, setBrand] = useState(
     editingReport && editingReport.brand !== "Unbranded"
       ? editingReport.brand
@@ -846,7 +844,7 @@ function ReportModalInner({
       setPublishProgress((prev) => Math.max(prev, didBlur ? 64 : 8));
       setBlurProgress(null);
 
-      const colorMeta = findItemColor(colorName);
+      const colorMeta = colorName ? findItemColor(colorName) : null;
       const nowIso = new Date().toISOString();
       const occurredIso =
         editingReport?.occurredAt ??
@@ -865,14 +863,14 @@ function ReportModalInner({
         status: editingReport?.status ?? "open",
         title: title.trim(),
         category,
-        colorName: colorMeta.name,
-        colorValue: colorMeta.argb,
+        colorName,
+        colorValue: colorMeta?.argb ?? 0,
         brand: brand.trim() || "Unbranded",
         description: description.trim(),
         photos: finalPhotos,
         visualTags: [
           category,
-          colorMeta.name.toLowerCase(),
+          ...(colorName ? [colorName.toLowerCase()] : []),
           ...(brand.trim() ? [brand.trim().toLowerCase()] : []),
         ],
         buildingId: "custom-location",
@@ -1476,10 +1474,24 @@ function ReportModalInner({
                 <div>
                   <div className="mb-2 flex items-center justify-between text-xs">
                     <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-zinc-100">
-                      Primary color
+                      Primary color{" "}
+                      <span className="font-normal text-zinc-500">
+                        (optional)
+                      </span>
                     </span>
-                    <span className="font-medium text-zinc-500 dark:text-zinc-400">
-                      {colorName}
+                    <span className="flex items-center gap-2">
+                      <span className="font-medium text-zinc-500 dark:text-zinc-400">
+                        {colorName || "Not specified"}
+                      </span>
+                      {colorName && (
+                        <button
+                          type="button"
+                          onClick={() => setColorName("")}
+                          className="font-semibold text-[#0F766E] hover:underline dark:text-teal-400"
+                        >
+                          Clear
+                        </button>
+                      )}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1493,7 +1505,7 @@ function ReportModalInner({
                           title={c.name}
                           aria-label={`Select color ${c.name}`}
                           aria-pressed={active}
-                          className={`group flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                          className={`group flex h-8 w-8 items-center justify-center rounded-xl border transition ${
                             active
                               ? isLost
                                 ? "border-zinc-900 ring-2 ring-[#D44800]/35 dark:border-white dark:ring-orange-400/40"
@@ -1502,7 +1514,7 @@ function ReportModalInner({
                           }`}
                         >
                           <span
-                            className="flex h-6 w-6 items-center justify-center rounded-full border border-black/15"
+                            className="flex h-6 w-6 items-center justify-center rounded-lg border border-black/15"
                             style={{ backgroundColor: c.hex }}
                           >
                             {active && (
@@ -2076,7 +2088,7 @@ function ReportModalInner({
                       </span>
                       <span className="text-zinc-300 dark:text-zinc-600">·</span>
                       <span className="text-zinc-500 dark:text-zinc-400">
-                        {colorName}
+                        {colorName || "Color not specified"}
                       </span>
                     </div>
                     <p className="mt-0.5 truncate text-sm font-bold text-zinc-900 dark:text-white">

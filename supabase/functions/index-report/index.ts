@@ -59,7 +59,7 @@ Deno.serve(async (request: Request) => {
     }
     const title = readRequiredString(report.title, "report.title", 200);
     const category = readRequiredString(report.category, "report.category", 80);
-    const colorName = readRequiredString(report.colorName, "report.colorName", 80);
+    const colorName = optionalString(report.colorName, 80);
     const brand = optionalString(report.brand, 120);
     const description = optionalString(report.description, 1000);
     const buildingId = optionalString(report.buildingId, 120);

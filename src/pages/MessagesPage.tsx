@@ -14,6 +14,7 @@ import {
   Package,
   QrCode,
   Search,
+  ShieldCheck,
   X,
   XCircle,
   ZoomIn,
@@ -251,6 +252,25 @@ export function MessagesPage() {
         (c) => c.status === "approved" && c.id !== activeClaim.id,
       ),
   );
+  const needsClaimVerification = Boolean(
+    activeReport &&
+      activeClaim &&
+      !activeReport.isMine &&
+      activeReport.type === "found" &&
+      activeReport.status === "open" &&
+      activeClaim.claimantId === user.id &&
+      activeClaim.status === "pending" &&
+      !activeClaim.verifiedByClaimant,
+  );
+  const canResubmitClaim = Boolean(
+    activeReport &&
+      activeClaim &&
+      !activeReport.isMine &&
+      activeReport.type === "found" &&
+      activeReport.status === "open" &&
+      activeClaim.claimantId === user.id &&
+      activeClaim.status === "rejected",
+  );
 
   const isCounterpartOnline = useMemo(() => {
     if (!activeReport) return false;
@@ -320,16 +340,55 @@ export function MessagesPage() {
               <ZoomIn className="h-3 w-3" />
             </button>
           )}
+          {activeClaim.status === "pending" &&
+            !activeClaim.verifiedByClaimant && (
+              <span className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                {activeReport.isMine
+                  ? "Waiting for claimant to answer the verification question"
+                  : "Answer the finder’s question before your claim can be reviewed"}
+              </span>
+            )}
+          {canResubmitClaim && (
+            <span className="text-[11px] text-[#71717A] dark:text-zinc-400">
+              Your claim was rejected. You can revise your answer and reapply.
+            </span>
+          )}
+          {!activeReport.isMine &&
+            activeClaim.claimantId === user.id &&
+            activeClaim.status === "rejected" &&
+            activeReport.status !== "open" && (
+              <span className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                This item has been marked as claimed; reapplications are closed.
+              </span>
+            )}
         </div>
+
+        {(needsClaimVerification || canResubmitClaim) && (
+          <Link
+            to={`/cases/${encodeURIComponent(activeReport.id)}?claimAction=verify`}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#0D5E57]"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>
+              {canResubmitClaim ? "Reapply claim" : "Answer claim question"}
+            </span>
+          </Link>
+        )}
 
         {activeReport.isMine && activeClaim.status === "pending" && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={busyClaimAction !== null || anotherClaimApproved}
+              disabled={
+                busyClaimAction !== null ||
+                anotherClaimApproved ||
+                !activeClaim.verifiedByClaimant
+              }
               title={
                 anotherClaimApproved
                   ? "Another claim is already approved for pickup"
+                  : !activeClaim.verifiedByClaimant
+                    ? "The claimant must answer the verification question first."
                   : undefined
               }
               onClick={async () => {

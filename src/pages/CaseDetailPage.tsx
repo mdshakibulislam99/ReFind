@@ -1,6 +1,6 @@
 import { isAndroidApp } from "@/lib/runtime";
 import React, { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -67,6 +67,7 @@ function useIsDesktop(): boolean {
 export function CaseDetailPage() {
   const params = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
   const reportId = decodeURIComponent(params.id ?? "");
 
@@ -122,6 +123,41 @@ export function CaseDetailPage() {
   const [claimModalOpen, setClaimModalOpen] = useState(false);
   const isDesktop = useIsDesktop();
 
+  useEffect(() => {
+    if (!report || searchParams.get("claimAction") !== "verify") return;
+    const existingClaim = report.claims?.find(
+      (claim) => claim.claimantId === user.id,
+    );
+    const canSubmitClaim =
+      !existingClaim ||
+      existingClaim.status === "rejected" ||
+      (existingClaim.status === "pending" &&
+        !existingClaim.verifiedByClaimant);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("claimAction");
+        return next;
+      },
+      { replace: true },
+    );
+    if (
+      !report.isMine &&
+      report.type === "found" &&
+      report.status === "open" &&
+      canSubmitClaim
+    ) {
+      setClaimModalOpen(true);
+    } else {
+      showToast(
+        report.status !== "open"
+          ? "This item is no longer available for claims."
+          : "This claim is no longer accepting a response.",
+        "info",
+      );
+    }
+  }, [report, searchParams, setSearchParams, showToast, user.id]);
+
   if (loading && !report) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 py-24 text-[#71717A]">
@@ -172,6 +208,23 @@ export function CaseDetailPage() {
     !report.isMine && !user.isGuest
       ? (claims.find((c) => c.claimantId === user.id) ?? claims[0] ?? null)
       : null;
+  const needsClaimAnswer =
+    myClaim !== null &&
+    myClaim.status === "pending" &&
+    !myClaim.verifiedByClaimant;
+  const needsClaimResubmission =
+    myClaim?.status === "rejected" && report.status === "open";
+  const claimCtaLabel = needsClaimResubmission
+    ? "Reapply Claim"
+    : needsClaimAnswer
+      ? "Answer Claim Question"
+      : report.verifiedByCurrentUser
+        ? report.type === "lost"
+          ? "Match Sent"
+          : "Claim Submitted"
+        : report.type === "lost"
+          ? "I Found This"
+          : "Claim Item";
 
   const showOwnerHandoverCard =
     (report.isMine &&
@@ -241,7 +294,10 @@ export function CaseDetailPage() {
       showToast("Please sign in to claim this item.", "info");
       return;
     }
-    if (report!.verifiedByCurrentUser || myClaim) {
+    if (
+      myClaim?.status !== "rejected" &&
+      (report!.verifiedByCurrentUser || myClaim?.verifiedByClaimant)
+    ) {
       navigate(
         myClaim
           ? `/messages/${encodeURIComponent(report!.id)}?claimId=${encodeURIComponent(myClaim.id)}`
@@ -328,7 +384,11 @@ export function CaseDetailPage() {
       setClaimProof(null);
       setClaimModalOpen(false);
       showToast("Private claim & proof sent to finder", "success");
-      navigate(`/messages/${encodeURIComponent(report!.id)}`);
+      navigate(
+        myClaim
+          ? `/messages/${encodeURIComponent(report!.id)}?claimId=${encodeURIComponent(myClaim.id)}`
+          : `/messages/${encodeURIComponent(report!.id)}`,
+      );
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "Could not submit answer.",
@@ -575,7 +635,8 @@ export function CaseDetailPage() {
                     {report.title}
                   </h1>
                   <p className="mt-1 text-sm text-[#52525B] dark:text-zinc-400">
-                    {categoryLabel(report.category)} · {report.colorName} ·{" "}
+                    {categoryLabel(report.category)} ·{" "}
+                    {report.colorName || "Color not specified"} ·{" "}
                     {report.brand || "Unbranded"}
                   </p>
                 </div>
@@ -677,15 +738,7 @@ export function CaseDetailPage() {
                       }`}
                     >
                       <ShieldCheck className="h-4 w-4 shrink-0" />
-                      <span>
-                        {report.verifiedByCurrentUser
-                          ? report.type === "lost"
-                            ? "Match Sent"
-                            : "Claim Submitted"
-                          : report.type === "lost"
-                            ? "I Found This"
-                            : "Claim Item"}
-                      </span>
+                      <span>{claimCtaLabel}</span>
                     </button>
                   ) : null}
 
@@ -902,53 +955,67 @@ export function CaseDetailPage() {
                               )}
 
                               {claim.status === "pending" && (
-                                <div className="flex flex-wrap gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      busyAction !== null || anotherApproved
-                                    }
-                                    onClick={async () => {
-                                      setBusyAction(`approve-${claim.id}`);
-                                      try {
-                                        await approveClaim(report.id, claim.id);
-                                        showToast(
-                                          `Approved ${claim.claimantName || "claim"} & issued handover pass`,
-                                          "success",
-                                        );
-                                      } catch (err) {
-                                        showToast(
-                                          err instanceof Error
-                                            ? err.message
-                                            : "Approval failed.",
-                                          "error",
-                                        );
-                                      } finally {
-                                        setBusyAction(null);
+                                <div className="space-y-2">
+                                  {!claim.verifiedByClaimant && (
+                                    <p className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                                      Waiting for the claimant to answer the verification question.
+                                    </p>
+                                  )}
+                                  <div className="flex flex-wrap gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        busyAction !== null ||
+                                        anotherApproved ||
+                                        !claim.verifiedByClaimant
                                       }
-                                    }}
-                                    className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] disabled:cursor-not-allowed disabled:opacity-50"
-                                  >
-                                    <CheckCircle2 className="h-3.5 w-3.5" />
-                                    Approve &amp; Issue Code
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    onClick={async () => {
-                                      setBusyAction(`reject-${claim.id}`);
-                                      try {
-                                        await rejectClaim(report.id, claim.id);
-                                        showToast("Claim rejected", "info");
-                                      } finally {
-                                        setBusyAction(null);
+                                      title={
+                                        !claim.verifiedByClaimant
+                                          ? "The claimant must answer the verification question first."
+                                          : undefined
                                       }
-                                    }}
-                                    className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#C2410C]/30 px-3 py-2 text-xs font-semibold text-[#C2410C] transition hover:bg-[#FFF1EB] dark:border-orange-900/50 dark:text-orange-400"
-                                  >
-                                    <XCircle className="h-3.5 w-3.5" />
-                                    Reject
-                                  </button>
+                                      onClick={async () => {
+                                        setBusyAction(`approve-${claim.id}`);
+                                        try {
+                                          await approveClaim(report.id, claim.id);
+                                          showToast(
+                                            `Approved ${claim.claimantName || "claim"} & issued handover pass`,
+                                            "success",
+                                          );
+                                        } catch (err) {
+                                          showToast(
+                                            err instanceof Error
+                                              ? err.message
+                                              : "Approval failed.",
+                                            "error",
+                                          );
+                                        } finally {
+                                          setBusyAction(null);
+                                        }
+                                      }}
+                                      className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#0F766E] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57] disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                      <CheckCircle2 className="h-3.5 w-3.5" />
+                                      Approve &amp; Issue Code
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={async () => {
+                                        setBusyAction(`reject-${claim.id}`);
+                                        try {
+                                          await rejectClaim(report.id, claim.id);
+                                          showToast("Claim rejected", "info");
+                                        } finally {
+                                          setBusyAction(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#C2410C]/30 px-3 py-2 text-xs font-semibold text-[#C2410C] transition hover:bg-[#FFF1EB] dark:border-orange-900/50 dark:text-orange-400"
+                                    >
+                                      <XCircle className="h-3.5 w-3.5" />
+                                      Reject
+                                    </button>
+                                  </div>
                                 </div>
                               )}
 
@@ -1036,6 +1103,29 @@ export function CaseDetailPage() {
                             Show QR
                           </button>
                         </div>
+                      )}
+                      {needsClaimAnswer && (
+                        <p className="mt-2 text-xs leading-relaxed text-[#71717A] dark:text-zinc-400">
+                          Answer the finder&apos;s question before your claim can
+                          be reviewed.
+                        </p>
+                      )}
+                      {myClaim.status === "rejected" &&
+                        report.status !== "open" && (
+                          <p className="mt-2 text-xs leading-relaxed text-[#71717A] dark:text-zinc-400">
+                            You can no longer reapply because this item has
+                            been marked as claimed.
+                          </p>
+                        )}
+                      {needsClaimResubmission && (
+                        <button
+                          type="button"
+                          onClick={handleOpenClaimFlow}
+                          className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0D5E57]"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          Reapply Claim
+                        </button>
                       )}
                       <Link
                         to={`/messages/${encodeURIComponent(report.id)}?claimId=${encodeURIComponent(myClaim.id)}`}
@@ -1179,7 +1269,8 @@ export function CaseDetailPage() {
                       {report.title}
                     </h1>
                     <p className="mt-1 text-sm text-[#52525B] dark:text-zinc-400">
-                      {categoryLabel(report.category)} · {report.colorName} ·{" "}
+                      {categoryLabel(report.category)} ·{" "}
+                      {report.colorName || "Color not specified"} ·{" "}
                       {report.brand || "Unbranded"}
                     </p>
                   </div>
@@ -1442,6 +1533,11 @@ export function CaseDetailPage() {
 
                             {claim.status === "pending" && (
                               <div className="space-y-2">
+                                {!claim.verifiedByClaimant && (
+                                  <p className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                                    Waiting for the claimant to answer the verification question.
+                                  </p>
+                                )}
                                 {anotherApproved && (
                                   <p className="text-[11px] text-[#71717A] dark:text-zinc-400">
                                     Another claim is already approved for pickup.
@@ -1451,7 +1547,14 @@ export function CaseDetailPage() {
                                   <button
                                     type="button"
                                     disabled={
-                                      busyAction !== null || anotherApproved
+                                      busyAction !== null ||
+                                      anotherApproved ||
+                                      !claim.verifiedByClaimant
+                                    }
+                                    title={
+                                      !claim.verifiedByClaimant
+                                        ? "The claimant must answer the verification question first."
+                                        : undefined
                                     }
                                     onClick={async () => {
                                       setBusyAction(`approve-${claim.id}`);
@@ -1857,15 +1960,7 @@ export function CaseDetailPage() {
                 }`}
               >
                 <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>
-                  {report.verifiedByCurrentUser
-                    ? report.type === "lost"
-                      ? "Match Sent"
-                      : "Claim Submitted"
-                    : report.type === "lost"
-                      ? "I Found This"
-                      : "Claim Item"}
-                </span>
+                <span>{claimCtaLabel}</span>
               </button>
             ) : null}
 
@@ -2026,6 +2121,8 @@ export function CaseDetailPage() {
             <h3 className="font-heading text-base font-bold text-[#18181B] dark:text-white">
               {report.type === "lost"
                 ? "Report Found Match"
+              : needsClaimResubmission
+                ? "Reapply Claim"
                 : "Apply to Claim Item"}
             </h3>
           </div>
@@ -2175,7 +2272,9 @@ export function CaseDetailPage() {
             <span>
               {report.type === "lost"
                 ? "Send Match & Open Inbox"
-                : "Submit Claim & Open Inbox"}
+                : needsClaimResubmission
+                  ? "Reapply Claim & Open Inbox"
+                  : "Submit Claim & Open Inbox"}
             </span>
           </button>
         </form>

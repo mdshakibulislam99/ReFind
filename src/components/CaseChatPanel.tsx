@@ -596,6 +596,12 @@ export function CaseChatPanel({
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>This case is reunited. Messaging is closed.</span>
         </div>
+      ) : claim?.status === "rejected" ? (
+        <div className="border-t border-[#E4E1D8] bg-[#FAF9F6] px-4 py-3 text-xs text-[#52525B] dark:border-[#272F2F] dark:bg-[#141A1A] dark:text-zinc-400 sm:px-5">
+          {claim.claimantId === user.id && report.status === "open"
+            ? "This claim was rejected. Revise your answer and use Reapply claim above to try again."
+            : "This claim thread is closed."}
+        </div>
       ) : user.isGuest ? (
         <div
           className={`flex flex-wrap items-center justify-between gap-3 border-t border-[#E4E1D8] bg-white px-4 py-3.5 dark:border-[#272F2F] dark:bg-[#141A1A] sm:px-5 ${
